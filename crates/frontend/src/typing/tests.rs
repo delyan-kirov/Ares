@@ -2048,3 +2048,87 @@ fn a_transport_motive_may_be_qualified() {
     // A module may name its own type-level function qualified.
     applies("$ Neg : (n: @Nat) -> @Type 0 = n < 1\n$ t : (n: @Nat) -> (m: @Nat) -> n ~ m -> Neg n -> Neg m = \\q p => @transp n B.Neg p m q\n");
 }
+
+// ## Dependent matching (#543)
+
+const VEC: &str = "$ @mod M\n$ Vec : (a: @Type) -> @Nat -> @Type =\n    \
+                   @union Nil: {} -> Vec a 0, Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)\n\
+                   $ Expr : @Type -> @Type = @union Num: {@Int} -> Expr @Int, Flag: {Bool} -> Expr Bool,\n    \
+                   Both: @ctx {a b: @Type} -> {Expr a, Expr b} -> Expr {a, b}\n";
+
+// Test [Frontend-Index-Refinement]
+#[test]
+fn a_match_refines_a_size_index_in_each_arm() {
+    let applies = |def: &str| assert_eq!(errors(&format!("{VEC}{def}")), "", "{def}");
+    let blocked = |def: &str, want: &str| {
+        let e = errors(&format!("{VEC}{def}"));
+        assert!(e.contains(want), "{def}: {e}");
+    };
+    applies("$ map : @ctx {a b: @Type, n: @Nat} -> (a -> b) -> Vec a n -> Vec b n = \\f v =>\n    \
+             v |> \\ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => Vec.Cons.{ f h, map f t }\n");
+    applies("$ tail : @ctx {a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a n = \\v =>\n    \
+             v |> \\ | Vec.Cons.{ _, t } => t | _ => tail v\n");
+    applies("$ zip : @ctx {a: @Type, n: @Nat} -> Vec a n -> Vec a n -> Vec {a, a} n = \\v w =>\n    \
+             v |> \\ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => \
+             (w |> \\ | Vec.Cons.{ k, u } => Vec.Cons.{ {h, k}, zip t u } | _ => zip v w)\n");
+    applies("$ second : @ctx {a: @Type, n: @Nat} -> Vec a (n + 2) -> a = \\v =>\n    \
+             v |> \\ | Vec.Cons.{ _, Vec.Cons.{ h, _ } } => h | _ => second v\n");
+    // A literal arm on a size the types mention refines it the same way.
+    applies("$ empty : (n: @Nat) -> @Int -> Vec @Int n = \\x => n |> \\ | 0 => Vec.Nil | _ => empty n x\n");
+    applies("$ one : @ctx {m: @Nat} -> Vec @Int m -> @Int = \\v =>\n    \
+             m |> \\ | 1 => (v |> \\ | Vec.Cons.{ h, _ } => h | _ => 0) | _ => 0\n");
+    blocked("$ empty : (n: @Nat) -> @Int -> Vec @Int n = \\x => n |> \\ | 0 => Vec.Nil | _ => Vec.Nil\n", "needs `n` to be `0`");
+    // An arm whose equations fail refines nothing, and is typed as before.
+    applies("$ tail : @ctx {a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a n = \\v =>\n    \
+             v |> \\ | Vec.Cons.{ _, t } => t | Vec.Nil => tail v\n");
+    applies("$ num : Expr @Int -> @Int = \\ | Expr.Num.{ n } => n | Expr.Flag.{ _ } => 0 | _ => 1\n");
+    // In `Cons` the length is one more than the tail's, never 0.
+    blocked("$ bad : @ctx {a: @Type, n: @Nat} -> Vec a n -> Vec a 0 = \\v =>\n    \
+             v |> \\ | Vec.Cons.{ _, t } => v | Vec.Nil => v\n", "size equation");
+    blocked("$ bad : @ctx {a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a (n + 1) = \\v =>\n    \
+             v |> \\ | Vec.Cons.{ _, t } => t | _ => v\n", "size mismatch");
+}
+
+// Test [Frontend-Index-Refinement]
+#[test]
+fn a_match_refines_a_type_index_in_each_arm() {
+    let applies = |def: &str| assert_eq!(errors(&format!("{VEC}{def}")), "", "{def}");
+    let blocked = |def: &str, want: &str| {
+        let e = errors(&format!("{VEC}{def}"));
+        assert!(e.contains(want), "{def}: {e}");
+    };
+    applies("$ eval : @ctx {a: @Type} -> Expr a -> a =\n    \
+             \\ | Expr.Num.{ n } => n | Expr.Flag.{ b } => not b | Expr.Both.{ l, r } => {eval l, eval r}\n");
+    blocked("$ eval : @ctx {a: @Type} -> Expr a -> a = \\ | Expr.Num.{ n } => true | _ => eval (Expr.Num.{ 1 })\n", "expected @Int, found Bool");
+}
+
+// Test [Frontend-Index-Refinement]
+#[test]
+fn what_an_arm_learns_ends_with_it() {
+    let applies = |def: &str| assert_eq!(errors(&format!("{VEC}{def}")), "", "{def}");
+    let blocked = |def: &str, want: &str| {
+        let e = errors(&format!("{VEC}{def}"));
+        assert!(e.contains(want), "{def}: {e}");
+    };
+    applies("$ inside : @ctx {a: @Type} -> Expr a -> a -> @Int = \\e x =>\n    \
+             e |> \\ | Expr.Num.{ _ } => x + 1 | _ => 0\n");
+    // Outside the arm `a` is any type again.
+    blocked("$ leak : @ctx {a: @Type} -> Expr a -> a -> @Int = \\e x =>\n    \
+             (e |> \\ | Expr.Num.{ _ } => x + 1 | _ => 0) + x\n", "needs `a` to be `@Int`");
+    // The type of the match may not mention the constructor's own size.
+    blocked("$ escape : @ctx {a: @Type, n: @Nat} -> Vec a n -> @Int = \\v =>\n    \
+             let w = v |> \\ | Vec.Cons.{ _, t } => t | _ => v in 0\n", "needs `n` of `Cons` to be the same as `n`");
+}
+
+#[test]
+fn a_hole_in_an_arm_has_the_type_the_arm_gives_it() {
+    let app = "$ app : @ctx {a: @Type, m n: @Nat} -> Vec a m -> Vec a n -> Vec a (m + n) = \\v w =>\n    \
+               v |> \\ | Vec.Nil => ??? | Vec.Cons.{ h, t } => Vec.Cons.{ h, app t w }\n";
+    let e = rendered_errors(&format!("{VEC}{app}"));
+    assert!(e.contains("hole `???` has type `Vec a n`"), "{e}");
+    assert!(e.contains("in scope with this type: `w`"), "{e}");
+    let zip = "$ zip : @ctx {a: @Type, n: @Nat} -> Vec a n -> Vec a n -> Vec {a, a} n = \\v w =>\n    \
+               v |> \\ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => ???\n";
+    let e = rendered_errors(&format!("{VEC}{zip}"));
+    assert!(e.contains("hole `???` has type `Vec {a, a} (n' + 1)`"), "{e}");
+}

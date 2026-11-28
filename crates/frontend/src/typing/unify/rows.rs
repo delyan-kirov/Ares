@@ -94,54 +94,62 @@ impl Unifier {
     /// to instantiate a struct-row scheme's parameters at a bridge site; the stored
     /// scheme is never mutated, so each use is independent.
     pub(crate) fn subst_vars(&self, ty: Type, sub: &std::collections::HashMap<VarId, Type>) -> Type {
+        self.map_vars(ty, sub, false)
+    }
+
+    /// [`Self::subst_vars`], with each size it rebuilds written in normal form
+    /// when `tidy` is set, as a message shows it.
+    pub(crate) fn map_vars(&self, ty: Type, sub: &std::collections::HashMap<VarId, Type>, tidy: bool) -> Type {
         match self.head(ty) {
             TypeNode::Var(id) => match sub.get(&id) {
                 Some(t) => *t,
                 None => self.types.add(TypeNode::Var(id)),
             },
             TypeNode::App(head, arg) => {
-                let (h, a) = (self.subst_vars(head, sub), self.subst_vars(arg, sub));
+                let (h, a) = (self.map_vars(head, sub, tidy), self.map_vars(arg, sub, tidy));
                 self.types.app(h, a)
             }
             TypeNode::NatAdd(a, b) => {
-                let (x, y) = (self.subst_vars(a, sub), self.subst_vars(b, sub));
-                self.types.add(TypeNode::NatAdd(x, y))
+                let (x, y) = (self.map_vars(a, sub, tidy), self.map_vars(b, sub, tidy));
+                let sum = self.types.add(TypeNode::NatAdd(x, y));
+                if tidy { self.tidy_size(sum) } else { sum }
             }
             TypeNode::NatMul(a, b) => {
-                let (x, y) = (self.subst_vars(a, sub), self.subst_vars(b, sub));
-                self.types.add(TypeNode::NatMul(x, y))
+                let (x, y) = (self.map_vars(a, sub, tidy), self.map_vars(b, sub, tidy));
+                let product = self.types.add(TypeNode::NatMul(x, y));
+                if tidy { self.tidy_size(product) } else { product }
             }
             TypeNode::LevelMax(a, b) => {
-                let (x, y) = (self.subst_vars(a, sub), self.subst_vars(b, sub));
+                let (x, y) = (self.map_vars(a, sub, tidy), self.map_vars(b, sub, tidy));
                 self.types.add(TypeNode::LevelMax(x, y))
             }
             TypeNode::LevelAdd(l, n) => {
-                let l = self.subst_vars(l, sub);
+                let l = self.map_vars(l, sub, tidy);
                 self.types.add(TypeNode::LevelAdd(l, n))
             }
             TypeNode::Arrow(from, to, eff) => {
                 let (f, t, e) = (
-                    self.subst_vars(from, sub),
-                    self.subst_vars(to, sub),
-                    self.subst_vars(eff, sub),
+                    self.map_vars(from, sub, tidy),
+                    self.map_vars(to, sub, tidy),
+                    self.map_vars(eff, sub, tidy),
                 );
                 self.types.arrow_eff(f, t, e)
             }
             TypeNode::Tuple(items) => {
                 let items = self.types.items(items).to_vec();
-                let mapped: Vec<Type> = items.into_iter().map(|t| self.subst_vars(t, sub)).collect();
+                let mapped: Vec<Type> = items.into_iter().map(|t| self.map_vars(t, sub, tidy)).collect();
                 self.types.tuple(mapped)
             }
             TypeNode::RowExtend(label, args, rest) => {
-                let (l, a, r) = (self.subst_vars(label, sub), self.subst_vars(args, sub), self.subst_vars(rest, sub));
+                let (l, a, r) = (self.map_vars(label, sub, tidy), self.map_vars(args, sub, tidy), self.map_vars(rest, sub, tidy));
                 self.types.add(TypeNode::RowExtend(l, a, r))
             }
             TypeNode::Record(row) => {
-                let r = self.subst_vars(row, sub);
+                let r = self.map_vars(row, sub, tidy);
                 self.types.record(r)
             }
             TypeNode::RowField(label, fty, rest) => {
-                let (f, r) = (self.subst_vars(fty, sub), self.subst_vars(rest, sub));
+                let (f, r) = (self.map_vars(fty, sub, tidy), self.map_vars(rest, sub, tidy));
                 self.types.add(TypeNode::RowField(label, f, r))
             }
             _ => self.resolve(ty), // Con or RowEmpty

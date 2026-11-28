@@ -245,6 +245,7 @@ reported for it (#582, Note [The axiom report is complete] in
 | Frontend-Bool-Conversion | - | booleans in types compared after folding: comparisons of constant sizes or of a size with itself, and the connectives `not`, `&&` and disjunction of constants | conjecture | - | #406 | yes |
 | Frontend-Prop-Field | - | a `@ctx` field whose type is a proposition is proved at each use, erased: by evaluation, or from the hypotheses in scope read as literals (`&&` and `not` split a hypothesis and the goal, an equation of a size variable substitutes), with contradictory hypotheses proving anything | conjecture | - | #540 | yes |
 | Frontend-Branch-Hypothesis | - | a branch on a value the checker evaluates assumes what it tested: `c ~ true` and `c ~ false` in the branches of `if c`, `s ~ k` in the arm `k` of a match on `s`, the negations of the literal arms above a catch-all, and `g ~ true` under a guard | conjecture | - | #540 | yes |
+| Frontend-Index-Refinement | - | in the arm of a match on an indexed family, the constructor's stated result is unified with the scrutinee's type, the signature's variables and the enclosing arms' constructor variables bound last; the ones the equations bind are known in that arm only, the constructor variables left unbound stay rigid in it, and the match's type is the expected one; a literal arm on a size or boolean the checker evaluates refines it to the literal the same way; an arm whose equations fail or are postponed refines nothing | conjecture | - | #543 | yes |
 
 How the deviations differ from their sources:
 
@@ -301,6 +302,14 @@ arm the equation of its pattern (#543); the frontend adds the equation as a
 hypothesis rather than refining the types of the arm. Both hold only while
 the scrutinee or condition is a value the checker evaluates, never a
 run-time value (#594).
+
+Frontend-Index-Refinement (#543) is that refinement for the indices of a
+type: the arm `Vec.Cons.{ h, t }` of a match on `v : Vec a n` is checked
+knowing `n ~ m + 1`. It is the unification step of dependent pattern
+matching (Coquand's, with axiom K, which proof irrelevance gives), done by
+the frontend's unifier and so only for the equations it solves. It has no
+source in the ledger until the frontend lowers a match to the kernel's
+recursors, so that the kernel re-checks it.
 
 Bool-Reflection is the kernel's side of Frontend-Bool-Reflection (#595), and
 notation in the same way: the checker writes the equality out, so the

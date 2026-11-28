@@ -142,16 +142,24 @@ struct VariantSig {
 }
 
 /// A variable of a constructor matched by a pattern, `n` of `Cons` in
-/// `Vec.Cons.{ h, t }`. Matching does not tell what it is, so once the
+/// `Vec.Cons.{ h, t }`. Outside its arm nothing tells what it is, so once the
 /// definition is checked it must still be a variable, apart from the
-/// signature's and from every other one. Dependent matching (#543) will
-/// refine it instead.
+/// signature's and from every other one, unless the arm's equations solved
+/// it. See Note [Index refinement].
 #[derive(Clone, Copy)]
 struct OpaqueVar {
     name: StrId,
     tag: StrId,
     span: Span,
     ty: Type,
+}
+
+/// What the match arms around a `???` knew there: what each variable their
+/// equations solved stood for, and the constructor variables they left open,
+/// with the names the constructors give them. See Note [Index refinement].
+struct HoleArms {
+    links: HashMap<VarId, Type>,
+    own: Vec<(VarId, StrId)>,
 }
 
 /// A variant's payload instantiated to concrete types: one `(optional-name,
@@ -475,8 +483,9 @@ pub struct Checker<'a> {
     /// "import it" fix on an unbound name.
     import_hints: Rc<HashMap<StrId, Vec<StrId>>>,
     /// Every `???` met, with its type and the binders in scope there (the
-    /// candidates for filling it), reported once the definition is solved.
-    holes: Vec<(Aol<Expr>, Type, Vec<(StrId, Type)>, (Option<StrId>, Vec<Type>))>,
+    /// candidates for filling it), reported once the definition is solved,
+    /// and what the variables the enclosing arms refined stood for there.
+    holes: Vec<(Aol<Expr>, Type, Vec<(StrId, Type)>, (Option<StrId>, Vec<Type>), HoleArms)>,
     /// Each expression's inferred type, kept only when an editor asks
     /// ([`Self::set_record_types`]): hover reads it after the check.
     expr_types: Option<HashMap<Aol<Expr>, Type>>,
@@ -524,6 +533,15 @@ pub struct Checker<'a> {
     /// The variables of the constructors matched so far in the definition
     /// being checked, which must stay opaque (see [`OpaqueVar`]).
     opaque_vars: Vec<OpaqueVar>,
+    /// Set while a match arm's patterns are typed: only they refine
+    /// indices. See Note [Index refinement].
+    arm_patterns: bool,
+    /// The variables the patterns of the enclosing arms solved, put back
+    /// unbound as each arm ends.
+    refined: Vec<unify::Refined>,
+    /// The constructor variables the enclosing arms' patterns left unsolved,
+    /// as rigid within those arms as the signature's own.
+    arm_own: Vec<(VarId, StrId)>,
     /// Set during a metaprogram-expansion round (`$ !` codegen not yet run): an
     /// unbound value name is treated as a fresh type variable rather than an error,
     /// so a module that forward-references an about-to-be-injected definition still
@@ -780,6 +798,9 @@ impl<'a> Checker<'a> {
             scoped_tvars: HashMap::new(),
             wildcards: Vec::new(),
             opaque_vars: Vec::new(),
+            arm_patterns: false,
+            refined: Vec::new(),
+            arm_own: Vec::new(),
             lenient: false,
             deferred: false,
             deferred_sites: HashSet::new(),
@@ -1338,11 +1359,22 @@ impl<'a> Checker<'a> {
     /// fill it (GHC's valid hole fits), each offered as a fix.
     fn report_holes(&mut self) {
         let holes = std::mem::take(&mut self.holes);
-        for (site, t, locals, (def, hyps)) in holes {
-            let t = self.unifier.zonk(t);
+        for (site, t, locals, (def, hyps), arms) in holes {
+            // A hole in a match arm has the type the arm's equations give it.
+            let t = self.unifier.apply_links(t, &arms.links);
+            let locals: Vec<(StrId, Type)> = locals.iter().map(|&(n, t)| (n, self.unifier.apply_links(t, &arms.links))).collect();
             let goal = self.is_prop(t);
-            // A goal names the variables of its definition, as its hypotheses do.
-            let names = def.filter(|_| goal).map(|d| self.sig_names(d)).unwrap_or_default();
+            // A hole names the variables of its definition as its signature
+            // does, and those of the constructors it is matched under as they
+            // do, primed where a name is taken.
+            let mut names = def.map(|d| self.sig_names(d)).unwrap_or_default();
+            for (v, name) in arms.own {
+                let mut name = name.to_string();
+                while names.values().any(|n| *n == name) {
+                    name.push('\'');
+                }
+                names.entry(v).or_insert(name);
+            }
             let shown = self.unifier.show_all_named(&[t], names.clone()).remove(0);
             let mut tys: Vec<Type> = locals.iter().map(|(_, t)| *t).collect();
             tys.push(t);
@@ -1352,7 +1384,8 @@ impl<'a> Checker<'a> {
             let globals: Vec<(StrId, Type)> = self.scopes[0].iter().map(|(n, t)| (*n, *t)).collect();
             let mut fits: Vec<StrId> = Vec::new();
             for (name, scheme) in locals.iter().chain(globals.iter()) {
-                if name.as_str().starts_with('@') || *name == crate::lexer::HOLE || fits.contains(name) {
+                // `@` names are builtins and `#` names binders the parser made.
+                if name.as_str().starts_with(['@', '#']) || *name == crate::lexer::HOLE || fits.contains(name) {
                     continue;
                 }
                 let save = self.unifier.save();

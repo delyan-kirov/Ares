@@ -398,6 +398,14 @@ impl Unifier {
             .collect()
     }
 
+    /// A size in normal form as a message writes it, its constant last:
+    /// `0 + n` is `n`, `1 + n + 1` is `n + 2`.
+    pub fn tidy_size(&self, ty: Type) -> Type {
+        let mut p = self.normalize_size(ty);
+        p.sort_by_key(|(_, m)| m.is_empty());
+        self.reify(&p)
+    }
+
     pub(super) fn normalize_size(&self, ty: Type) -> Poly {
         match self.head(ty) {
             TypeNode::Nat(k) => canon(vec![(k, vec![])]),

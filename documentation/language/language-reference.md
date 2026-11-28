@@ -1227,10 +1227,40 @@ the constructor, which binds it in a `@ctx` ahead of its payload (#558), as a
 signature binds its own (3.6). Only a constructor that states its result has
 one, and it binds only names of its own, not the declaration's parameters. A
 name nothing binds is a `TYPE_UNBOUND` error whose fix adds it to the
-constructor's `@ctx`. A match does not tell what it was built with yet (dependent
-matching, #543): in `Vec.Cons.{ _, t }`, `t` has the type `Vec a n` for an `n`
-of its own, which the arm may not take for any other size. Indices are erased,
-so a `Vec` is a list at run time.
+constructor's `@ctx`. Indices are erased, so a `Vec` is a list at run time.
+
+A match refines indices (dependent matching, #543). In each arm, the stated
+result of the arm's constructor is unified with the scrutinee's type, and
+the arm is checked knowing the equations that gives. When `v : Vec a n` is
+matched, `n` is `0` in the arm `Vec.Nil`. In the arm `Vec.Cons.{ h, t }` it
+is `n' + 1`, with `t : Vec a n'`, where `n'` is the constructor's own `n`.
+An index that is a type is refined in the same way:
+
+```ares
+$ Vec : (a: @Type) -> @Nat -> @Type =
+    @union Nil: {} -> Vec a 0, Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)
+$ map : @ctx {a b: @Type, n: @Nat} -> (a -> b) -> Vec a n -> Vec b n = \f v =>
+    v |> \ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => Vec.Cons.{ f h, map f t }
+$ Expr : @Type -> @Type = @union Num: {@Int} -> Expr @Int, Flag: {Bool} -> Expr Bool
+$ eval : @ctx {a: @Type} -> Expr a -> a = \ | Expr.Num.{ n } => n | Expr.Flag.{ b } => b
+```
+
+A literal arm on a size or boolean that the checker evaluates refines it to
+the literal in the same way. In `n |> \ | 0 => Vec.Nil | _ => ...` with
+`(n: @Nat)` and the result `Vec a n`, the first arm builds a `Vec a 0`.
+
+The equations hold only inside their arm. The signature's variables are
+bound for that arm and unbound again when it ends, so the type a match
+produces is the one expected of it, from the signature, and is not
+inferred from its arms. A match on an indexed family therefore needs a
+signature above it. A variable of the constructor that the equations
+leave open, like `n'` above, is rigid inside the arm. It may not leave the
+arm in the type of the match. A `???` in an arm reports the type the arm's
+equations give it. A pattern outside a match arm (a `let` or a lambda
+parameter) refines nothing. Nor does an arm whose equations fail or are
+left unsolved, like `Vec.Nil` against `Vec a (n + 1)`: it is typed as a
+pattern outside an arm. Recognising that such an arm never matches is
+dependent coverage (#548).
 
 ## 6.4 Generated members `!`
 An entry `!X` of a `@struct` or `@union` runs `X` at build time and splices the
