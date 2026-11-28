@@ -307,9 +307,13 @@ Frontend-Index-Refinement (#543) is that refinement for the indices of a
 type: the arm `Vec.Cons.{ h, t }` of a match on `v : Vec a n` is checked
 knowing `n ~ m + 1`. It is the unification step of dependent pattern
 matching (Coquand's, with axiom K, which proof irrelevance gives), done by
-the frontend's unifier and so only for the equations it solves. It has no
-source in the ledger until the frontend lowers a match to the kernel's
-recursors, so that the kernel re-checks it.
+the frontend's unifier and so only for the equations it solves. The
+kernel lowers a match to its recursor, where the same refinement is the
+recursor's typing rule, Data-Elim, and the re-checker checks the result
+(`crates/kernel/src/check/matches.rs`). It stays a conjecture while the
+programs the frontend checks are not the kernel's: the two read different
+fragments of Ares (the frontend's `@ctx` implicits and machine sizes, the
+kernel's explicit arguments and unary `Nat`).
 
 Bool-Reflection is the kernel's side of Frontend-Bool-Reflection (#595), and
 notation in the same way: the checker writes the equality out, so the

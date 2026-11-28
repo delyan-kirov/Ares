@@ -41,7 +41,7 @@
 //!
 //! Entry point: [`parse_script`].
 
-use frontend::{Ast, Expr, FieldInit, Item as AstItem, LamParam, Pattern, Payload, Ty};
+use frontend::{Arm, Ast, Expr, FieldInit, FieldPat, Item as AstItem, LamParam, Pattern, Payload, Ty};
 use utilities::{Aol, Code, Diagnostic, Result, Span};
 
 use crate::term::Name;
@@ -94,6 +94,30 @@ pub enum RawKind {
     /// `if c => a else b`: the prelude's `@Bool.if`, at the type of the
     /// branches.
     If(Box<Raw>, Box<Raw>, Box<Raw>),
+    /// `s |> \ | D.Tag.{ x, y } => e | _ => d`, which the checker lowers to
+    /// `D.elim`. See Note [Matches lower to the recursor].
+    Match(Box<Raw>, Vec<RawArm>),
+}
+
+/// An arm of a [`RawKind::Match`].
+#[derive(Clone, Debug)]
+pub struct RawArm {
+    pub pattern: RawPattern,
+    pub body: Raw,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum RawPattern {
+    /// `D.Tag.{ fields }` or `.Tag.{ fields }`: each field a binder, by
+    /// position or `.field = x` (`.field` alone binds the field's own name).
+    Ctor {
+        data: Option<Name>,
+        tag: Name,
+        fields: Vec<(Option<Name>, Name)>,
+    },
+    /// `_`, or a name that binds the value matched.
+    Any(Option<Name>),
 }
 
 #[derive(Clone, Debug)]
@@ -448,13 +472,64 @@ impl Lower<'_> {
     }
 
     /// `f x` written with a pipe. `x |> @absurd` is the primitive itself, at
-    /// the type expected.
+    /// the type expected, and `x |> \ | arms` a match on `x` itself, so the
+    /// checker sees what is matched.
     fn apply(&self, f: Aol<Expr>, x: Aol<Expr>, span: Span) -> Result<Raw> {
         if self.is_absurd(f) {
             let proof = self.expr(x)?;
             return Ok(raw(RawKind::Prim(Primitive::Absurd, vec![raw(RawKind::Hole, span), proof]), span));
         }
+        if let Some(arms) = self.match_lambda(f) {
+            return Ok(raw(RawKind::Match(Box::new(self.expr(x)?), self.arms(arms)?), span));
+        }
         Ok(raw(RawKind::App(Box::new(self.expr(f)?), Box::new(self.expr(x)?)), span))
+    }
+
+    /// The arms of `\ | arms`: a lambda whose body matches its one parameter.
+    fn match_lambda(&self, f: Aol<Expr>) -> Option<utilities::Slice<Arm>> {
+        let Expr::Lambda { params, body } = self.ast.expr(f) else { return None };
+        let [param] = self.ast.slice(*params) else { return None };
+        let (Pattern::Var(arg), Expr::Match { scrut, arms, .. }) = (self.ast.pat(param.pat), self.ast.expr(*body)) else {
+            return None;
+        };
+        let matches_param = matches!(self.ast.expr(*scrut), Expr::Var { module: None, name } if name == arg);
+        (matches_param && !self.ast.slice(*arms).is_empty()).then_some(*arms)
+    }
+
+    fn arms(&self, arms: utilities::Slice<Arm>) -> Result<Vec<RawArm>> {
+        self.ast.slice(arms).iter().map(|arm| self.arm(arm)).collect()
+    }
+
+    fn arm(&self, arm: &Arm) -> Result<RawArm> {
+        let body = self.expr(arm.body)?;
+        let span = body.span;
+        if let Some(g) = arm.guard {
+            return Err(self.error(self.expr_span(g), "a kernel match arm has no guard"));
+        }
+        let [pat] = self.ast.slice(arm.patterns) else {
+            return Err(self.error(span, "a kernel match arm has one pattern"));
+        };
+        let at = self.ast.pat_span(*pat).unwrap_or(span);
+        let shape = "a kernel match arm is `D.Tag.{ x, y }` with names or `_` for its fields, or `_`";
+        let pattern = match self.ast.pat(*pat) {
+            Pattern::Wild => RawPattern::Any(None),
+            Pattern::Var(x) => RawPattern::Any(Some(x.as_str().into())),
+            Pattern::Variant { module: None, ty, tag, fields } => {
+                let fields = self
+                    .ast
+                    .slice(*fields)
+                    .iter()
+                    .map(|f| match f {
+                        FieldPat::Positional(p) => Ok((None, self.binder(*p)?)),
+                        FieldPat::Named { name, pat } => Ok((Some(name.as_str().into()), self.binder(*pat)?)),
+                        FieldPat::Shorthand(name) => Ok((Some(name.as_str().into()), name.as_str().into())),
+                    })
+                    .collect::<Result<_>>()?;
+                RawPattern::Ctor { data: ty.map(|t| t.as_str().into()), tag: tag.as_str().into(), fields }
+            }
+            _ => return Err(self.error(at, shape)),
+        };
+        Ok(RawArm { pattern, body, span: Span::new(at.start, span.end) })
     }
 
     /// `@absurd`: the parser reads it as the lambda over an empty match.
@@ -504,8 +579,18 @@ impl Lower<'_> {
                 let proof = self.expr(*scrut)?;
                 raw(RawKind::Prim(Primitive::Absurd, vec![raw(RawKind::Hole, span), proof]), span)
             }
-            Expr::Match { .. } => {
-                return Err(self.error(span, "a kernel term eliminates with a recursor, `D.elim`, not a match"))
+            Expr::Match { scrut, arms, .. } => {
+                let [p] = params else {
+                    return Err(self.error(span, "a kernel match takes apart one value"));
+                };
+                let (Pattern::Var(arg), Expr::Var { module: None, name }) = (self.ast.pat(p.pat), self.ast.expr(*scrut)) else {
+                    return Err(self.error(span, "a kernel match takes apart one value"));
+                };
+                if arg != name {
+                    return Err(self.error(span, "a kernel match takes apart one value"));
+                }
+                let scrut = raw(RawKind::Var(arg.as_str().into(), Vec::new()), span);
+                raw(RawKind::Match(Box::new(scrut), self.arms(*arms)?), span)
             }
             _ => self.expr(body)?,
         };

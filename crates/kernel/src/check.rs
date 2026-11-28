@@ -84,6 +84,9 @@ struct Context {
     types: Vec<Val>,
     env: Env,
     level_names: Vec<Name>,
+    /// The global whose definition is being checked, which a match may call
+    /// structurally. See Note [Matches lower to the recursor].
+    item: Name,
 }
 
 impl Context {
@@ -93,6 +96,7 @@ impl Context {
             types: Vec::new(),
             env: Env::new(),
             level_names,
+            item: "".into(),
         }
     }
 
@@ -137,6 +141,7 @@ impl Checker<'_> {
             return self.check_data(item, level_names, ctors);
         }
         let mut ctx = Context::new(level_names.clone());
+        ctx.item = item.name.clone();
         let (ty, _) = self.check_type(&mut ctx, &item.ty)?;
         let kind = match &item.body {
             ItemBody::Definition(body) => {
@@ -701,6 +706,7 @@ impl Checker<'_> {
                 let builtins = self.sig.builtins().expect("the prelude declares `@Int`");
                 Ok(Term::app(Term::Global(builtins.int_pos, Rc::new([])), Term::Nat(builtins.nat, *n)))
             }
+            (RawKind::Match(scrut, arms), _) => self.check_match(ctx, raw.span, scrut, arms, expected),
             (RawKind::If(c, a, b), _) => {
                 let level = self.sort_of(ctx, expected, raw.span)?;
                 let then = self.check(ctx, a, expected)?;
@@ -825,6 +831,13 @@ impl Checker<'_> {
                 Some(spine) => self.infer(ctx, &spine),
                 None => self.operator(ctx, raw.span, op, args, None),
             },
+            // The motive comes from the type expected.
+            RawKind::Match(..) => Err(self.error(
+                Code::TypeAnnotationRequired,
+                raw.span,
+                "the kernel checks a match against a known type, which it abstracts the matched value from",
+            )
+            .with_help("annotate it, `(e : T)`")),
             // The branches' type is the first's.
             RawKind::If(c, a, b) => {
                 let (then, ty) = self.infer(ctx, a)?;
@@ -1336,6 +1349,7 @@ impl Checker<'_> {
 // it is `{}`, as for a Box type.
 // See Rule [Eq-Box].
 
+mod matches;
 mod spine;
 
 #[cfg(test)]

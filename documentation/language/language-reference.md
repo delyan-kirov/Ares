@@ -2360,6 +2360,27 @@ declaration adds the recursor `D.elim`, whose motive comes first after the
 parameters, and for a type with parameters the projections `D.eq_Tag_f` from
 `D a ~ D b` to the equality of field `f`'s types.
 
+A match `s |> \ | D.Tag.{ x, y } => e | _ => d`, or a lambda `\ | ...`,
+lowers to `D.elim` (#543). The motive is the type expected of the match,
+with the matched value abstracted when it is a variable. Its indices are
+abstracted too, and they must then be distinct variables. Each arm is its
+constructor's method, checked at that constructor's indices, so an arm
+knows what the indices are. A definition calls itself only on a recursive
+field of the constructor matched, passing the other parameters on, and
+that call is the field's induction hypothesis:
+
+```ares-fragment
+$ length : (a: @Type 1) -> (n: Nat) -> Vec a n -> Nat = \v =>
+    v |> \ | Vec.Cons.{ m, _, t } => Nat.Succ.{ length a m t } | Vec.Nil => Nat.Zero
+$ length_is : (a: @Type 1) -> (n: Nat) -> (v: Vec a n) -> length a n v ~ n =
+    v |> \ | Vec.Nil => @tt | Vec.Cons.{ m, _, t } => length_is a m t
+```
+
+The result is an ordinary application of the recursor, which the
+re-checker checks like any other term. A match whose matched value has
+indices that are not variables, like `Vec a Nat.Succ.{ n }`, is refused.
+Use `D.elim` with a motive of your own there.
+
 ## 16.4 Equality, casts and quotients
 
 `a ~ b` is the observational equality, a proposition computed from the type of
