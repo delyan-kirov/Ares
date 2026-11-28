@@ -519,3 +519,62 @@ fn arithmetic_on_numerals_agrees_with_the_definitions() {
         }
     }
 }
+
+// ## Matches (#543)
+
+const NAT_VEC: &str = r"
+$ Nat : @Type 1 = @union Zero: {}, Succ: Nat
+$ add : Nat -> Nat -> Nat = \n m => n |> \ | Nat.Zero => m | Nat.Succ.{ k } => Nat.Succ.{ add k m }
+$ Vec : (a: @Type 1) -> (n: Nat) -> @Type 1 =
+    @union Nil: {} -> Vec a Nat.Zero, Cons: {m: Nat, h: a, t: Vec a m} -> Vec a Nat.Succ.{ m }
+";
+
+#[test]
+fn a_match_lowers_to_the_recursor() {
+    let sig = accept(&format!(
+        "{NAT_VEC}\
+$ pred : Nat -> Nat = \\ | Nat.Zero => Nat.Zero | Nat.Succ.{{ k }} => k
+$ two : Nat = Nat.Succ.{{ Nat.Succ.{{ Nat.Zero }} }}
+$ four : Nat = add two two
+$ p : pred four ~ Nat.Succ.{{ two }} = @refl (pred four)
+$ map : (a: @Type 1) -> (b: @Type 1) -> (n: Nat) -> (a -> b) -> Vec a n -> Vec b n = \\f v =>
+    v |> \\ | Vec.Nil => Vec.Nil | Vec.Cons.{{ m, h, t }} => Vec.Cons.{{ m, f h, map a b m f t }}
+$ length : (a: @Type 1) -> (n: Nat) -> Vec a n -> Nat = \\v =>
+    v |> \\ | Vec.Cons.{{ .t = t }} => Nat.Succ.{{ length a _ t }} | _ => Nat.Zero
+$ length_is : (a: @Type 1) -> (n: Nat) -> (v: Vec a n) -> length a n v ~ n =
+    v |> \\ | Vec.Nil => @tt | Vec.Cons.{{ m, _, t }} => length_is a m t
+"
+    ));
+    // The match is the recursor's application, its motive the type expected.
+    let pred = sig.lookup("pred").unwrap();
+    let crate::signature::GlobalKind::Definition(body) = &sig.global(pred).kind else { panic!("a definition") };
+    let shown = crate::term::TermDisplay { sig: &sig, names: &[], level_names: &[], term: body }.to_string();
+    assert!(shown.contains("Nat.elim"), "{shown}");
+    // An index that is a type is refined in each arm too.
+    accept(&format!(
+        "{NAT_VEC}\
+$ Unit : @Type 1 = @union U: {{}}
+$ E : (t: @Type 1) -> @Type 2 = @union Num: {{n: Nat}} -> E Nat, One: {{}} -> E Unit
+$ eval : (t: @Type 1) -> E t -> t = \\e => e |> \\ | E.Num.{{ n }} => n | E.One => Unit.U
+"
+    ));
+}
+
+#[test]
+fn a_match_refuses_what_it_cannot_lower() {
+    // Recursion other than on a field of the matched value.
+    reject(
+        &format!("{NAT_VEC}$ loop : Nat -> Nat = \\ | Nat.Zero => Nat.Zero | Nat.Succ.{{ k }} => loop (Nat.Succ.{{ k }})\n"),
+        "calls itself other than on a field",
+    );
+    // A matched value whose indices are not variables.
+    reject(
+        &format!(
+            "{NAT_VEC}$ tail : (a: @Type 1) -> (n: Nat) -> Vec a Nat.Succ.{{ n }} -> Vec a n = \\v =>\n    \
+             v |> \\ | Vec.Cons.{{ _, _, t }} => t | _ => v\n"
+        ),
+        "only when its indices are distinct variables",
+    );
+    reject(&format!("{NAT_VEC}$ f : Nat -> Nat = \\ | Nat.Zero => Nat.Zero\n"), "does not cover `Nat.Succ`");
+    reject(&format!("{NAT_VEC}$ f : Nat -> Nat = \\ | Nat.Odd => Nat.Zero | _ => Nat.Zero\n"), "has no constructor `Odd`");
+}
