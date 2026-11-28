@@ -245,7 +245,25 @@ impl<'a> Checker<'a> {
             Some(n) => Some(n),
             None => self.find_union_for(tag, expected),
         };
-        let resolved = union.and_then(|u| self.variant_sig(u, tag, true));
+        let mut refine = self.arm_patterns && union.is_some_and(|u| self.states_result(u, tag));
+        let mut resolved = union.and_then(|u| self.variant_sig(u, tag, !refine));
+        if let (true, Some((result, _, _))) = (refine, &resolved) {
+            // Rule [Frontend-Index-Refinement]
+            // An arm whose equations fail, or leave one this unifier cannot
+            // solve, refines nothing: it is typed as outside an arm, and
+            // telling that it never matches is dependent coverage (#548).
+            let rigid = self.rigid_vars();
+            let (save, mark) = (self.unifier.save(), self.unifier.trail_mark());
+            let r = self.unifier.keeping(&rigid, |u| u.unify(expected, *result, "in a variant pattern"));
+            if r.is_err() || self.unifier.postponed_since(mark) {
+                self.unifier.restore(save);
+                refine = false;
+                resolved = union.and_then(|u| self.variant_sig(u, tag, true));
+            } else {
+                let solved = self.unifier.bound_since(mark, &rigid);
+                self.refined.extend(solved);
+            }
+        }
         // As in `type_struct_pattern`, an unresolvable tag is an error rather than
         // an arm that binds fresh variables and constrains nothing.
         let Some((result, payload, own)) = resolved else {
@@ -265,8 +283,20 @@ impl<'a> Checker<'a> {
                 ),
             });
         };
-        self.unifier.unify(expected, result, "in a variant pattern")?;
         let span = self.ast.pat_span(pat).unwrap_or(Span::at(0));
+        let mut own = own;
+        if refine {
+            // The equations may have told what a variable of the constructor
+            // is; the ones they left open stay rigid within the arm.
+            own.retain(|&(_, ty)| self.unifier.is_unbound_var(ty));
+            for &(name, ty) in &own {
+                if let TypeNode::Var(v) = self.unifier.types.node(ty) {
+                    self.arm_own.push((v, name));
+                }
+            }
+        } else {
+            self.unifier.unify(expected, result, "in a variant pattern")?;
+        }
         self.opaque_vars.extend(own.into_iter().map(|(name, ty)| OpaqueVar { name, tag, span, ty }));
         if let Some(u) = union {
             self.variant_pattern_unions.insert(pat, u);
@@ -387,6 +417,50 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
         }
+    }
+}
+
+// ## Index refinement
+
+impl<'a> Checker<'a> {
+    /// Whether `union`'s constructor `tag` states the result it builds,
+    /// which is what lets a match on it refine indices.
+    fn states_result(&self, union: StrId, tag: StrId) -> bool {
+        let Some(info) = self.unions.get(&union) else { return false };
+        info.variants.iter().any(|v| v.tag == tag && v.result.is_some())
+    }
+
+    /// The variables an arm's equations may bind for that arm only: the
+    /// signature's own and the constructor variables of enclosing arms.
+    /// See Note [Index refinement].
+    pub(super) fn rigid_vars(&self) -> HashSet<VarId> {
+        let mut out: HashSet<VarId> = self.arm_own.iter().map(|&(v, _)| v).collect();
+        for &ty in self.scoped_tvars.values() {
+            if let TypeNode::Var(v) = self.unifier.types.node(self.unifier.resolve(ty)) {
+                out.insert(v);
+            }
+        }
+        out
+    }
+
+    /// Check one match arm with `f`, the patterns it types with
+    /// [`Self::type_arm_pattern`] refining the indices they match until it
+    /// ends. See Note [Index refinement].
+    pub(super) fn in_arm<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let (refined, own) = (self.refined.len(), self.arm_own.len());
+        let r = f(self);
+        let solved = self.refined.split_off(refined);
+        self.unifier.unrefine(solved);
+        self.arm_own.truncate(own);
+        r
+    }
+
+    /// Type a pattern of a match arm against the scrutinee's type `ts`.
+    pub(super) fn type_arm_pattern(&mut self, pat: Aol<Pattern>, ts: Type) -> Result<()> {
+        let outer = std::mem::replace(&mut self.arm_patterns, true);
+        let r = self.type_pattern(pat, ts);
+        self.arm_patterns = outer;
+        r
     }
 }
 

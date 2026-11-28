@@ -158,6 +158,30 @@ impl<'a> Checker<'a> {
         out
     }
 
+    /// In an arm of the match `m` on `scrut` whose pattern is a literal, the
+    /// scrutinee as the types see it (a size or a boolean) is that literal
+    /// until the arm ends, as an index is in an arm of an indexed family. An
+    /// arm whose literal the scrutinee cannot be refines nothing.
+    /// See Note [Index refinement].
+    // Rule [Frontend-Index-Refinement]
+    pub(super) fn refine_literal_arm(&mut self, m: Aol<Expr>, scrut: Aol<Expr>, arm: &Arm) {
+        let matched = match self.match_scruts.get(&m) {
+            Some(&s) => Some(s),
+            None => self.static_value(scrut),
+        };
+        let (Some(s), [p]) = (matched, self.ast.slice(arm.patterns)) else { return };
+        let Some(k) = self.literal_of(*p, s) else { return };
+        let rigid = self.rigid_vars();
+        let (save, mark) = (self.unifier.save(), self.unifier.trail_mark());
+        match self.unifier.keeping(&rigid, |u| u.unify(s.ty(), k, "in a literal arm")) {
+            Ok(()) => {
+                let solved = self.unifier.bound_since(mark, &rigid);
+                self.refined.extend(solved);
+            }
+            Err(_) => self.unifier.restore(save),
+        }
+    }
+
     /// The value a literal pattern `p` stands for, matched against `s`: a
     /// number against a size, `.True`/`.False` against a boolean.
     fn literal_of(&self, p: Aol<Pattern>, s: Static) -> Option<Type> {

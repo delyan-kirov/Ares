@@ -354,6 +354,108 @@ impl Unifier {
     }
 }
 
+// ## Index refinement
+
+/// A variable a match arm's pattern solved, with the state it had before,
+/// so the arm can leave it unbound again. See Note [Index refinement].
+pub struct Refined {
+    id: VarId,
+    old: VarState,
+}
+
+impl Unifier {
+    // Note [Index refinement]
+    //
+    // A constructor of an indexed family states the result it builds, so
+    // matching it tells something about the scrutinee's type: in the arm
+    // `Vec.Cons.{ h, t }` of a match on `v : Vec a n`, the stated result
+    // `Vec a (m + 1)` gives `n ~ m + 1`, and the arm is checked knowing it
+    // (Lean's `match`, Agda's dependent pattern matching). Equality proofs are
+    // irrelevant, so the equations are used freely (axiom K).
+    //
+    // The variables a signature names are unification variables while its
+    // body is checked; `Checker::check_sig_vars_rigid` makes sure afterwards
+    // that the body left each one a variable of its own. An arm's equations
+    // may bind them for that arm only. The checker unifies the scrutinee's
+    // type with the stated result keeping the signature's variables (and the
+    // constructor variables of enclosing arms) bound last, so a variable of
+    // the constructor is linked to them wherever one meets another, and reads
+    // off the trail which of the kept variables the equations bound. When the
+    // arm ends it puts those back unbound, so the next arm starts from the
+    // scrutinee's type as written: in the arm `Vec.Nil` of the same match,
+    // `n ~ 0`.
+    //
+    // This is the GADT discipline of the ML family (OCaml's local
+    // constraints, GHC's OutsideIn without inference across arms): the type
+    // a match produces is the expected one, taken from the signature, and is
+    // not inferred from the arms. A type the arm made from a variable of its
+    // own constructor still refers to it once the arm ends, and the rigidity
+    // check reports it there.
+
+    /// The position of the undo trail, to read back with
+    /// [`Unifier::bound_since`].
+    pub fn trail_mark(&self) -> usize {
+        self.trail.len()
+    }
+
+    /// The variables of `among` that the unifications since `mark` bound,
+    /// each with the state it had before. See Note [Index refinement].
+    pub fn bound_since(&self, mark: usize, among: &HashSet<VarId>) -> Vec<Refined> {
+        let mut out: Vec<Refined> = Vec::new();
+        for u in &self.trail[mark..] {
+            let Undo::Var(id, old @ VarState::Unbound { .. }) = u else { continue };
+            if among.contains(id)
+                && matches!(self.vars[*id as usize], VarState::Linked(_))
+                && !out.iter().any(|r| r.id == *id)
+            {
+                out.push(Refined { id: *id, old: old.clone() });
+            }
+        }
+        out
+    }
+
+    /// Whether a size or row equation was postponed since `mark`.
+    pub fn postponed_since(&self, mark: usize) -> bool {
+        self.trail[mark..].iter().any(|u| matches!(u, Undo::Postponed | Undo::RowPostponed))
+    }
+
+    /// Put the variables an arm's equations bound back as they were.
+    /// See Note [Index refinement].
+    pub fn unrefine(&mut self, refined: Vec<Refined>) {
+        for r in refined.into_iter().rev() {
+            self.set_var(r.id, r.old);
+        }
+    }
+
+    /// What each of `refined` stands for while its arm lasts.
+    pub fn refined_links(&self, refined: &[Refined]) -> HashMap<VarId, Type> {
+        refined
+            .iter()
+            .filter_map(|r| match self.vars[r.id as usize] {
+                VarState::Linked(t) => Some((r.id, t)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `ty` with each variable of `links` replaced by what it stood for,
+    /// through links that mention one another, zonked and its sizes in
+    /// normal form.
+    pub fn apply_links(&self, ty: Type, links: &HashMap<VarId, Type>) -> Type {
+        let mut ty = self.zonk(ty);
+        for _ in 0..links.len() {
+            ty = self.zonk(self.subst_vars(ty, links));
+        }
+        self.map_vars(ty, &HashMap::new(), true)
+    }
+
+    /// Whether `ty` is itself a variable nothing has bound, not one linked
+    /// to another.
+    pub fn is_unbound_var(&self, ty: Type) -> bool {
+        matches!(self.types.node(ty), TypeNode::Var(v) if matches!(self.vars[v as usize], VarState::Unbound { .. }))
+    }
+}
+
 // ## Resolution
 
 impl Unifier {

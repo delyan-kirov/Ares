@@ -233,8 +233,9 @@ impl<'a> Checker<'a> {
             return Err(diag!(
                 Code::TypeMismatch, v.span, 0,
                 "the body of `{}` needs `{}` of `{}` to be {found}", sig.def, v.name, v.tag;
-                note: "a match does not tell which `{}` the value was built with: \
-                       refining it is dependent matching (#543)", v.name
+                note: "a match tells about `{}` only what the scrutinee's type says, and \
+                       only inside the arm", v.name;
+                help: "state in the signature what the body needs it to be"
             ));
         }
         Ok(())
@@ -517,9 +518,10 @@ impl<'a> Checker<'a> {
                 for (arm, facts) in self.ast.slice(*arms).iter().zip(facts) {
                     self.enter_scope();
                     let depth = self.hypotheses.len();
-                    let r = (|this: &mut Self| {
+                    let r = self.in_arm(|this| {
+                        this.refine_literal_arm(e, *scrut, arm);
                         for pat in this.ast.slice(arm.patterns).iter() {
-                            this.type_pattern(*pat, ts)?;
+                            this.type_arm_pattern(*pat, ts)?;
                         }
                         if let Some(guard) = arm.guard {
                             let tg = this.infer(guard)?;
@@ -527,7 +529,7 @@ impl<'a> Checker<'a> {
                             this.unifier.unify(tg, b, "in a match guard")?;
                         }
                         this.assuming(facts, |this| this.check(arm.body, expected))
-                    })(self);
+                    });
                     self.hypotheses.truncate(depth);
                     self.leave_scope();
                     r?;
@@ -1135,15 +1137,18 @@ impl<'a> Checker<'a> {
                 let facts = self.arm_facts(e, *scrut, *arms);
                 for (arm, facts) in self.ast.slice(*arms).iter().zip(facts) {
                     self.enter_scope();
-                    for pat in self.ast.slice(arm.patterns).iter() {
-                        self.type_pattern(*pat, ts)?;
-                    }
-                    if let Some(guard) = arm.guard {
-                        let tg = self.infer(guard)?;
-                        let b = self.unifier.types.con(ty::BOOL);
-                        self.unifier.unify(tg, b, "in a match guard")?;
-                    }
-                    let tb = self.assuming(facts, |this| this.infer(arm.body))?;
+                    let tb = self.in_arm(|this| {
+                        this.refine_literal_arm(e, *scrut, arm);
+                        for pat in this.ast.slice(arm.patterns).iter() {
+                            this.type_arm_pattern(*pat, ts)?;
+                        }
+                        if let Some(guard) = arm.guard {
+                            let tg = this.infer(guard)?;
+                            let b = this.unifier.types.con(ty::BOOL);
+                            this.unifier.unify(tg, b, "in a match guard")?;
+                        }
+                        this.assuming(facts, |this| this.infer(arm.body))
+                    })?;
                     self.unifier.unify(result, tb, "between match arms")?;
                     self.leave_scope();
                 }
@@ -1745,7 +1750,8 @@ impl<'a> Checker<'a> {
             let t = self.unifier.fresh();
             let locals = self.scopes[1..].iter().flat_map(|s| s.iter().map(|(n, t)| (*n, *t))).collect();
             let hyps = (self.checking_def, self.hypotheses_in_scope());
-            self.holes.push((site, t, locals, hyps));
+            let arms = HoleArms { links: self.unifier.refined_links(&self.refined), own: self.arm_own.clone() };
+            self.holes.push((site, t, locals, hyps, arms));
             return Ok(t);
         }
         // A blessed interface in VALUE position is a desugar's reference to the single

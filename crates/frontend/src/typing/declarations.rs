@@ -1312,10 +1312,10 @@ impl<'a> Checker<'a> {
 impl<'a> Checker<'a> {
     /// The result type and payload of `union`'s constructor `tag`, its
     /// parameters fresh. A constructor that states its result builds that, its
-    /// own variables fresh too. In a pattern (`opaque`) the result's indices
-    /// are left free instead, and the constructor's own variables come back
-    /// with the rest: matching learns nothing about them until dependent
-    /// matching (#543), so the caller keeps them apart from every other type.
+    /// own variables fresh too. With `opaque` the result's indices are left
+    /// free instead, for a pattern outside a match arm, which refines nothing.
+    /// See Note [Index refinement]. The constructor's own variables come back
+    /// with the rest, for the caller to keep apart from every other type.
     pub(super) fn variant_sig(&mut self, union: StrId, tag: StrId, opaque: bool) -> Option<(Type, VariantPayload, Vec<(StrId, Type)>)> {
         let info = self.unions.get(&union)?.clone();
         let pos = info.variants.iter().position(|v| v.tag == tag)?;
