@@ -54,44 +54,44 @@ pub const SOURCE: &str = r"$ @mod PRELUDE
 $ Bool : @Type 1 = @union False: {}, True: {}
 $ true : Bool = Bool.True
 $ false : Bool = Bool.False
-$ not : Bool -> Bool = \b => Bool.elim @ctx {.m = 1} (\_ => Bool) true false b
-$ (&&) : Bool -> Bool -> Bool = \a b => Bool.elim @ctx {.m = 1} (\_ => Bool) false b a
-$ (||) : Bool -> Bool -> Bool = \a b => Bool.elim @ctx {.m = 1} (\_ => Bool) b true a
-$ ite : @ctx {u: @l} -> (t: @Type u) -> Bool -> t -> t -> t = \c a b => Bool.elim @ctx {.m = u} (\_ => t) b a c
+$ not : Bool -> Bool = \b => Bool.elim &{.m = 1} (\_ => Bool) true false b
+$ (&&) : Bool -> Bool -> Bool = \a b => Bool.elim &{.m = 1} (\_ => Bool) false b a
+$ (||) : Bool -> Bool -> Bool = \a b => Bool.elim &{.m = 1} (\_ => Bool) b true a
+$ ite : &{u: @l} -> (t: @Type u) -> Bool -> t -> t -> t = \c a b => Bool.elim &{.m = u} (\_ => t) b a c
 $ Nat : @Type 1 = @union Zero: {}, Succ: Nat
-$ (+) : Nat -> Nat -> Nat = \m n => Nat.elim @ctx {.m = 1} (\_ => Nat) m (\_ r => Nat.Succ.{ r }) n
-$ (*) : Nat -> Nat -> Nat = \m n => Nat.elim @ctx {.m = 1} (\_ => Nat) Nat.Zero (\_ r => r + m) n
-$ is_zero : Nat -> Bool = \n => Nat.elim @ctx {.m = 1} (\_ => Bool) true (\_ _ => false) n
-$ pred : Nat -> Nat = \n => Nat.elim @ctx {.m = 1} (\_ => Nat) Nat.Zero (\k _ => k) n
-$ (-) : Nat -> Nat -> Nat = \m n => Nat.elim @ctx {.m = 1} (\_ => Nat) m (\_ r => pred r) n
+$ (+) : Nat -> Nat -> Nat = \m n => Nat.elim &{.m = 1} (\_ => Nat) m (\_ r => Nat.Succ.{ r }) n
+$ (*) : Nat -> Nat -> Nat = \m n => Nat.elim &{.m = 1} (\_ => Nat) Nat.Zero (\_ r => r + m) n
+$ is_zero : Nat -> Bool = \n => Nat.elim &{.m = 1} (\_ => Bool) true (\_ _ => false) n
+$ pred : Nat -> Nat = \n => Nat.elim &{.m = 1} (\_ => Nat) Nat.Zero (\k _ => k) n
+$ (-) : Nat -> Nat -> Nat = \m n => Nat.elim &{.m = 1} (\_ => Nat) m (\_ r => pred r) n
 $ (<) : Nat -> Nat -> Bool = \m =>
-    Nat.elim @ctx {.m = 1} (\_ => Nat -> Bool) (\n => not (is_zero n)) (\_ r n => not (is_zero n) && r (pred n)) m
+    Nat.elim &{.m = 1} (\_ => Nat -> Bool) (\n => not (is_zero n)) (\_ r n => not (is_zero n) && r (pred n)) m
 $ (==) : Nat -> Nat -> Bool = \m =>
-    Nat.elim @ctx {.m = 1} (\_ => Nat -> Bool) is_zero (\_ r n => not (is_zero n) && r (pred n)) m
+    Nat.elim &{.m = 1} (\_ => Nat -> Bool) is_zero (\_ r n => not (is_zero n) && r (pred n)) m
 $ (>) : Nat -> Nat -> Bool = \a b => b < a
 $ (<=) : Nat -> Nat -> Bool = \a b => not (b < a)
 $ (>=) : Nat -> Nat -> Bool = \a b => not (a < b)
 $ (!=) : Nat -> Nat -> Bool = \a b => not (a == b)
 $ Int : @Type 1 = @union Pos: Nat, NegSucc: Nat
-$ neg_of_nat : Nat -> Int = \n => ite @ctx {.u = 1} Int (is_zero n) Int.Pos.{ Nat.Zero } Int.NegSucc.{ pred n }
-$ sub_nat : Nat -> Nat -> Int = \m n => ite @ctx {.u = 1} Int (n <= m) Int.Pos.{ m - n } Int.NegSucc.{ pred (n - m) }
-$ int_neg : Int -> Int = \a => Int.elim @ctx {.m = 1} (\_ => Int) (\m => neg_of_nat m) (\m => Int.Pos.{ Nat.Succ.{ m } }) a
-$ int_add : Int -> Int -> Int = \a b => Int.elim @ctx {.m = 1} (\_ => Int)
-    (\m => Int.elim @ctx {.m = 1} (\_ => Int) (\n => Int.Pos.{ m + n }) (\n => sub_nat m Nat.Succ.{ n }) b)
-    (\m => Int.elim @ctx {.m = 1} (\_ => Int) (\n => sub_nat n Nat.Succ.{ m }) (\n => Int.NegSucc.{ Nat.Succ.{ m + n } }) b)
+$ neg_of_nat : Nat -> Int = \n => ite &{.u = 1} Int (is_zero n) Int.Pos.{ Nat.Zero } Int.NegSucc.{ pred n }
+$ sub_nat : Nat -> Nat -> Int = \m n => ite &{.u = 1} Int (n <= m) Int.Pos.{ m - n } Int.NegSucc.{ pred (n - m) }
+$ int_neg : Int -> Int = \a => Int.elim &{.m = 1} (\_ => Int) (\m => neg_of_nat m) (\m => Int.Pos.{ Nat.Succ.{ m } }) a
+$ int_add : Int -> Int -> Int = \a b => Int.elim &{.m = 1} (\_ => Int)
+    (\m => Int.elim &{.m = 1} (\_ => Int) (\n => Int.Pos.{ m + n }) (\n => sub_nat m Nat.Succ.{ n }) b)
+    (\m => Int.elim &{.m = 1} (\_ => Int) (\n => sub_nat n Nat.Succ.{ m }) (\n => Int.NegSucc.{ Nat.Succ.{ m + n } }) b)
     a
 $ int_sub : Int -> Int -> Int = \a b => int_add a (int_neg b)
-$ int_mul : Int -> Int -> Int = \a b => Int.elim @ctx {.m = 1} (\_ => Int)
-    (\m => Int.elim @ctx {.m = 1} (\_ => Int) (\n => Int.Pos.{ m * n }) (\n => neg_of_nat (m * Nat.Succ.{ n })) b)
-    (\m => Int.elim @ctx {.m = 1} (\_ => Int) (\n => neg_of_nat (Nat.Succ.{ m } * n)) (\n => Int.Pos.{ Nat.Succ.{ m } * Nat.Succ.{ n } }) b)
+$ int_mul : Int -> Int -> Int = \a b => Int.elim &{.m = 1} (\_ => Int)
+    (\m => Int.elim &{.m = 1} (\_ => Int) (\n => Int.Pos.{ m * n }) (\n => neg_of_nat (m * Nat.Succ.{ n })) b)
+    (\m => Int.elim &{.m = 1} (\_ => Int) (\n => neg_of_nat (Nat.Succ.{ m } * n)) (\n => Int.Pos.{ Nat.Succ.{ m } * Nat.Succ.{ n } }) b)
     a
-$ int_lt : Int -> Int -> Bool = \a b => Int.elim @ctx {.m = 1} (\_ => Bool)
-    (\m => Int.elim @ctx {.m = 1} (\_ => Bool) (\n => m < n) (\_ => false) b)
-    (\m => Int.elim @ctx {.m = 1} (\_ => Bool) (\_ => true) (\n => n < m) b)
+$ int_lt : Int -> Int -> Bool = \a b => Int.elim &{.m = 1} (\_ => Bool)
+    (\m => Int.elim &{.m = 1} (\_ => Bool) (\n => m < n) (\_ => false) b)
+    (\m => Int.elim &{.m = 1} (\_ => Bool) (\_ => true) (\n => n < m) b)
     a
-$ int_eq : Int -> Int -> Bool = \a b => Int.elim @ctx {.m = 1} (\_ => Bool)
-    (\m => Int.elim @ctx {.m = 1} (\_ => Bool) (\n => m == n) (\_ => false) b)
-    (\m => Int.elim @ctx {.m = 1} (\_ => Bool) (\_ => false) (\n => m == n) b)
+$ int_eq : Int -> Int -> Bool = \a b => Int.elim &{.m = 1} (\_ => Bool)
+    (\m => Int.elim &{.m = 1} (\_ => Bool) (\n => m == n) (\_ => false) b)
+    (\m => Int.elim &{.m = 1} (\_ => Bool) (\_ => false) (\n => m == n) b)
     a
 $ int_gt : Int -> Int -> Bool = \a b => int_lt b a
 $ int_le : Int -> Int -> Bool = \a b => not (int_lt b a)

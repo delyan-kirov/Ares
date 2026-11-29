@@ -160,7 +160,7 @@ impl Printer<'_> {
                 let global = self.sig.global(*id);
                 out.push_str(&global.name);
                 if !levels.is_empty() {
-                    out.push_str(" @ctx {");
+                    out.push_str(" &{");
                     for (i, (param, l)) in global.level_params.iter().zip(levels.iter()).enumerate() {
                         if i > 0 {
                             out.push_str(", ");

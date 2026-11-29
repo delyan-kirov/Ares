@@ -1,5 +1,5 @@
 //! Applications with holes: an argument written `_`, or a level-polymorphic
-//! head whose levels are left out (`Nat.elim` without `@ctx {.m = ...}`).
+//! head whose levels are left out (`Nat.elim` without `&{.m = ...}`).
 //!
 //! The algorithm is local argument synthesis (Pierce and Turner, "Local
 //! type inference", TOPLAS 2000) by first-order matching on read-back types,
@@ -294,7 +294,7 @@ impl Checker<'_> {
                             let (name, param) = (&global.name, &global.level_params[i]);
                             return Err(self
                                 .error(Code::TypeAnnotationRequired, head_raw.span, format!("cannot infer level `{param}` of `{name}`"))
-                                .with_help(format!("write `{name} @ctx {{.{param} = ...}}`")));
+                                .with_help(format!("write `{name} &{{.{param} = ...}}`")));
                         }
                     }
                 }

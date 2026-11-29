@@ -1,9 +1,9 @@
 $ @mod INDEXED_MATCH_ESCAPE
 
 $ Vec : (a: @Type) -> @Nat -> @Type =
-    @union Nil: {} -> Vec a 0, Cons: @ctx { n: @Nat } -> {a, Vec a n} -> Vec a (n + 1)
+    @union Nil: {} -> Vec a 0, Cons: &{ n: @Nat } -> {a, Vec a n} -> Vec a (n + 1)
 
 # A match refines `n` only inside the arm: the tail's length is the
 # constructor's own, which the match's type may not mention.
-$ tails : @ctx {a: @Type, n: @Nat} -> Vec a n -> @Int = \v =>
+$ tails : &{a: @Type, n: @Nat} -> Vec a n -> @Int = \v =>
     let w = v |> \ | Vec.Cons.{ _, t } => t | _ => v in 0  #~ error[TYPE_MISMATCH]: needs `n` of `Cons` to be the same as `n`

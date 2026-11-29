@@ -39,6 +39,7 @@ pub enum Kind {
     FatArrow, // =>
     Arrow,    // ->
     Lambda,   // \
+    Ctx,      // & (parameters solved by unification or instance search)
     Colon,    // :
     Dollar,   // $
     Comma,    // ,
@@ -123,6 +124,10 @@ pub const OPERATORS: &[OpDef] = &[
     OpDef {
         lexeme: "\\",
         role: OpRole::Structural(Kind::Lambda),
+    },
+    OpDef {
+        lexeme: "&",
+        role: OpRole::Structural(Kind::Ctx),
     },
     OpDef {
         lexeme: "=",

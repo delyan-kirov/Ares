@@ -80,7 +80,7 @@ pub(crate) enum ParamKind {
     Type,
     Nat,
     Row,
-    /// An effect of a row, `l: @Effect` (#585). Only a signature's `@ctx`
+    /// An effect of a row, `l: @Effect` (#585). Only a signature's `&`
     /// binds one: a declaration takes none.
     Effect,
 }
@@ -140,7 +140,7 @@ struct VariantSig {
     payload: Vec<(Option<StrId>, Aol<Ty>)>,
     result: Option<Aol<Ty>>,
     /// The variables of a stated result that are not parameters, `n` in
-    /// `Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`, each with what it ranges over.
+    /// `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`, each with what it ranges over.
     own: Vec<(StrId, ParamKind)>,
 }
 
@@ -211,7 +211,7 @@ pub struct Checker<'a> {
     /// Type arguments in the wrong universe, met while expanding an alias:
     /// reported by the declaration being checked, or at the end of the module.
     universe_errors: Vec<Diagnostic>,
-    /// The level variables that stand for a signature's `@ctx {u: @l}`
+    /// The level variables that stand for a signature's `&{u: @l}`
     /// names. See Note [Level parameters].
     level_names: HashSet<Type>,
     /// Globals of type `@Nat`, by name, with their bodies: a lowercase name in
@@ -257,7 +257,7 @@ pub struct Checker<'a> {
     /// module, sharing its variables with the exposed type, so a printed signature
     /// can show the instance fields.
     decl_ctx: HashMap<StrId, Type>,
-    /// Top-level definitions whose signature has instance fields in its `@ctx`
+    /// Top-level definitions whose signature has instance fields in its `&`
     /// parameter, by name, as the signature's AST handle (the context type is its
     /// first `from`). A use site plans the context from it and records the resolved
     /// value in [`Self::ctx_args`]; lowering injects it as a leading argument.
@@ -269,17 +269,17 @@ pub struct Checker<'a> {
     qualified_ctx: HashMap<(StrId, StrId), Aol<Ty>>,
     /// This module's own context-bearing definitions, re-exported to importers.
     own_ctx: Vec<(StrId, Aol<Ty>)>,
-    /// The signatures with `@ctx` fields, by bare and by qualified name, and
-    /// this module's own: an explicit `@ctx {.t = T}` argument names a field.
+    /// The signatures with `&` fields, by bare and by qualified name, and
+    /// this module's own: an explicit `&{.t = T}` argument names a field.
     ctx_sigs: HashMap<StrId, Aol<Ty>>,
     qualified_ctx_sigs: HashMap<(StrId, StrId), Aol<Ty>>,
     own_ctx_sigs: Vec<(StrId, Aol<Ty>)>,
-    /// The context scheme of each signature with a `@ctx` that binds levels
+    /// The context scheme of each signature with a `&` that binds levels
     /// or fields (own and imported), and this module's own to export.
     /// See Note [Context schemes].
     ctx_schemes: HashMap<Aol<Ty>, Type>,
     own_ctx_schemes: Vec<(Aol<Ty>, Type)>,
-    /// Explicit `@ctx {...}` arguments, keyed by the head reference site.
+    /// Explicit `&{...}` arguments, keyed by the head reference site.
     ctx_given: HashMap<Aol<Expr>, Vec<UseOverride>>,
     /// `@Nat` fields passed at run time (see `ctx_sizes`): the definition whose
     /// body is being checked; each definition's signature and `@Nat` fields
@@ -303,7 +303,7 @@ pub struct Checker<'a> {
     /// context parameter (see `ctx_fields`).
     use_params: HashMap<Aol<Expr>, Vec<StrId>>,
     /// This module's type-level globals by name, each the type it unfolds
-    /// to, known before their registration so a `@ctx` field's sort can be
+    /// to, known before their registration so a `&` field's sort can be
     /// read through one anywhere in the module.
     own_alias_bodies: HashMap<StrId, Aol<Ty>>,
     /// This module's interface wrappers: a context-bearing definition whose body
@@ -328,7 +328,7 @@ pub struct Checker<'a> {
     /// signature is kept as a type (not a variable set) because unification may
     /// point its variables at others, and zonking at resolution time follows that.
     current_sig: Option<Type>,
-    /// The instance fields of explicit `@ctx {...}` arguments, keyed by the head
+    /// The instance fields of explicit `&{...}` arguments, keyed by the head
     /// reference site they apply to. Consumed when that reference plans its
     /// context.
     ctx_override: HashMap<Aol<Expr>, Vec<UseOverride>>,
@@ -635,7 +635,7 @@ struct PendingCtx {
     /// Binders in scope at the use site that could satisfy the requirement. Captured
     /// there because the scopes are gone by the time the boundary resolves.
     locals: Vec<CtxLocal>,
-    /// The fields of a several-field bundle an explicit `@ctx` argument gave, by
+    /// The fields of a several-field bundle an explicit `&` argument gave, by
     /// position in the bundle, already checked; the rest are searched.
     given: Vec<(usize, Aol<Expr>)>,
     /// The definition the use stands in, and the hypotheses in scope there,
@@ -643,7 +643,7 @@ struct PendingCtx {
     hyps: (Option<StrId>, Vec<Type>),
 }
 
-/// An explicit `@ctx {.f = e}` argument of a call, off the spine: its fields, or
+/// An explicit `&{.f = e}` argument of a call, off the spine: its fields, or
 /// those of one kind (instances, or what unification solves), and how many
 /// explicit arguments precede it.
 #[derive(Clone, Debug)]
@@ -1629,14 +1629,14 @@ impl<'a> Checker<'a> {
             let (exposed, ctx) = self.scheme_and_ctx(sig);
             if let Some(ctx) = ctx {
                 let (fields, exposed) = self.show_with_uses(name, ctx, exposed);
-                return Some(format!("@ctx {{{}}} -> {exposed}", fields.join(", ")));
+                return Some(format!("&{{{}}} -> {exposed}", fields.join(", ")));
             }
         }
         self.lookup(name).map(|ty| self.show(ty))
     }
 
     /// How a definition's type reads to a user: its exposed arrow, prefixed with its
-    /// `@ctx` fields when it declares some. A printed type never hides the context
+    /// `&` fields when it declares some. A printed type never hides the context
     /// a call site has to satisfy, which is the whole point of #213.
     pub fn show_decl(&self, name: StrId, ty: Type) -> String {
         let (mut fields, cond) = self.show_ctx_binder(name);
@@ -1651,7 +1651,7 @@ impl<'a> Checker<'a> {
         if fields.is_empty() {
             return shown;
         }
-        format!("@ctx {{{}{cond}}} -> {shown}", fields.join(", "))
+        format!("&{{{}{cond}}} -> {shown}", fields.join(", "))
     }
 
     /// A signature's `if` makes its levels exact: the body may fix none of
@@ -1764,7 +1764,7 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// The fields `u: @l, t: @Type u, ...` of `name`'s `@ctx` that unification
+    /// The fields `u: @l, t: @Type u, ...` of `name`'s `&` that unification
     /// solves, as its signature writes them, its levels first, and the ` if ...`
     /// that constrains the levels, if any.
     fn show_ctx_binder(&self, name: StrId) -> (Vec<String>, String) {

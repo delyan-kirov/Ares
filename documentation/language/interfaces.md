@@ -1,8 +1,8 @@
 # Interfaces, `@Class` and instance fields
 
-Status: **implemented** (issue #213; instance fields moved into `@ctx`, and
+Status: **implemented** (issue #213; instance fields moved into `&`, and
 interfaces to the kind `@Class`, in #573). This replaces both the old by-name
-`@ctx` design and function overloading, which is gone.
+`&` design and function overloading, which is gone.
 
 Ares has two polymorphism mechanisms: generics, and interfaces resolved by type.
 There used to be a third, function overloading, and it made a name's type
@@ -15,24 +15,24 @@ one type.
 An interface is a `@struct` declared at the kind `@Class`, whose fields are its
 operations. Implementing it is defining a value of that type: a global whose type
 is a `@Class` is an instance (`impl_X_for_Y` is a naming convention only). A
-function that needs one names it in its `@ctx`, as a field like any other. The
+function that needs one names it in its `&`, as a field like any other. The
 fields are in scope by name in the body, and call sites do not write them.
 
 ```
 $ IToString : (t: @Type) -> @Class = @struct show: t -> @Str,
 
-$ to_string : @ctx {t: @Type, d: IToString t} -> t -> @Str = \x => d.show x
+$ to_string : &{t: @Type, d: IToString t} -> t -> @Str = \x => d.show x
 
 $ impl_IToString_for_int : IToString @Int = .{ .show = int_to_str }
 
 $ a : @Str = to_string 1                         # the field is found by type
-$ b : @Str = to_string @ctx {.d = show_hex} 255  # or written by hand
+$ b : @Str = to_string &{.d = show_hex} 255  # or written by hand
 ```
 
-`@type_of "to_string"` gives `@ctx {d: IToString a} -> a -> @Str`. The caller-visible
+`@type_of "to_string"` gives `&{d: IToString a} -> a -> @Str`. The caller-visible
 type is the arrow without the context, so `to_string 1` is a complete call.
 
-**One rule: the sort of a `@ctx` field's type decides how it is solved.**
+**One rule: the sort of a `&` field's type decides how it is solved.**
 
 | field's sort | solved by |
 | --- | --- |
@@ -51,24 +51,24 @@ kernel sees `@Type`: no kernel rule, ledger row or Lean change goes with it.
 
 Rules, all of them:
 
-1. **Any number of `@ctx` parameters, anywhere on the signature's arrows**, each
-   with one or more named fields: `@ctx {t: @Type, o: IOrd t, s: ISub t, z: IZero t} -> t -> t`
-   or `t -> @ctx {d: IEq t} -> t -> Bool`. Field names are unique across the
-   signature, and `@ctx {}` is an error. Internally every instance field travels
+1. **Any number of `&` parameters, anywhere on the signature's arrows**, each
+   with one or more named fields: `&{t: @Type, o: IOrd t, s: ISub t, z: IZero t} -> t -> t`
+   or `t -> &{d: IEq t} -> t -> Bool`. Field names are unique across the
+   signature, and `&{}` is an error. Internally every instance field travels
    in ONE leading bundle (the field itself, or a tuple of them) that the call site
-   BUILDS, so no global of the bundled type has to exist. `@ctx` stands only on a
+   BUILDS, so no global of the bundled type has to exist. `&` stands only on a
    global definition's own signature, not inside a parameter's type, an annotation
    or a field type (no higher-rank instance parameters), and not yet on a local
-   `let`. A constructor's or effect operation's own `@ctx` takes no instance.
+   `let`. A constructor's or effect operation's own `&` takes no instance.
 2. **An instance field's type is a `@Class`.** An ordinary record is never
-   searched, so `@ctx {d: Show t}` with `Show` at `@Type` is a declaration error
+   searched, so `&{d: Show t}` with `Show` at `@Type` is a declaration error
    that says to declare `Show` at `@Class`. A field of a base or function type
-   (`@ctx {d: @Int}`, `@ctx {d: a -> a -> Ordering}`) is a value, which needs
+   (`&{d: @Int}`, `&{d: a -> a -> Ordering}`) is a value, which needs
    dependent types: once grounded it would mean "any value of this type in scope",
    a search over every value.
 3. **Resolution happens at the enclosing definition's boundary**, after numeric
    defaulting, so `1 + 2` has `t` pinned to `@Int` before any search runs. Within
-   one `@ctx`, the unification fields are solved before the instance fields are
+   one `&`, the unification fields are solved before the instance fields are
    searched.
 4. **Search order**: the innermost matching local binder whose type is a `@Class`
    first (this includes the enclosing definition's own instance fields, which is
@@ -79,7 +79,7 @@ Rules, all of them:
    constructor. One stuck on an unsolved variable waits for inference to pin it,
    and is reported as not determined if it never is, rather than guessed.
 6. **Recursive resolution terminates.** A matching instance may itself take
-   instance fields (`$ impl_IEq_for_vec : @ctx {t: @Type, d: IEq t} -> IEq (@Vec t)`),
+   instance fields (`$ impl_IEq_for_vec : &{t: @Type, d: IEq t} -> IEq (@Vec t)`),
    so resolution recurses into them. Each such field must be smaller than the
    instance's type (the Paterson conditions: fewer constructors and variables,
    and no variable more often), checked at the instance's declaration, so the
@@ -90,7 +90,7 @@ Rules, all of them:
 8. **Partial grounding is allowed.** The search unifies, so a unique match may pin
    the requirement's remaining variables. This is how `[lo ... hi]` finds its
    target type. Rule 2 keeps it from degenerating.
-9. **Explicit form**: `f @ctx {.d = e} x`. It names the fields it supplies, by
+9. **Explicit form**: `f &{.d = e} x`. It names the fields it supplies, by
    name, instances and types alike; omitted fields are still solved (an exception
    to the struct-literal "every field" rule). It goes where its parameter stands
    in the signature, before the explicit argument that follows it, and a field it
@@ -102,12 +102,12 @@ Rules, all of them:
 Five diagnostics, each with its own escape:
 
 - *not determined here*: the requirement is still open at the boundary
-  (`$ g : @ctx {a: @Type} -> a -> a = \x => foo x`). Annotate the call, or declare an
+  (`$ g : &{a: @Type} -> a -> a = \x => foo x`). Annotate the call, or declare an
   instance field of that type on `g` so chaining applies. The constraint is never
   inferred and added to `g`'s type silently; that would reintroduce the dishonesty.
 - *no value of type `I T` is in scope*: define an instance.
 - *ambiguous*: two instances of one grounded type. Annotation cannot help, so the
-  note offers the explicit `f @ctx {.d = e}` form, or removing one.
+  note offers the explicit `f &{.d = e}` form, or removing one.
 - *never searched*: rule 2, at the declaration.
 - *not smaller*: rule 6, at the instance.
 

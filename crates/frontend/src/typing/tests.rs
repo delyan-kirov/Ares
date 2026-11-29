@@ -144,7 +144,7 @@ fn identity_is_polymorphic() {
 fn polymorphic_id_used_at_two_types() {
     // Using a generalized `id` at @Int and @Str must not conflict.
     let src = "$ @mod M\n\
-                   $ id : @ctx {a: @Type} -> a -> a = \\x => x\n\
+                   $ id : &{a: @Type} -> a -> a = \\x => x\n\
                    $ pair : {@Int, @Str} = let a = id 1 in let b = id \"s\" in {a, b}";
     assert_eq!(type_of(src, "pair"), "{@Int, @Str}");
 }
@@ -159,7 +159,7 @@ fn a_local_let_is_not_generalized() {
 
 #[test]
 fn function_application_and_arrows() {
-    let src = "$ @mod M\n$ apply : @ctx {a: @Type, b: @Type} -> (a -> b) -> a -> b = \\f x => f x";
+    let src = "$ @mod M\n$ apply : &{a: @Type, b: @Type} -> (a -> b) -> a -> b = \\f x => f x";
     // `(A -> B) -> A -> B`.
     assert_eq!(type_of(src, "apply"), "(a -> b) -> a -> b");
 }
@@ -234,7 +234,7 @@ fn union_constructor_and_match() {
     let src = "$ @mod M\n\
                    $ Maybe : (t: @Type) -> @Type = @union Just: t, None: {}\n\
                    $ m : Maybe @Int = Maybe.Just.{ 7 }\n\
-                   $ get : @ctx {a: @Type} -> a -> Maybe a -> a = \\d => \\o => o |> \\ | Maybe.Just.{x} => x | _ => d";
+                   $ get : &{a: @Type} -> a -> Maybe a -> a = \\d => \\o => o |> \\ | Maybe.Just.{x} => x | _ => d";
     assert_eq!(type_of(src, "m"), "Maybe @Int");
     assert_eq!(type_of(src, "get"), "a -> Maybe a -> a");
 }
@@ -282,7 +282,7 @@ fn a_name_defined_twice_is_an_error() {
 fn an_interface_covers_several_types() {
     let src = "$ @mod M\n\
                    $ IBump : (t: @Type) -> @Class = @struct bump: t -> t,\n\
-                   $ bump : @ctx {t: @Type, d: IBump t} -> t -> t = \\x => d.bump x\n\
+                   $ bump : &{t: @Type, d: IBump t} -> t -> t = \\x => d.bump x\n\
                    $ bump_int : IBump @Int = .{ .bump = \\x => x + 1 }\n\
                    $ bump_str : IBump @Str = .{ .bump = \\x => x ++ \"!\" }\n\
                    $ a : @Int = bump 3\n\
@@ -319,7 +319,7 @@ fn sized_literal_arithmetic_takes_the_result_type() {
 fn a_type_with_no_instance_is_reported() {
     let src = "$ @mod M\n\
                    $ IBump : (t: @Type) -> @Class = @struct bump: t -> t,\n\
-                   $ bump : @ctx {t: @Type, d: IBump t} -> t -> t = \\x => d.bump x\n\
+                   $ bump : &{t: @Type, d: IBump t} -> t -> t = \\x => d.bump x\n\
                    $ bump_int : IBump @Int = .{ .bump = \\x => x }\n\
                    $ bad = bump 1.0";
     assert!(errors(src).contains("no value of type `IBump @Float64`"), "{}", errors(src));
@@ -335,25 +335,25 @@ fn an_operator_suggests_its_function_form_for_an_explicit_instance() {
     };
     let m = "$ @mod M\n$ Money : @Type = @struct c: @Int,\n";
     let missing = helps(&format!("{m}$ m : Money = Money.{{1}} + Money.{{2}}"));
-    assert!(missing.contains("`(+) @ctx {.d = value} a b`"), "{missing}");
+    assert!(missing.contains("`(+) &{.d = value} a b`"), "{missing}");
     let several = helps(&format!(
         "{m}$ add_a : IAdd Money = .{{ .add = \\a b => a }}\n\
          $ add_b : IAdd Money = .{{ .add = \\a b => b }}\n\
          $ m : Money = Money.{{1}} + Money.{{2}}"
     ));
-    assert!(several.contains("`(+) @ctx {.d = add_a} a b`"), "{several}");
+    assert!(several.contains("`(+) &{.d = add_a} a b`"), "{several}");
     let named = "$ @mod M\n$ IBump : (t: @Type) -> @Class = @struct bump: t -> t,\n\
-                 $ bump : @ctx {t: @Type, b: IBump t} -> t -> t = \\x => b.bump x\n$ y : @Float64 = bump 1.0";
-    assert!(helps(named).contains("`bump @ctx {.b = value} ...`"), "{}", helps(named));
+                 $ bump : &{t: @Type, b: IBump t} -> t -> t = \\x => b.bump x\n$ y : @Float64 = bump 1.0";
+    assert!(helps(named).contains("`bump &{.b = value} ...`"), "{}", helps(named));
 }
 
 #[test]
 fn cross_module_import_brings_in_types_and_values() {
     let dep_src = "$ @mod OPT\n\
                        $ Option : (t: @Type) -> @Type = @union Some: t, None: {}\n\
-                       $ is_some : @ctx {t: @Type} -> Option t -> Bool = \\o => \
+                       $ is_some : &{t: @Type} -> Option t -> Bool = \\o => \
                        o |> \\ | Option.Some.{_} => true | _ => false\n\
-                       $ unwrap_or : @ctx {t: @Type} -> Option t -> t -> t = \\o d => \
+                       $ unwrap_or : &{t: @Type} -> Option t -> t -> t = \\o d => \
                        o |> \\ | Option.Some.{x} => x | _ => d";
     let use_src = "$ @mod U\n\
                        $ @import OPT\n\
@@ -510,7 +510,7 @@ fn io_is_a_builtin_effect_and_propagates() {
     // it in its latent row, and a caller that performs it inherits `@IO`.
     let src = "$ @mod M\n\
                $ write : @Str -> <@IO> @Int = @extern \"C\" \"write\" \"libc\"\n\
-               $ p : @ctx {a: @Row} -> @Str -> <@IO | a> {} = \\s => let _ = write s in {}";
+               $ p : &{a: @Row} -> @Str -> <@IO | a> {} = \\s => let _ = write s in {}";
     assert_eq!(type_of(src, "write"), "@Str -> <@IO> @Int");
     assert!(type_of(src, "p").contains("<@IO"), "{}", type_of(src, "p"));
 }
@@ -573,7 +573,7 @@ fn type_variable_and_sized_and_declared_types_are_accepted() {
     // name is known. None of these is an "unknown type".
     let src = "$ @mod M\n\
                $ Box : @Type = @union Wrap: { @Int },\n\
-               $ id : @ctx {a: @Type} -> a -> a = \\x => x\n\
+               $ id : &{a: @Type} -> a -> a = \\x => x\n\
                $ n : @Int8 = 5\n\
                $ p : @Ptr -> @Ptr = \\x => x\n\
                $ b : Box = Box.Wrap.{ 1 }";
@@ -617,7 +617,7 @@ fn open_row_entry_may_perform_any_effect() {
     // pure `<>` would reject this (see `unhandled_effect_is_a_compile_error`).
     let src = "$ @mod MAIN\n\
                $ Yell : @Effect = shout : @Int -> {},\n\
-               $ main : @ctx {e: @Row} -> {} -> <| e> @Int = let _ = Yell.shout 5 in 0";
+               $ main : &{e: @Row} -> {} -> <| e> @Int = let _ = Yell.shout 5 in 0";
     assert_eq!(errors(src), "", "open-row main should type-check");
     assert_eq!(type_of(src, "main"), "{} -> <Yell | a> @Int");
 }
@@ -627,7 +627,7 @@ fn signed_member_recurses_at_another_type() {
     // A use inside the recursive group sees `id`'s signature, so `g` may call it
     // at `@Str` and `@Int` and neither use fixes `a`.
     let src = "$ @mod M\n\
-               $ id : @ctx {a: @Type} -> a -> a = \\x => let _ = g 0 in x\n\
+               $ id : &{a: @Type} -> a -> a = \\x => let _ = g 0 in x\n\
                $ g : @Int -> @Int = \\n => let _ = id \"s\" in id n";
     assert_eq!(errors(src), "");
     assert_eq!(type_of(src, "id"), "a -> a");
@@ -638,7 +638,7 @@ fn signature_row_tail_stays_open() {
     // Unlike a type variable, a row tail may be extended by the body (#270).
     let src = "$ @mod M\n\
                $ Yell : @Effect = shout : @Int -> {},\n\
-               $ f : @ctx {e: @Row} -> {} -> <| e> @Int = let _ = Yell.shout 5 in 0";
+               $ f : &{e: @Row} -> {} -> <| e> @Int = let _ = Yell.shout 5 in 0";
     assert_eq!(errors(src), "");
 }
 
@@ -940,7 +940,7 @@ fn equality_needs_an_instance() {
 /// undeclared one has nothing to resolve, and says so instead of inventing a type.
 #[test]
 fn generic_comparison_declares_its_context() {
-    let src = "$ @mod M\n$ eq : @ctx {a: @Type, d: IEq a} -> a -> a -> Bool = \\x y => d.eq x y";
+    let src = "$ @mod M\n$ eq : &{a: @Type, d: IEq a} -> a -> a -> Bool = \\x y => d.eq x y";
     assert_eq!(errors(src), "");
     assert_eq!(type_of(src, "eq"), "a -> a -> Bool");
 
@@ -953,8 +953,8 @@ fn generic_comparison_declares_its_context() {
 #[test]
 fn comparison_operators_coexist_with_effect_rows() {
     let src = "$ @mod M\n$ Fail : @Effect = fail : {} -> @Int\n\
-               $ f : @ctx {e: @Row} -> @Int -> <Fail | e> Bool = \\n => n < 3\n\
-               $ g : @ctx {e: @Row} -> @Int -> <| e> Bool = \\n => n > 3";
+               $ f : &{e: @Row} -> @Int -> <Fail | e> Bool = \\n => n < 3\n\
+               $ g : &{e: @Row} -> @Int -> <| e> Bool = \\n => n > 3";
     assert_eq!(errors(src), "");
     assert_eq!(type_of(src, "g"), "@Int -> Bool");
 }
@@ -1231,7 +1231,7 @@ fn unreachable_arms_warn() {
 
 #[test]
 fn handler_value_arms_are_checked() {
-    let src = "$ @mod T\n$ Exn : @Effect = throw : @ctx {a: @Type} -> @Str -> a,\n$ M : @Type = @union Hit: {@Int}, Miss,\n\
+    let src = "$ @mod T\n$ Exn : @Effect = throw : &{a: @Type} -> @Str -> a,\n$ M : @Type = @union Hit: {@Int}, Miss,\n\
                $ g : {} -> <Exn> M = M.Miss\n\
                $ f : @Int = do g {} is k | Exn.throw m => 0 | .Hit.{ v } => v\n";
     let (err, _) = coverage(src);
@@ -1447,7 +1447,7 @@ fn a_row_names_only_effects() {
         "{ROW_EFFECTS}$ N : @Type = @Int\n$ f : @Int -> <N> @Int = \\x => x\n"
     ));
     assert!(e.contains("type alias `N` is not an effect"), "got: {e:?}");
-    let e = errors(&format!("{ROW_EFFECTS}$ f : @ctx {{e: @Type}} -> @Int -> <Log e> @Int = \\x => x\n"));
+    let e = errors(&format!("{ROW_EFFECTS}$ f : &{{e: @Type}} -> @Int -> <Log e> @Int = \\x => x\n"));
     assert!(e.contains("effect `Log` takes no parameters"), "got: {e:?}");
 }
 
@@ -1472,10 +1472,10 @@ fn one_handler_serves_one_instance() {
 
 #[test]
 fn an_operation_variable_is_opaque_in_the_handler() {
-    let ok = "$ @mod M\n$ Put : @Effect = put : @ctx {a: @Type} -> a -> {},\n\
+    let ok = "$ @mod M\n$ Put : @Effect = put : &{a: @Type} -> a -> {},\n\
               $ f : ({} -> <Put> {}) -> @Int = \\b => do b {} is k | Put.put x => k {} | u => 0\n";
     assert_eq!(errors(ok), "");
-    let bad = "$ @mod M\n$ Put : @Effect = put : @ctx {a: @Type} -> a -> {},\n\
+    let bad = "$ @mod M\n$ Put : @Effect = put : &{a: @Type} -> a -> {},\n\
                $ f : ({} -> <Put> {}) -> @Int = \\b => do b {} is k | Put.put x => x + 0 | u => 0\n";
     assert!(errors(bad).contains("`a` of `Put.put`"), "got: {:?}", errors(bad));
 }
@@ -1510,87 +1510,87 @@ fn a_universe_holds_the_types_one_level_below() {
 // Test [Frontend-Level-Polymorphism]
 #[test]
 fn a_signature_binds_its_levels() {
-    let id = "$ @mod T\n$ id : @ctx {u: @l} -> (t: @Type u) -> t -> t = \\x => x\n";
+    let id = "$ @mod T\n$ id : &{u: @l} -> (t: @Type u) -> t -> t = \\x => x\n";
     let applies = |src: &str| assert_eq!(errors(&format!("{id}{src}")), "", "{src}");
     let blocked = |src: &str, want: &str| {
         let e = errors(&format!("{id}{src}"));
         assert!(e.contains(want), "{src}: got {e:?}");
     };
     applies("$ n : @Int = id @Int 3\n");
-    applies("$ n : @Int = id @ctx {.u = 1} @Int 3\n");
-    blocked("$ n : @Int = id @ctx {.u = 2} @Int 3\n", "universe level mismatch");
-    applies("$ g : @ctx {v: @l} -> (t: @Type v) -> t -> t = \\x => id @ctx {.u = v} t x\n");
-    blocked("$ g : @ctx {v: @l} -> (t: @Type v) -> t -> t = \\x => id @ctx {.u = w} t x\n", "the level `w` is not bound");
+    applies("$ n : @Int = id &{.u = 1} @Int 3\n");
+    blocked("$ n : @Int = id &{.u = 2} @Int 3\n", "universe level mismatch");
+    applies("$ g : &{v: @l} -> (t: @Type v) -> t -> t = \\x => id &{.u = v} t x\n");
+    blocked("$ g : &{v: @l} -> (t: @Type v) -> t -> t = \\x => id &{.u = w} t x\n", "the level `w` is not bound");
     // The body may not fix a named level.
-    blocked("$ count : (t: @Type 1) -> @Int = 0\n$ f : @ctx {u: @l} -> (t: @Type u) -> @Int = count t\n", "needs `u` to be `1`");
+    blocked("$ count : (t: @Type 1) -> @Int = 0\n$ f : &{u: @l} -> (t: @Type u) -> @Int = count t\n", "needs `u` to be `1`");
     // An `if` makes the constraints exact; without one they are inferred.
-    let need = "$ Pair : (a: @Type) -> (b: @Type) -> @Type = {a, b}\n$ need : @ctx {w: @l} -> (t: @Type w) -> (p: @Type w) -> @Int = 0\n";
+    let need = "$ Pair : (a: @Type) -> (b: @Type) -> @Type = {a, b}\n$ need : &{w: @l} -> (t: @Type w) -> (p: @Type w) -> @Int = 0\n";
     let body = "(a: @Type u) -> (b: @Type v) -> @Int = need (Pair a b) a\n";
-    applies(&format!("{need}$ f : @ctx {{u: @l, v: @l if v <= u}} -> {body}"));
-    applies(&format!("{need}$ f : @ctx {{u: @l, v: @l}} -> {body}$ k : @Int = f (@Type 1) @Int\n"));
-    blocked(&format!("{need}$ f : @ctx {{u: @l, v: @l}} -> {body}$ k : @Int = f @Int (@Type 1)\n"), "universe");
-    blocked(&format!("{need}$ f : @ctx {{u: @l, v: @l if u <= v}} -> {body}"), "which its `if` does not entail");
-    blocked("$ f : @ctx {u: @l, v: @l if u < v && v < u} -> (t: @Type u) -> @Int = 0\n", "cannot all hold");
+    applies(&format!("{need}$ f : &{{u: @l, v: @l if v <= u}} -> {body}"));
+    applies(&format!("{need}$ f : &{{u: @l, v: @l}} -> {body}$ k : @Int = f (@Type 1) @Int\n"));
+    blocked(&format!("{need}$ f : &{{u: @l, v: @l}} -> {body}$ k : @Int = f @Int (@Type 1)\n"), "universe");
+    blocked(&format!("{need}$ f : &{{u: @l, v: @l if u <= v}} -> {body}"), "which its `if` does not entail");
+    blocked("$ f : &{u: @l, v: @l if u < v && v < u} -> (t: @Type u) -> @Int = 0\n", "cannot all hold");
 }
 
-/// An explicit `@ctx {.f = e}` argument is the expression written, read by
+/// An explicit `&{.f = e}` argument is the expression written, read by
 /// its field's sort: a type, a size or a level.
 #[test]
 fn ctx_arguments_are_read_by_their_fields_sort() {
-    let decls = "$ @mod T\n$ first : @ctx {t: @Type} -> t -> t -> t = \\x _ => x\n\
-                 $ below : @ctx {n: @Nat} -> @Int = 0\n$ Same : @Type = @Int\n$ ten : @Nat = 10\n";
+    let decls = "$ @mod T\n$ first : &{t: @Type} -> t -> t -> t = \\x _ => x\n\
+                 $ below : &{n: @Nat} -> @Int = 0\n$ Same : @Type = @Int\n$ ten : @Nat = 10\n";
     let applies = |src: &str| assert_eq!(errors(&format!("{decls}{src}")), "", "{src}");
     let blocked = |src: &str, want: &str| {
         let e = errors(&format!("{decls}{src}"));
         assert!(e.contains(want), "{src}: got {e:?}");
     };
-    applies("$ n : @Int = first @ctx {.t = @Int} 1 2\n");
-    applies("$ n : @Int = first @ctx {.t = Same} 1 2\n");
-    applies("$ p : {@Int, @Int} = first @ctx {.t = {@Int, @Int}} {1, 2} {3, 4}\n");
-    applies("$ f : @Int -> @Int = first @ctx {.t = @Int -> @Int} (\\x => x) (\\x => x)\n");
-    applies("$ g : @ctx {s: @Type} -> s -> s = \\x => first @ctx {.t = s} x x\n");
-    applies("$ v : @Tensor 2 @Int = first @ctx {.t = @Tensor 2 @Int} [1, 2] [3, 4]\n");
-    blocked("$ n : @Int = first @ctx {.t = Nope} 1 2\n", "unknown type `Nope`");
-    blocked("$ n : @Int = first @ctx {.t = 5} 1 2\n", "expected a type");
-    applies("$ a : @Int = below @ctx {.n = 2 + 3}\n");
-    applies("$ a : @Int = below @ctx {.n = ten * 2}\n");
-    applies("$ f : @ctx {m: @Nat} -> @Int = below @ctx {.n = m + 1}\n");
-    blocked("$ f : @Int -> @Int = \\x => below @ctx {.n = x}\n", "a size that is a run-time value");
+    applies("$ n : @Int = first &{.t = @Int} 1 2\n");
+    applies("$ n : @Int = first &{.t = Same} 1 2\n");
+    applies("$ p : {@Int, @Int} = first &{.t = {@Int, @Int}} {1, 2} {3, 4}\n");
+    applies("$ f : @Int -> @Int = first &{.t = @Int -> @Int} (\\x => x) (\\x => x)\n");
+    applies("$ g : &{s: @Type} -> s -> s = \\x => first &{.t = s} x x\n");
+    applies("$ v : @Tensor 2 @Int = first &{.t = @Tensor 2 @Int} [1, 2] [3, 4]\n");
+    blocked("$ n : @Int = first &{.t = Nope} 1 2\n", "unknown type `Nope`");
+    blocked("$ n : @Int = first &{.t = 5} 1 2\n", "expected a type");
+    applies("$ a : @Int = below &{.n = 2 + 3}\n");
+    applies("$ a : @Int = below &{.n = ten * 2}\n");
+    applies("$ f : &{m: @Nat} -> @Int = below &{.n = m + 1}\n");
+    blocked("$ f : @Int -> @Int = \\x => below &{.n = x}\n", "a size that is a run-time value");
     // The checks of a written type apply: names, arity, imports, levels.
-    applies("$ n : @Int = let k = 2 in below @ctx {.n = k + 1}\n");
-    applies("$ v : {@Str, @Int} = first @ctx {.t = {@Str, @Int}} {\"a\", 1} {\"b\", 2}\n");
-    blocked("$ n : @Int = first @ctx {.t = elem} 1 2\n", "`elem` is not bound");
-    blocked("$ Box : (t: @Type) -> @Type = @struct val: t,\n$ n : @Int = first @ctx {.t = Box} 1 2\n", "takes 1 parameter(s) but 0 were given");
+    applies("$ n : @Int = let k = 2 in below &{.n = k + 1}\n");
+    applies("$ v : {@Str, @Int} = first &{.t = {@Str, @Int}} {\"a\", 1} {\"b\", 2}\n");
+    blocked("$ n : @Int = first &{.t = elem} 1 2\n", "`elem` is not bound");
+    blocked("$ Box : (t: @Type) -> @Type = @struct val: t,\n$ n : @Int = first &{.t = Box} 1 2\n", "takes 1 parameter(s) but 0 were given");
 }
 
 /// An argument at a declared type's `@Nat` parameter is read as a size, so
 /// a transparent `let` of a size stands there, in an annotation as in an
-/// explicit `@ctx` argument.
+/// explicit `&` argument.
 // Test [Frontend-Let-Transparent]
 #[test]
 fn a_let_of_a_size_is_a_declared_size_argument() {
     let decls = "$ @mod T\n$ Sized : (n: @Nat) -> @Type = @struct v: @Tensor n @Int,\n\
-                 $ first : @ctx {t: @Type} -> t -> t -> t = \\x _ => x\n";
+                 $ first : &{t: @Type} -> t -> t -> t = \\x _ => x\n";
     let applies = |src: &str| assert_eq!(errors(&format!("{decls}{src}")), "", "{src}");
     let blocked = |src: &str, want: &str| {
         let e = errors(&format!("{decls}{src}"));
         assert!(e.contains(want), "{src}: got {e:?}");
     };
     applies("$ a : @Int = let k = 2 in let s : Sized k = Sized.{ .v = [1, 2] } in 0\n");
-    applies("$ a : @Int = let k = 2 in let s = first @ctx {.t = Sized k} Sized.{ .v = [1, 2] } Sized.{ .v = [3, 4] } in 0\n");
+    applies("$ a : @Int = let k = 2 in let s = first &{.t = Sized k} Sized.{ .v = [1, 2] } Sized.{ .v = [3, 4] } in 0\n");
     blocked("$ a : @Int = let k = 3 in let s : Sized k = Sized.{ .v = [1, 2] } in 0\n", "expected `3`, found `2`");
 }
 
 /// The levels a signature states show in its printed type: a constant level,
-/// the `@ctx` level fields with their `if`, and the levels named there. An
+/// the `&` level fields with their `if`, and the levels named there. An
 /// unnamed level stays the bare `@Type` it was written as.
 #[test]
 fn a_signature_shows_its_levels() {
     let src = "$ @mod T
 $ count : (t: @Type 1) -> @Int = 0
 $ any : (t: @Type) -> @Int = 0
-$ up : @ctx {u: @l} -> (t: @Type (u + 1)) -> t -> t = \\x => x
-$ two : @ctx {u: @l, v: @l if v < u && u == @max u v} -> (t: @Type u) -> (s: @Type (@max u v)) -> @Int = 0
+$ up : &{u: @l} -> (t: @Type (u + 1)) -> t -> t = \\x => x
+$ two : &{u: @l, v: @l if v < u && u == @max u v} -> (t: @Type u) -> (s: @Type (@max u v)) -> @Int = 0
 ";
     let shown = with_checker(src, |checker, prog| {
         checker.check_program(prog).unwrap_or_else(|e| panic!("{}", e.render(src, "test.ares")));
@@ -1601,8 +1601,8 @@ $ two : @ctx {u: @l, v: @l if v < u && u == @max u v} -> (t: @Type u) -> (s: @Ty
         [
             "count : (t: @Type 1) -> @Int",
             "any : (t: @Type) -> @Int",
-            "up : @ctx {u: @l} -> (t: @Type (u + 1)) -> t -> t",
-            "two : @ctx {u: @l, v: @l if v < u && u == @max u v} -> (t: @Type u) -> (s: @Type (@max u v)) -> @Int",
+            "up : &{u: @l} -> (t: @Type (u + 1)) -> t -> t",
+            "two : &{u: @l, v: @l if v < u && u == @max u v} -> (t: @Type u) -> (s: @Type (@max u v)) -> @Int",
         ]
     );
 }
@@ -1622,7 +1622,7 @@ fn a_declared_type_lives_in_the_universe_of_its_members() {
     applies("$ L : (t: @Type) -> @Type = @union N: {}, C: {t, L t},\n$ k : @Type 2 = L (@Type 1)\n");
     blocked("$ L : (t: @Type) -> @Type = @union N: {}, C: {t, L t},\n$ k : @Type 1 = L (@Type 1)\n", "universe");
     // A constructor that stores a type is large.
-    blocked("$ P : @Type = @union P: @ctx {a: @Type} -> {a} -> P,\n$ k : @Type 1 = P\n", "universe");
+    blocked("$ P : @Type = @union P: &{a: @Type} -> {a} -> P,\n$ k : @Type 1 = P\n", "universe");
     // A stated universe bounds a parameter, at a written use and a construction.
     let boxed = "$ Box : (t: @Type) -> @Type 1 = @struct x: t,\n";
     applies(&format!("{boxed}$ k : @Type 1 = Box @Int\n"));
@@ -1641,26 +1641,26 @@ fn an_effectful_arrow_lives_with_its_effects() {
     };
     applies("$ Ask : @Effect = ask : {} -> @Int,\n$ c : @Int = count ({} -> <Ask> @Int)\n");
     // An operation generic in a type ranges over a universe, so its effect is large.
-    blocked("$ Exn : @Effect = throw : @ctx {a: @Type} -> @Str -> a,\n$ c : @Int = count ({} -> <Exn> @Int)\n");
+    blocked("$ Exn : @Effect = throw : &{a: @Type} -> @Str -> a,\n$ c : @Int = count ({} -> <Exn> @Int)\n");
     // An effect's arguments count.
     blocked("$ St : (s: @Type) -> @Effect = get : {} -> s,\n$ c : @Int = count ({} -> <St (@Type 1)> @Int)\n");
     // An effect variable counts as the effect it is solved to, at its arguments.
-    let run = "$ small : @ctx {t: @Type 1} -> t -> @Int = \\_ => 0\n\
-               $ run : @ctx {l: @Effect} -> ({} -> <l> @Int) -> @Int = \\g => small g\n";
+    let run = "$ small : &{t: @Type 1} -> t -> @Int = \\_ => 0\n\
+               $ run : &{l: @Effect} -> ({} -> <l> @Int) -> @Int = \\g => small g\n";
     applies(&format!("{run}$ Ask : @Effect = ask : {{}} -> @Int,\n$ c : @Int = run (\\_ => Ask.ask {{}})\n"));
-    blocked(&format!("{run}$ Exn : @Effect = throw : @ctx {{a: @Type}} -> @Str -> a,\n$ c : @Int = run (\\_ => Exn.throw \"no\")\n"));
-    blocked(&format!("{run}$ Exn : @Effect = throw : @ctx {{a: @Type}} -> @Str -> a,\n$ c : @Int = run @ctx {{.l = Exn}} (\\_ => Exn.throw \"no\")\n"));
+    blocked(&format!("{run}$ Exn : @Effect = throw : &{{a: @Type}} -> @Str -> a,\n$ c : @Int = run (\\_ => Exn.throw \"no\")\n"));
+    blocked(&format!("{run}$ Exn : @Effect = throw : &{{a: @Type}} -> @Str -> a,\n$ c : @Int = run &{{.l = Exn}} (\\_ => Exn.throw \"no\")\n"));
     let st = "$ St : (s: @Type) -> @Effect = get : {} -> s,\n";
-    applies(&format!("{run}{st}$ c : @Int = run @ctx {{.l = St @Int}} (\\_ => St.get {{}})\n"));
-    blocked(&format!("{run}{st}$ c : @Int = run @ctx {{.l = St (@Type 1)}} (\\_ => 0)\n"));
+    applies(&format!("{run}{st}$ c : @Int = run &{{.l = St @Int}} (\\_ => St.get {{}})\n"));
+    blocked(&format!("{run}{st}$ c : @Int = run &{{.l = St (@Type 1)}} (\\_ => 0)\n"));
 }
 
 // Test [Frontend-Effect-Label-Var]
 #[test]
 fn an_effect_variable_is_one_effect_solved_only_when_unique() {
     let decls = "$ @mod T\n$ Ask : @Effect = ask : {} -> @Int,\n$ Tell : @Effect = tell : @Int -> {},\n\
-                 $ one : @ctx {l: @Effect} -> ({} -> <l> @Int) -> <l> @Int = \\g => g {}\n\
-                 $ pass : @ctx {l: @Effect, e: @Row} -> ({} -> <l | e> @Int) -> <l | e> @Int = \\g => g {}\n";
+                 $ one : &{l: @Effect} -> ({} -> <l> @Int) -> <l> @Int = \\g => g {}\n\
+                 $ pass : &{l: @Effect, e: @Row} -> ({} -> <l | e> @Int) -> <l | e> @Int = \\g => g {}\n";
     let applies = |src: &str| assert_eq!(errors(&format!("{decls}{src}")), "", "{src}");
     let blocked = |src: &str, why: &str| {
         let e = errors(&format!("{decls}{src}"));
@@ -1672,12 +1672,12 @@ fn an_effect_variable_is_one_effect_solved_only_when_unique() {
     blocked("$ a : {} -> <Ask, Tell> @Int = one <| \\_ => let n = ask {} in tell n; n\n", "not handled");
     // Two effects leave `l` open until the use names it.
     blocked("$ a : {} -> <Ask, Tell> @Int = pass <| \\_ => let n = ask {} in tell n; n\n", "cannot tell which effect");
-    applies("$ a : {} -> <Ask, Tell> @Int = pass @ctx {.l = Tell} <| \\_ => let n = ask {} in tell n; n\n");
+    applies("$ a : {} -> <Ask, Tell> @Int = pass &{.l = Tell} <| \\_ => let n = ask {} in tell n; n\n");
     // Inside its body, `l` is an effect of its own.
-    applies("$ h : @ctx {l: @Effect} -> ({} -> <Ask, l> @Int) -> <l> @Int = \\g => do g {} is k | ask u => k 1\n");
-    blocked("$ h : @ctx {l: @Effect} -> ({} -> <l> @Int) -> <l> @Int = \\g => g {} + ask {}\n", "not handled");
+    applies("$ h : &{l: @Effect} -> ({} -> <Ask, l> @Int) -> <l> @Int = \\g => do g {} is k | ask u => k 1\n");
+    blocked("$ h : &{l: @Effect} -> ({} -> <l> @Int) -> <l> @Int = \\g => g {} + ask {}\n", "not handled");
     // A rigid label variable shows by its signature's name.
-    blocked("$ h : @ctx {lab: @Effect} -> ({} -> <lab> @Int) -> <Ask> @Int = \\g => g {}\n", "effect `lab` is performed");
+    blocked("$ h : &{lab: @Effect} -> ({} -> <lab> @Int) -> <Ask> @Int = \\g => g {}\n", "effect `lab` is performed");
 }
 
 #[test]
@@ -1694,28 +1694,28 @@ fn constructor_and_operation_variables_are_bound_in_their_ctx() {
     let vec = |cons: &str| format!("{m}$ Vec : (a: @Type) -> @Nat -> @Type = @union Nil: {{}} -> Vec a 0, Cons: {cons}\n");
     assert_eq!(
         fixed(&vec("{a, Vec a n} -> Vec a (n + 1)")),
-        vec("@ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)")
+        vec("&{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)")
     );
     let pair = |both: &str| format!("{m}$ E : @Type -> @Type = @union Lit: {{@Int}} -> E @Int, Both: {both}\n");
     assert_eq!(
-        fixed(&pair("@ctx {a: @Type} -> {E a, E b} -> E {a, b}")),
-        pair("@ctx {a: @Type, b: @Type} -> {E a, E b} -> E {a, b}")
+        fixed(&pair("&{a: @Type} -> {E a, E b} -> E {a, b}")),
+        pair("&{a: @Type, b: @Type} -> {E a, E b} -> E {a, b}")
     );
     let exn = |throw: &str| format!("{m}$ Exn : @Effect = throw : {throw},\n");
-    assert_eq!(fixed(&exn("@Str -> a")), exn("@ctx {a: @Type} -> @Str -> a"));
+    assert_eq!(fixed(&exn("@Str -> a")), exn("&{a: @Type} -> @Str -> a"));
     // Bound, they check, and a built value carries the size its binder names.
     let src = format!(
         "{}$ two : Vec @Int 2 = Vec.Cons.{{ 1, Vec.Cons.{{ 2, Vec.Nil }} }}\n",
-        vec("@ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)")
+        vec("&{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)")
     );
     assert_eq!(errors(&src), "");
-    let src = format!("{}$ f : @Int -> <Exn> @Str = \\n => Exn.throw \"no\"\n", exn("@ctx {a: @Type} -> @Str -> a"));
+    let src = format!("{}$ f : @Int -> <Exn> @Str = \\n => Exn.throw \"no\"\n", exn("&{a: @Type} -> @Str -> a"));
     assert_eq!(errors(&src), "");
 }
 
 #[test]
 fn a_handler_cannot_resume_with_a_value_of_its_own() {
-    let src = "$ @mod M\n$ Exn : @Effect = throw : @ctx {a: @Type} -> @Int -> a,\n\
+    let src = "$ @mod M\n$ Exn : @Effect = throw : &{a: @Type} -> @Int -> a,\n\
                $ ok : @Int = do Exn.throw 1 + 2 is k | Exn.throw n => n\n\
                $ bad : @Int = do Exn.throw 1 + 2 is k | Exn.throw n => k n\n";
     let e = errors(src);
@@ -1726,9 +1726,9 @@ fn a_handler_cannot_resume_with_a_value_of_its_own() {
 fn mutual_recursion_keeps_a_row_parameter_open() {
     let src = "$ @mod M\n\
                $ St : (e: @Row) -> @Type = @union Done: @Int, More: ({} -> <e> St e),\n\
-               $ serve : @ctx {e: @Row} -> St e -> @Int -> <e> @Int = \\st s =>\n\
+               $ serve : &{e: @Row} -> St e -> @Int -> <e> @Int = \\st s =>\n\
                \tst |> \\ | St.Done.{ r } => r + s | St.More.{ k } => step k s\n\
-               $ step : @ctx {e: @Row} -> ({} -> <e> St e) -> @Int -> <e> @Int = \\k s => serve (k {}) s\n";
+               $ step : &{e: @Row} -> ({} -> <e> St e) -> @Int -> <e> @Int = \\k s => serve (k {}) s\n";
     // A bare row variable is not printed; a closed one would show as `St <>`.
     assert_eq!(type_of(src, "serve"), "St a -> @Int -> @Int");
     assert_eq!(type_of(src, "step"), "({} -> St a) -> @Int -> @Int");
@@ -1766,11 +1766,11 @@ fn reflection_reports_member_sources_and_pending_types() {
 fn sizes_are_normalised_before_a_variable_binds() {
     // `n * 1` is the size `n`, not a binding of `n` to `n * 1` (a cycle).
     let src = "$ @mod M\n\
-               $ one : @ctx {n: @Nat} -> @Tensor (n * 1) @Int -> @Tensor n @Int = \\x => x\n\
-               $ zero : @ctx {n: @Nat} -> @Tensor n @Int -> @Tensor (n + 0) @Int = \\x => x\n\
-               $ comm : @ctx {n: @Nat, m: @Nat} -> @Tensor (n + m) @Int -> @Tensor (m + n) @Int = \\x => x\n";
+               $ one : &{n: @Nat} -> @Tensor (n * 1) @Int -> @Tensor n @Int = \\x => x\n\
+               $ zero : &{n: @Nat} -> @Tensor n @Int -> @Tensor (n + 0) @Int = \\x => x\n\
+               $ comm : &{n: @Nat, m: @Nat} -> @Tensor (n + m) @Int -> @Tensor (m + n) @Int = \\x => x\n";
     assert_eq!(errors(src), "");
-    let src = "$ @mod M\n$ succ : @ctx {n: @Nat} -> @Tensor n @Int -> @Tensor (n + 1) @Int = \\x => x\n";
+    let src = "$ @mod M\n$ succ : &{n: @Nat} -> @Tensor n @Int -> @Tensor (n + 1) @Int = \\x => x\n";
     assert!(errors(src).contains("size mismatch"), "{}", errors(src));
 }
 
@@ -1778,9 +1778,9 @@ fn sizes_are_normalised_before_a_variable_binds() {
 fn a_size_equation_solves_once_equal_terms_cancel() {
     // `n + 1 = 5` is `n = 4`; `2 * n = 6` waits until the result fixes `n`.
     let src = "$ @mod M\n\
-               $ head1 : @ctx {n: @Nat} -> @Tensor (n + 1) @Int -> @Int = \\t => head1 t\n\
+               $ head1 : &{n: @Nat} -> @Tensor (n + 1) @Int -> @Int = \\t => head1 t\n\
                $ a : @Tensor 5 @Int -> @Int = \\x => head1 x\n\
-               $ half : @ctx {n: @Nat} -> @Tensor (2 * n) @Int -> @Tensor n @Int = \\x => half x\n\
+               $ half : &{n: @Nat} -> @Tensor (2 * n) @Int -> @Tensor n @Int = \\x => half x\n\
                $ c : @Tensor 6 @Int -> @Tensor 3 @Int = \\x => half x\n";
     assert_eq!(errors(src), "");
 }
@@ -1789,7 +1789,7 @@ fn a_size_equation_solves_once_equal_terms_cancel() {
 fn a_postponed_size_equation_wakes_when_a_variable_is_solved() {
     // `n + m = 5` has no unique solution until `n` is known.
     let drop = "$ @mod M\n\
-                $ drop : @ctx {n: @Nat, m: @Nat} -> @Tensor (n + m) @Int -> @Tensor n @Int -> @Tensor m @Int = \\x y => drop x y\n";
+                $ drop : &{n: @Nat, m: @Nat} -> @Tensor (n + m) @Int -> @Tensor n @Int -> @Tensor m @Int = \\x y => drop x y\n";
     let ok = format!("{drop}$ b : @Tensor 5 @Int -> @Tensor 2 @Int -> @Tensor 3 @Int = \\x y => drop x y\n");
     assert_eq!(errors(&ok), "");
     let bad = format!("{drop}$ b : @Tensor 5 @Int -> @Tensor 7 @Int -> @Tensor 3 @Int = \\x y => drop x y\n");
@@ -1839,55 +1839,55 @@ fn an_equality_is_a_proposition() {
 }
 
 /// The prelude of the tests of proposition fields: a definition with one.
-const BELOW_FOUR: &str = "$ below : @ctx {n: @Nat, ok: n < 4} -> @Int = 1\n";
+const BELOW_FOUR: &str = "$ below : &{n: @Nat, ok: n < 4} -> @Int = 1\n";
 
 // Test [Frontend-Prop-Field]
 #[test]
 fn a_proposition_field_is_proved_at_each_use() {
     let (applies, blocked) = proposition_cases(BELOW_FOUR);
     // By computing it.
-    applies("$ a : @Int = below @ctx {.n = 3}\n");
-    applies("$ g : @ctx {n: @Nat, a: @Type, ok: 2 < n} -> @Tensor n a -> @Int = \\_ => 1\n$ a : @Int = g [1, 2, 3]\n");
-    blocked("$ a : @Int = below @ctx {.n = 4}\n", "cannot prove `4 < 4`, the `@ctx` field `ok` of `below`");
-    blocked("$ a : @Int = below @ctx {.n = 4}\n", "it computes to `false`");
+    applies("$ a : @Int = below &{.n = 3}\n");
+    applies("$ g : &{n: @Nat, a: @Type, ok: 2 < n} -> @Tensor n a -> @Int = \\_ => 1\n$ a : @Int = g [1, 2, 3]\n");
+    blocked("$ a : @Int = below &{.n = 4}\n", "cannot prove `4 < 4`, the `&` field `ok` of `below`");
+    blocked("$ a : @Int = below &{.n = 4}\n", "it computes to `false`");
     // From the definition's own proof fields, read as literals.
-    applies("$ f : @ctx {m: @Nat, p: m < 4} -> @Int = below @ctx {.n = m}\n");
-    applies("$ f : @ctx {m k: @Nat, p: m < 4 && k < 2} -> @Int = below @ctx {.n = m}\n");
-    applies("$ f : @ctx {m: @Nat, p: not (4 <= m)} -> @Int = below @ctx {.n = m}\n");
-    applies("$ f : @ctx {m k: @Nat, p: m ~ k, q: k < 4} -> @Int = below @ctx {.n = m}\n");
-    blocked("$ f : @ctx {m: @Nat} -> @Int = below @ctx {.n = m}\n", "no hypothesis is in scope");
-    blocked("$ f : @ctx {m: @Nat, p: m < 2} -> @Int = below @ctx {.n = m + 1}\n", "hypotheses in scope: `m < 2`");
-    blocked("$ f : @ctx {m k: @Nat, p: m < 4 || k < 4} -> @Int = below @ctx {.n = m}\n", "cannot prove `m < 4`");
+    applies("$ f : &{m: @Nat, p: m < 4} -> @Int = below &{.n = m}\n");
+    applies("$ f : &{m k: @Nat, p: m < 4 && k < 2} -> @Int = below &{.n = m}\n");
+    applies("$ f : &{m: @Nat, p: not (4 <= m)} -> @Int = below &{.n = m}\n");
+    applies("$ f : &{m k: @Nat, p: m ~ k, q: k < 4} -> @Int = below &{.n = m}\n");
+    blocked("$ f : &{m: @Nat} -> @Int = below &{.n = m}\n", "no hypothesis is in scope");
+    blocked("$ f : &{m: @Nat, p: m < 2} -> @Int = below &{.n = m + 1}\n", "hypotheses in scope: `m < 2`");
+    blocked("$ f : &{m k: @Nat, p: m < 4 || k < 4} -> @Int = below &{.n = m}\n", "cannot prove `m < 4`");
     // Contradictory hypotheses prove anything.
-    applies("$ f : @ctx {m: @Nat, p: m < 2, q: 2 <= m} -> @Int = below @ctx {.n = 9}\n");
+    applies("$ f : &{m: @Nat, p: m < 2, q: 2 <= m} -> @Int = below &{.n = 9}\n");
     // Given explicitly, it is checked as a proof; a hole shows the goal.
-    applies("$ a : @Int = below @ctx {.n = 2, .ok = @refl true}\n");
-    applies("$ f : @ctx {m: @Nat, p: m < 4} -> @Int = below @ctx {.n = m, .ok = p}\n");
-    blocked("$ a : @Int = below @ctx {.n = 6, .ok = @refl true}\n", "`6 < 4` and `true` do not compute to one value");
-    blocked("$ f : @ctx {m: @Nat, p: m < 4} -> @Int = below @ctx {.n = m, .ok = ???}\n", "hole `???` has type `m < 4`");
-    blocked("$ f : @ctx {m: @Nat, p: m < 4} -> @Int = below @ctx {.n = m, .ok = ???}\n", "hypotheses in scope: `m < 4`");
+    applies("$ a : @Int = below &{.n = 2, .ok = @refl true}\n");
+    applies("$ f : &{m: @Nat, p: m < 4} -> @Int = below &{.n = m, .ok = p}\n");
+    blocked("$ a : @Int = below &{.n = 6, .ok = @refl true}\n", "`6 < 4` and `true` do not compute to one value");
+    blocked("$ f : &{m: @Nat, p: m < 4} -> @Int = below &{.n = m, .ok = ???}\n", "hole `???` has type `m < 4`");
+    blocked("$ f : &{m: @Nat, p: m < 4} -> @Int = below &{.n = m, .ok = ???}\n", "hypotheses in scope: `m < 4`");
     // With an instance field too, each is solved its own way.
-    applies("$ h : @ctx {t: @Type, n: @Nat, o: IOrd t, ok: n < 2} -> t -> t -> Bool = \\x y => x < y\n$ a : Bool = h @ctx {.n = 1} 3 4\n");
-    blocked("$ h : @ctx {t: @Type, n: @Nat, o: IOrd t, ok: n < 2} -> t -> t -> Bool = \\x y => x < y\n$ a : Bool = h @ctx {.n = 2} 3 4\n", "cannot prove `2 < 2`");
+    applies("$ h : &{t: @Type, n: @Nat, o: IOrd t, ok: n < 2} -> t -> t -> Bool = \\x y => x < y\n$ a : Bool = h &{.n = 1} 3 4\n");
+    blocked("$ h : &{t: @Type, n: @Nat, o: IOrd t, ok: n < 2} -> t -> t -> Bool = \\x y => x < y\n$ a : Bool = h &{.n = 2} 3 4\n", "cannot prove `2 < 2`");
 }
 
 // Test [Frontend-Branch-Hypothesis]
 #[test]
 fn a_branch_proves_what_it_tested() {
     let (applies, blocked) = proposition_cases(BELOW_FOUR);
-    applies("$ f : @ctx {m: @Nat} -> @Int = if m < 4 => below @ctx {.n = m} else 0\n");
-    applies("$ f : @ctx {m: @Nat} -> @Int = if 4 <= m => 0 else below @ctx {.n = m}\n");
-    applies("$ f : @ctx {m k: @Nat} -> @Int = if k < 9 && m < 4 => below @ctx {.n = m} else 0\n");
-    applies("$ f : @ctx {m: @Nat} -> @Int = if m < 4 => (if 4 <= m => below @ctx {.n = 7} else 1) else 0\n");
-    blocked("$ f : @ctx {m: @Nat} -> @Int = if m < 4 => 0 else below @ctx {.n = m}\n", "hypotheses in scope: `(m < 4) ~ false`");
+    applies("$ f : &{m: @Nat} -> @Int = if m < 4 => below &{.n = m} else 0\n");
+    applies("$ f : &{m: @Nat} -> @Int = if 4 <= m => 0 else below &{.n = m}\n");
+    applies("$ f : &{m k: @Nat} -> @Int = if k < 9 && m < 4 => below &{.n = m} else 0\n");
+    applies("$ f : &{m: @Nat} -> @Int = if m < 4 => (if 4 <= m => below &{.n = 7} else 1) else 0\n");
+    blocked("$ f : &{m: @Nat} -> @Int = if m < 4 => 0 else below &{.n = m}\n", "hypotheses in scope: `(m < 4) ~ false`");
     // A match arm knows the literal it matched, a catch-all the ones it did not.
-    applies("$ f : @ctx {m: @Nat} -> @Int = m |> \\ | 2 => below @ctx {.n = m} | _ => 0\n");
-    applies("$ f : @ctx {m: @Nat} -> @Int = m |> \\ | 9 => 0 | _ => 1\n");
-    applies("$ f : @ctx {m: @Nat} -> @Int = m |> \\ | _ if m < 4 => below @ctx {.n = m} | _ => 0\n");
-    blocked("$ f : @ctx {m: @Nat} -> @Int = m |> \\ | 7 => below @ctx {.n = m} | _ => 0\n", "it computes to `false`");
-    blocked("$ f : @ctx {m: @Nat} -> @Int = m |> \\ | 2 => 0 | _ => below @ctx {.n = m}\n", "hypotheses in scope: `(m == 2) ~ false`");
+    applies("$ f : &{m: @Nat} -> @Int = m |> \\ | 2 => below &{.n = m} | _ => 0\n");
+    applies("$ f : &{m: @Nat} -> @Int = m |> \\ | 9 => 0 | _ => 1\n");
+    applies("$ f : &{m: @Nat} -> @Int = m |> \\ | _ if m < 4 => below &{.n = m} | _ => 0\n");
+    blocked("$ f : &{m: @Nat} -> @Int = m |> \\ | 7 => below &{.n = m} | _ => 0\n", "it computes to `false`");
+    blocked("$ f : &{m: @Nat} -> @Int = m |> \\ | 2 => 0 | _ => below &{.n = m}\n", "hypotheses in scope: `(m == 2) ~ false`");
     // A branch on a run-time value adds nothing.
-    blocked("$ f : @ctx {m: @Nat} -> @Int -> @Int = \\x => if x < 4 => below @ctx {.n = m} else 0\n", "no hypothesis is in scope");
+    blocked("$ f : &{m: @Nat} -> @Int -> @Int = \\x => if x < 4 => below &{.n = m} else 0\n", "no hypothesis is in scope");
 }
 
 // Test [Frontend-Prop-Impredicative]
@@ -2052,9 +2052,9 @@ fn a_transport_motive_may_be_qualified() {
 // ## Dependent matching (#543)
 
 const VEC: &str = "$ @mod M\n$ Vec : (a: @Type) -> @Nat -> @Type =\n    \
-                   @union Nil: {} -> Vec a 0, Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)\n\
+                   @union Nil: {} -> Vec a 0, Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)\n\
                    $ Expr : @Type -> @Type = @union Num: {@Int} -> Expr @Int, Flag: {Bool} -> Expr Bool,\n    \
-                   Both: @ctx {a b: @Type} -> {Expr a, Expr b} -> Expr {a, b}\n";
+                   Both: &{a b: @Type} -> {Expr a, Expr b} -> Expr {a, b}\n";
 
 // Test [Frontend-Index-Refinement]
 #[test]
@@ -2064,28 +2064,28 @@ fn a_match_refines_a_size_index_in_each_arm() {
         let e = errors(&format!("{VEC}{def}"));
         assert!(e.contains(want), "{def}: {e}");
     };
-    applies("$ map : @ctx {a b: @Type, n: @Nat} -> (a -> b) -> Vec a n -> Vec b n = \\f v =>\n    \
+    applies("$ map : &{a b: @Type, n: @Nat} -> (a -> b) -> Vec a n -> Vec b n = \\f v =>\n    \
              v |> \\ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => Vec.Cons.{ f h, map f t }\n");
-    applies("$ tail : @ctx {a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a n = \\v =>\n    \
+    applies("$ tail : &{a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a n = \\v =>\n    \
              v |> \\ | Vec.Cons.{ _, t } => t | _ => tail v\n");
-    applies("$ zip : @ctx {a: @Type, n: @Nat} -> Vec a n -> Vec a n -> Vec {a, a} n = \\v w =>\n    \
+    applies("$ zip : &{a: @Type, n: @Nat} -> Vec a n -> Vec a n -> Vec {a, a} n = \\v w =>\n    \
              v |> \\ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => \
              (w |> \\ | Vec.Cons.{ k, u } => Vec.Cons.{ {h, k}, zip t u } | _ => zip v w)\n");
-    applies("$ second : @ctx {a: @Type, n: @Nat} -> Vec a (n + 2) -> a = \\v =>\n    \
+    applies("$ second : &{a: @Type, n: @Nat} -> Vec a (n + 2) -> a = \\v =>\n    \
              v |> \\ | Vec.Cons.{ _, Vec.Cons.{ h, _ } } => h | _ => second v\n");
     // A literal arm on a size the types mention refines it the same way.
     applies("$ empty : (n: @Nat) -> @Int -> Vec @Int n = \\x => n |> \\ | 0 => Vec.Nil | _ => empty n x\n");
-    applies("$ one : @ctx {m: @Nat} -> Vec @Int m -> @Int = \\v =>\n    \
+    applies("$ one : &{m: @Nat} -> Vec @Int m -> @Int = \\v =>\n    \
              m |> \\ | 1 => (v |> \\ | Vec.Cons.{ h, _ } => h | _ => 0) | _ => 0\n");
     blocked("$ empty : (n: @Nat) -> @Int -> Vec @Int n = \\x => n |> \\ | 0 => Vec.Nil | _ => Vec.Nil\n", "needs `n` to be `0`");
     // An arm whose equations fail refines nothing, and is typed as before.
-    applies("$ tail : @ctx {a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a n = \\v =>\n    \
+    applies("$ tail : &{a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a n = \\v =>\n    \
              v |> \\ | Vec.Cons.{ _, t } => t | Vec.Nil => tail v\n");
     applies("$ num : Expr @Int -> @Int = \\ | Expr.Num.{ n } => n | Expr.Flag.{ _ } => 0 | _ => 1\n");
     // In `Cons` the length is one more than the tail's, never 0.
-    blocked("$ bad : @ctx {a: @Type, n: @Nat} -> Vec a n -> Vec a 0 = \\v =>\n    \
+    blocked("$ bad : &{a: @Type, n: @Nat} -> Vec a n -> Vec a 0 = \\v =>\n    \
              v |> \\ | Vec.Cons.{ _, t } => v | Vec.Nil => v\n", "size equation");
-    blocked("$ bad : @ctx {a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a (n + 1) = \\v =>\n    \
+    blocked("$ bad : &{a: @Type, n: @Nat} -> Vec a (n + 1) -> Vec a (n + 1) = \\v =>\n    \
              v |> \\ | Vec.Cons.{ _, t } => t | _ => v\n", "size mismatch");
 }
 
@@ -2097,9 +2097,9 @@ fn a_match_refines_a_type_index_in_each_arm() {
         let e = errors(&format!("{VEC}{def}"));
         assert!(e.contains(want), "{def}: {e}");
     };
-    applies("$ eval : @ctx {a: @Type} -> Expr a -> a =\n    \
+    applies("$ eval : &{a: @Type} -> Expr a -> a =\n    \
              \\ | Expr.Num.{ n } => n | Expr.Flag.{ b } => not b | Expr.Both.{ l, r } => {eval l, eval r}\n");
-    blocked("$ eval : @ctx {a: @Type} -> Expr a -> a = \\ | Expr.Num.{ n } => true | _ => eval (Expr.Num.{ 1 })\n", "expected @Int, found Bool");
+    blocked("$ eval : &{a: @Type} -> Expr a -> a = \\ | Expr.Num.{ n } => true | _ => eval (Expr.Num.{ 1 })\n", "expected @Int, found Bool");
 }
 
 // Test [Frontend-Index-Refinement]
@@ -2110,24 +2110,24 @@ fn what_an_arm_learns_ends_with_it() {
         let e = errors(&format!("{VEC}{def}"));
         assert!(e.contains(want), "{def}: {e}");
     };
-    applies("$ inside : @ctx {a: @Type} -> Expr a -> a -> @Int = \\e x =>\n    \
+    applies("$ inside : &{a: @Type} -> Expr a -> a -> @Int = \\e x =>\n    \
              e |> \\ | Expr.Num.{ _ } => x + 1 | _ => 0\n");
     // Outside the arm `a` is any type again.
-    blocked("$ leak : @ctx {a: @Type} -> Expr a -> a -> @Int = \\e x =>\n    \
+    blocked("$ leak : &{a: @Type} -> Expr a -> a -> @Int = \\e x =>\n    \
              (e |> \\ | Expr.Num.{ _ } => x + 1 | _ => 0) + x\n", "needs `a` to be `@Int`");
     // The type of the match may not mention the constructor's own size.
-    blocked("$ escape : @ctx {a: @Type, n: @Nat} -> Vec a n -> @Int = \\v =>\n    \
+    blocked("$ escape : &{a: @Type, n: @Nat} -> Vec a n -> @Int = \\v =>\n    \
              let w = v |> \\ | Vec.Cons.{ _, t } => t | _ => v in 0\n", "needs `n` of `Cons` to be the same as `n`");
 }
 
 #[test]
 fn a_hole_in_an_arm_has_the_type_the_arm_gives_it() {
-    let app = "$ app : @ctx {a: @Type, m n: @Nat} -> Vec a m -> Vec a n -> Vec a (m + n) = \\v w =>\n    \
+    let app = "$ app : &{a: @Type, m n: @Nat} -> Vec a m -> Vec a n -> Vec a (m + n) = \\v w =>\n    \
                v |> \\ | Vec.Nil => ??? | Vec.Cons.{ h, t } => Vec.Cons.{ h, app t w }\n";
     let e = rendered_errors(&format!("{VEC}{app}"));
     assert!(e.contains("hole `???` has type `Vec a n`"), "{e}");
     assert!(e.contains("in scope with this type: `w`"), "{e}");
-    let zip = "$ zip : @ctx {a: @Type, n: @Nat} -> Vec a n -> Vec a n -> Vec {a, a} n = \\v w =>\n    \
+    let zip = "$ zip : &{a: @Type, n: @Nat} -> Vec a n -> Vec a n -> Vec {a, a} n = \\v w =>\n    \
                v |> \\ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => ???\n";
     let e = rendered_errors(&format!("{VEC}{zip}"));
     assert!(e.contains("hole `???` has type `Vec {a, a} (n' + 1)`"), "{e}");
@@ -2136,7 +2136,7 @@ fn a_hole_in_an_arm_has_the_type_the_arm_gives_it() {
 // ## Dependent fields (#543)
 
 const SIZED: &str = "$ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,\n\
-                     $ cons : @ctx {a: @Type, n: @Nat} -> a -> Vec a n -> Vec a (n + 1) = \\x v => Vec.Cons.{ x, v }\n";
+                     $ cons : &{a: @Type, n: @Nat} -> a -> Vec a n -> Vec a (n + 1) = \\x v => Vec.Cons.{ x, v }\n";
 
 // Test [Frontend-Dependent-Field]
 #[test]
@@ -2149,11 +2149,11 @@ fn a_literal_checks_later_fields_at_the_size_it_gives() {
     applies("$ one : Sized @Int = { .len = 1, .items = cons 5 Vec.Nil }\n");
     applies("$ two : Sized @Int = Sized.{ 2, cons 5 <| cons 6 Vec.Nil }\n");
     applies("$ k : @Int = let n = 1 in let s : Sized @Int = { .len = n, .items = cons 5 Vec.Nil } in 0\n");
-    applies("$ wrap : @ctx {n: @Nat} -> Vec @Int n -> Sized @Int = \\v => { .len = n, .items = v }\n");
+    applies("$ wrap : &{n: @Nat} -> Vec @Int n -> Sized @Int = \\v => { .len = n, .items = v }\n");
     blocked("$ bad : Sized @Int = { .len = 2, .items = cons 5 Vec.Nil }\n", "size mismatch");
     blocked("$ bad : @Nat -> Sized @Int = \\k => { .len = k, .items = Vec.Nil }\n", "a size that is a run-time value");
     // A struct with a dependent field is not a record.
-    blocked("$ g : @ctx {r: @Row} -> { len: @Nat | r } -> @Nat = \\x => x.len\n\
+    blocked("$ g : &{r: @Row} -> { len: @Nat | r } -> @Nat = \\x => x.len\n\
              $ bad : @Nat = g (Sized.{ 0, Vec.Nil })\n", "expected { len: @Nat");
     blocked("$ T : @Type = @struct @extern \"C\" n: @Nat, v: @Tensor n @Int,\n", "C-layout struct");
 }
@@ -2166,9 +2166,9 @@ fn a_pattern_names_the_size_of_a_dependent_field() {
         let e = errors(&format!("{VEC}{SIZED}{def}"));
         assert!(e.contains(want), "{def}: {e}");
     };
-    applies("$ push : @ctx {a: @Type} -> a -> Sized a -> Sized a = \\x s =>\n    \
+    applies("$ push : &{a: @Type} -> a -> Sized a -> Sized a = \\x s =>\n    \
              let { .len, .items } = s in { .len = len + 1, .items = cons x items }\n");
-    applies("$ push : @ctx {a: @Type} -> a -> Sized a -> Sized a = \\x s =>\n    \
+    applies("$ push : &{a: @Type} -> a -> Sized a -> Sized a = \\x s =>\n    \
              s |> \\ | Sized.{ n, v } => Sized.{ n + 1, cons x v }\n");
     applies("$ ok : Sized @Int -> @Int = \\s => let { .len, .items } = s in let v : Vec @Int len = items in 0\n");
     applies("$ count : Sized @Int -> @Nat = \\s => s.len\n");

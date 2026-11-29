@@ -5,9 +5,9 @@ $ Expr : @Type -> @Type = @union
     Flag: { Bool } -> Expr Bool
 
 # In the arm `Num`, `a` is `@Int`, so the arm must give an `@Int`.
-$ eval : @ctx {a: @Type} -> Expr a -> a = \e =>
+$ eval : &{a: @Type} -> Expr a -> a = \e =>
     e |> \ | Expr.Num.{ n } => true | Expr.Flag.{ b } => b  #~ error[TYPE_MISMATCH]: expected @Int, found Bool
 
 # What an arm learns ends with it: outside, `a` is any type again.
-$ leak : @ctx {a: @Type} -> Expr a -> a -> @Int = \e x =>  #~ error[TYPE_MISMATCH]: needs `a` to be `@Int`
+$ leak : &{a: @Type} -> Expr a -> a -> @Int = \e x =>  #~ error[TYPE_MISMATCH]: needs `a` to be `@Int`
     (e |> \ | Expr.Num.{ _ } => x + 1 | _ => 0) + x

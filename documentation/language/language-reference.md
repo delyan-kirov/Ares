@@ -183,7 +183,7 @@ it may be left to the body with `_` (3.11). `$a` and `$ a` are the same.
 Simple:
 ```ares
 $ answer : @Int = 42
-$ id : @ctx {t: @Type} -> t -> t = \x => x
+$ id : &{t: @Type} -> t -> t = \x => x
 ```
 
 Involved (definitions may appear in any order and reference each other):
@@ -324,7 +324,7 @@ open row (a row variable), which is what makes a function effect-polymorphic.
 $ State : @Effect = get : {} -> @Int, put : @Int -> {},
 $ pure : @Int -> @Int = \x => x                       # pure (empty row)
 $ act  : {} -> <State> @Int = get {}                  # may perform State
-$ poly : @ctx {a: @Type, e: @Row, b: @Type} -> (a -> <e> b) -> a -> <e> b = \f x => f x   # effect-polymorphic
+$ poly : &{a: @Type, e: @Row, b: @Type} -> (a -> <e> b) -> a -> <e> b = \f x => f x   # effect-polymorphic
 ```
 
 A parameter may be named, `(x: A) -> B`. The type is the same as `A -> B`, and
@@ -333,7 +333,7 @@ callers pass plain arguments.
 A definition's signature binds the parameters it names, so the body needs no
 lambda for them: a named parameter `(x: A)` binds `x`, a closed record
 `{x: A, y: B}` binds its fields, and `{}` binds nothing. This covers the
-leading run of such parameters (after any `@ctx`). The body's lambdas bind the
+leading run of such parameters (after any `&`). The body's lambdas bind the
 parameters after that run, left to right, so which parameter a lambda binds
 is read off the signature alone. A record kept whole is a named parameter,
 `(r: {x: A, y: B})`.
@@ -348,8 +348,8 @@ $ later : {} -> @Int -> @Int = \x => x + 1
 The result type may not name the parameter yet: `(n: @Nat) -> @Tensor n @Int`
 is a dependent function type, which comes with dependent types (#406).
 
-## 3.6 Type variables and `@ctx`
-A signature binds its type variables in a `@ctx` parameter (#537): a type
+## 3.6 Type variables and `&`
+A signature binds its type variables in a `&` parameter (#537): a type
 `t: @Type`, a size `n: @Nat`, an effect row `e: @Row` or one effect
 `l: @Effect` (8.5), each solved by unification. The same record names the instances the signature needs, fields
 whose type is a `@Class`, which instance search solves (7.4), and the
@@ -358,33 +358,33 @@ of a field's type decides how it is solved. The checker reads that sort with
 the type-level globals at the type's head unfolded (#590), so after
 `$ Ty : @Type 2 = @Type`, a field `t: Ty` is a type variable, and a class or
 proposition written through a type-level function is still an instance field
-or a precondition. A lowercase name in a type is whatever is in scope: a `@ctx` field, a
+or a precondition. A lowercase name in a type is whatever is in scope: a `&` field, a
 `(t: @Type)` parameter, or a global (3.10). A name nothing binds is a
-`TYPE_UNBOUND` error whose fix adds it to the signature's `@ctx`, with the kind
+`TYPE_UNBOUND` error whose fix adds it to the signature's `&`, with the kind
 its uses give it. A field the signature uses as a size is a `@Nat`.
 
 ```ares
-$ fst : @ctx {a b: @Type} -> {a, b} -> a = \t => t.0
-$ const : @ctx {t u: @Type} -> t -> u -> t = \x y => x
+$ fst : &{a b: @Type} -> {a, b} -> a = \t => t.0
+$ const : &{t u: @Type} -> t -> u -> t = \x y => x
 ```
 
 Fields of one type share it by juxtaposition (#575): `{a b: @Type}` is
 `{a: @Type, b: @Type}`, each name with its own copy of the type. A run of
 names followed by `:` is a group, never an application, so a tuple `{a, b}`
-keeps its comma. Groups stand wherever fields are named: `@ctx`, record types,
+keeps its comma. Groups stand wherever fields are named: `&`, record types,
 struct fields, payload fields and effect operations. `ares fmt` merges
 adjacent fields of one type into a group, unless a comment stands between
 them.
 
 ```ares
-$ insert : @ctx {k v: @Type, o: IOrd k} -> k -> v -> List {k, v} -> List {k, v} =
+$ insert : &{k v: @Type, o: IOrd k} -> k -> v -> List {k, v} -> List {k, v} =
     \key val xs => {key, val} :: xs
 $ Vec3 : @Type = @struct x y z: @Float64
 ```
 
-A caller leaves `@ctx` fields to unification, or gives some by name with an
-explicit argument that mirrors the binder, `f @ctx {.t = @Int} x`; the others
-are still solved. `@ctx` parameters stand anywhere on a global's signature, at
+A caller leaves `&` fields to unification, or gives some by name with an
+explicit argument that mirrors the binder, `f &{.t = @Int} x`; the others
+are still solved. `&` parameters stand anywhere on a global's signature, at
 least one field each, names unique across the signature, and never inside a
 parameter's type, an annotation, a local `let`'s type or a field type. Inside the body,
 an annotation names the signature's variables, `\(x: a) => ...`.
@@ -392,7 +392,7 @@ an annotation names the signature's variables, `\(x: a) => ...`.
 A `(t: @Type)` or `(n: @Nat)` parameter is bound explicitly instead: the
 result may name it, and each call passes it, a type (erased at run time) or a
 size (passed as the `@Nat` it is). Such an argument, like a type or size in an
-explicit `@ctx {.t = ...}`, is read as an annotation is: a name nothing binds
+explicit `&{.t = ...}`, is read as an annotation is: a name nothing binds
 is unbound, a declared type takes all its parameters at the levels they
 state, and a `let` of a size stands for that size.
 
@@ -404,11 +404,11 @@ $ seven : @Int = ident @Int 7
 A `@Nat` field is erased unless the body needs the number: when the body reads
 it as a value, or passes it to a callee that needs its own, callers pass the
 size they solved it to. Such a size must then be known at the call: a literal,
-or a size the caller's own `@ctx` binds. A size only the types mention, like a
+or a size the caller's own `&` binds. A size only the types mention, like a
 slice's, is never passed, so nothing has to supply it.
 
 ```ares
-$ size_of : @ctx {n: @Nat, a: @Type} -> @Tensor n a -> @Nat = \_ => n
+$ size_of : &{n: @Nat, a: @Type} -> @Tensor n a -> @Nat = \_ => n
 $ three : @Nat = size_of [1, 2, 3]
 ```
 
@@ -424,7 +424,7 @@ $ n : @Int = p.0
 
 Involved (generic, nested, first-class):
 ```ares
-$ swap : @ctx {a b: @Type} -> {a, b} -> {b, a} = \t => {t.1, t.0}
+$ swap : &{a b: @Type} -> {a, b} -> {b, a} = \t => {t.1, t.0}
 $ nested : {@Int, {@Int, @Int}} = {1, {2, 3}}
 $ deep : @Int = nested.1.0 + nested.1.1        # 5
 ```
@@ -436,13 +436,13 @@ least those fields. Records are structural (unify by field name).
 
 Simple:
 ```ares
-$ area : @ctx {r: @Row} -> { x: @Int, y: @Int | r } -> @Int = \p => p.x * p.y
+$ area : &{r: @Row} -> { x: @Int, y: @Int | r } -> @Int = \p => p.x * p.y
 ```
 
 Involved (update preserves the open tail; `..p` extends `p` with a field):
 ```ares
-$ shift : @ctx {r: @Row} -> { x: @Int | r } -> { x: @Int | r } = \p => { .x = p.x + 10 | p }
-$ tag   : @ctx {r: @Row} -> { x: @Int | r } -> { x: @Int, t: @Int | r } = \p => { .t = 99, ..p }
+$ shift : &{r: @Row} -> { x: @Int | r } -> { x: @Int | r } = \p => { .x = p.x + 10 | p }
+$ tag   : &{r: @Row} -> { x: @Int | r } -> { x: @Int, t: @Int | r } = \p => { .t = 99, ..p }
 ```
 
 ## 3.9 Sized tensors
@@ -530,7 +530,7 @@ global's type is the filled-in one. Each `_` is its own unknown.
 
 ```ares
 $ succ : _ -> @Int = \x => x + 1        # succ : @Int -> @Int
-$ same : @ctx {a: @Type} -> a -> _ = \x => x               # same : a -> a
+$ same : &{a: @Type} -> a -> _ = \x => x               # same : a -> a
 $ n : @Int = let p : {_, Bool} = {3, true} in p.0
 ```
 
@@ -558,43 +558,43 @@ $ small : @Type 2 = @Type 1
 
 A bare `@Type` is level-polymorphic: each use picks its level, and the checker
 infers the constraints between levels from the definition's body. A signature
-names its levels in its first `@ctx`, as `u: @l` fields ahead of every
+names its levels in its first `&`, as `u: @l` fields ahead of every
 parameter, and writes `@Type u`, `@Type (u + 1)` or `@Type (@max u v)`. A
 named level is the signature's own, so the body cannot fix it; a use leaves it
-to unification or gives it as a `@ctx` argument.
+to unification or gives it as a `&` argument.
 
 ```ares
-$ id : @ctx {u: @l} -> (t: @Type u) -> t -> t = \x => x
-$ three : @Int = id @ctx {.u = 1} @Int 3
+$ id : &{u: @l} -> (t: @Type u) -> t -> t = \x => x
+$ three : @Int = id &{.u = 1} @Int 3
 ```
 
-What the body needs of a `@ctx` variable's level binds every use, also when
-the variable appears only in the `@ctx`: with `$ countt : @ctx {t: @Type} ->
+What the body needs of a `&` variable's level binds every use, also when
+the variable appears only in the `&`: with `$ countt : &{t: @Type} ->
 {} -> @Int = count t` for a `count` that takes a `(t: @Type 1)`, the use
-`countt @ctx {.t = @Type 1} {}` is a universe error (#613).
+`countt &{.t = @Type 1} {}` is a universe error (#613).
 
 Without an `if`, the constraints between named levels are inferred as for a
-bare `@Type`. An `if` ending the `@ctx` states them exactly: `<`, `<=`, `>`,
+bare `@Type`. An `if` ending the `&` states them exactly: `<`, `<=`, `>`,
 `>=` and `==` between levels, joined by `&&`. The body may need only what the
 `if` entails, and every use must meet it.
 
 ```ares
 $ Both : (a: @Type) -> (b: @Type) -> @Type = {a, b}
-$ same_level : @ctx {w: @l} -> (t: @Type w) -> (p: @Type w) -> @Int = 0
-$ check : @ctx {u: @l, v: @l if v <= u} -> (a: @Type u) -> (b: @Type v) -> @Int = same_level (Both a b) a
+$ same_level : &{w: @l} -> (t: @Type w) -> (p: @Type w) -> @Int = 0
+$ check : &{u: @l, v: @l if v <= u} -> (a: @Type u) -> (b: @Type v) -> @Int = same_level (Both a b) a
 ```
 
 A declared type (`@struct`, `@union`) lives in the universe its
 signature states, and every member must fit in it. A bare `@Type` there is the
 least universe that holds every member, so `List t` is at the level of `t`. A
-constructor or operation that binds a type in its own `@ctx` stores a
+constructor or operation that binds a type in its own `&` stores a
 universe, which makes its type large. An effect has kind `@Effect`, which is no
 universe (8.1), but it has a level, the least that holds its operations, and an
 effectful arrow `a -> <E x> b` lives at the level of its effects too. A declared type's level names must each
 be the universe of one of its parameters.
 
 ```ares
-$ Pair : @ctx {u: @l} -> (a: @Type u) -> (b: @Type u) -> @Type u = @struct fst: a, snd: b,
+$ Pair : &{u: @l} -> (a: @Type u) -> (b: @Type u) -> @Type u = @struct fst: a, snd: b,
 $ Kinds : @Type 2 = @struct small: @Type 1,
 ```
 
@@ -673,7 +673,7 @@ $ same : (n: @Nat) -> n ~ n = @refl n
 $ three : @Int = let n = 3 in let p : 3 ~ 3 = same n in 0
 ```
 
-A `@ctx` field whose type is a proposition is a precondition the checker
+A `&` field whose type is a proposition is a precondition the checker
 proves at each use, so a caller passes no proof (#540). It proves it by
 computing it (`2 < 5` is `true`), or from the hypotheses in scope there: the
 proof fields of the enclosing definition, a binder whose type is a
@@ -686,18 +686,18 @@ run-time value adds none. A hypothesis splits at `&&` and through `not`, the
 goal is split the same way, and a hypothesis `n ~ e` replaces `n` by `e` in
 the goal. The checker does no arithmetic beyond computing: `m < 2` does not
 prove `m + 1 < 4` (#549). Within the definition, a proof field is a local
-like any other. A caller may still give the proof itself, `@ctx {.ok = e}`,
+like any other. A caller may still give the proof itself, `&{.ok = e}`,
 and `???` there reports the goal with the hypotheses in scope. A goal left
 unproved is an error that shows it, what it computes to, and the hypotheses
 tried.
 
 ```ares
-$ past_two : @ctx {n: @Nat, a: @Type, ok: 2 < n} -> @Tensor n a -> @Nat = \_ => n - 3
+$ past_two : &{n: @Nat, a: @Type, ok: 2 < n} -> @Tensor n a -> @Nat = \_ => n - 3
 $ one : @Nat = past_two [1, 2, 3, 4]
-$ small : @ctx {n: @Nat, ok: n < 4} -> @Nat = 3 - n
-$ guarded : @ctx {n: @Nat} -> @Nat = if n < 4 => small @ctx {.n = n} else 0
-$ passed : @ctx {m: @Nat, p: m < 4} -> @Nat = small @ctx {.n = m}
-$ arms : @ctx {n: @Nat} -> @Nat = n |> \ | 0 => small @ctx {.n = n} | _ => 1
+$ small : &{n: @Nat, ok: n < 4} -> @Nat = 3 - n
+$ guarded : &{n: @Nat} -> @Nat = if n < 4 => small &{.n = n} else 0
+$ passed : &{m: @Nat, p: m < 4} -> @Nat = small &{.n = m}
+$ arms : &{n: @Nat} -> @Nat = n |> \ | 0 => small &{.n = n} | _ => 1
 ```
 
 Proofs are erased: a proof is `{}` at run time and `@cast A B e x` is `x`, so
@@ -971,7 +971,7 @@ Simple:
 ```ares
 $ classify : @Int -> @Str = \ | 0 => "zero" | 1 => "one" | _ => "many"
 $ yn : @Str -> @Int = \s => s |> \ | "yes" => 1 | "no" => 0 | _ => 99
-$ take : @ctx {t: @Type} -> @Int -> List t -> List t = \
+$ take : &{t: @Type} -> @Int -> List t -> List t = \
     | 0, _       => []
     | _, []      => []
     | n, x :: xs => x :: take (n - 1) xs
@@ -1027,7 +1027,7 @@ the union inferred from the arms. Payloads nest.
 ```ares
 $ Maybe : (t: @Type) -> @Type = @union Just: t, None: {}
 $ get : @Int -> Maybe @Int -> @Int = \d m => m |> \ | Maybe.Just.{ x } => x | _ => d
-$ isJust : @ctx {t: @Type} -> Maybe t -> Bool = \m => m |> \ | .Just.{ _ } => true | _ => false
+$ isJust : &{t: @Type} -> Maybe t -> Bool = \m => m |> \ | .Just.{ _ } => true | _ => false
 ```
 
 ## 5.6 Range patterns
@@ -1187,10 +1187,10 @@ vector together with its length:
 
 ```ares
 $ Vec : (a: @Type) -> @Nat -> @Type =
-    @union Nil: {} -> Vec a 0, Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)
+    @union Nil: {} -> Vec a 0, Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)
 $ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,
 $ one : Sized @Int = { .len = 1, .items = Vec.Cons.{ 5, Vec.Nil } }
-$ push : @ctx {a: @Type} -> a -> Sized a -> Sized a = \x s =>
+$ push : &{a: @Type} -> a -> Sized a -> Sized a = \x s =>
     let { .len, .items } = s in { .len = len + 1, .items = Vec.Cons.{ x, items } }
 ```
 
@@ -1246,17 +1246,17 @@ are indices. Building a value checks its index:
 
 ```ares
 $ Vec : (a: @Type) -> @Nat -> @Type =
-    @union Nil: {} -> Vec a 0, Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)
+    @union Nil: {} -> Vec a 0, Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)
 $ two : Vec @Int 2 = Vec.Cons.{ 1, Vec.Cons.{ 2, Vec.Nil } }
-$ length : @ctx {a: @Type, n: @Nat} -> Vec a n -> @Int = \v => v |> \ | Vec.Cons.{ _, t } => 1 + length t | Vec.Nil => 0
+$ length : &{a: @Type, n: @Nat} -> Vec a n -> @Int = \v => v |> \ | Vec.Cons.{ _, t } => 1 + length t | Vec.Nil => 0
 ```
 
 A variable of a stated result that is not a parameter, `n` above, belongs to
-the constructor, which binds it in a `@ctx` ahead of its payload (#558), as a
+the constructor, which binds it in a `&` ahead of its payload (#558), as a
 signature binds its own (3.6). Only a constructor that states its result has
 one, and it binds only names of its own, not the declaration's parameters. A
 name nothing binds is a `TYPE_UNBOUND` error whose fix adds it to the
-constructor's `@ctx`. Indices are erased, so a `Vec` is a list at run time.
+constructor's `&`. Indices are erased, so a `Vec` is a list at run time.
 
 A match refines indices (dependent matching, #543). In each arm, the stated
 result of the arm's constructor is unified with the scrutinee's type, and
@@ -1267,11 +1267,11 @@ An index that is a type is refined in the same way:
 
 ```ares
 $ Vec : (a: @Type) -> @Nat -> @Type =
-    @union Nil: {} -> Vec a 0, Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)
-$ map : @ctx {a b: @Type, n: @Nat} -> (a -> b) -> Vec a n -> Vec b n = \f v =>
+    @union Nil: {} -> Vec a 0, Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)
+$ map : &{a b: @Type, n: @Nat} -> (a -> b) -> Vec a n -> Vec b n = \f v =>
     v |> \ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => Vec.Cons.{ f h, map f t }
 $ Expr : @Type -> @Type = @union Num: {@Int} -> Expr @Int, Flag: {Bool} -> Expr Bool
-$ eval : @ctx {a: @Type} -> Expr a -> a = \ | Expr.Num.{ n } => n | Expr.Flag.{ b } => b
+$ eval : &{a: @Type} -> Expr a -> a = \ | Expr.Num.{ n } => n | Expr.Flag.{ b } => b
 ```
 
 A literal arm on a size or boolean that the checker evaluates refines it to
@@ -1356,8 +1356,8 @@ $ add5 : @Int -> @Int = add 5           # partial application
 Functions are first-class values.
 
 ```ares
-$ apply_twice : @ctx {t: @Type} -> (t -> t) -> t -> t = \f x => f (f x)
-$ compose : @ctx {b c a: @Type} -> (b -> c) -> (a -> b) -> a -> c = \f g x => f (g x)
+$ apply_twice : &{t: @Type} -> (t -> t) -> t -> t = \f x => f (f x)
+$ compose : &{b c a: @Type} -> (b -> c) -> (a -> b) -> a -> c = \f g x => f (g x)
 ```
 
 ## 7.3 One name, one definition
@@ -1376,7 +1376,7 @@ means that global. Imported names may be shadowed locally.
 An interface is a `@struct` declared at the kind `@Class`, whose fields are its
 operations; implementing it is defining a value of that type, and every global
 whose type is a `@Class` is an instance. A function that needs one names it in its
-`@ctx`, a field whose type is the interface. Call sites do not write it: the compiler finds each field BY TYPE, taking the nearest binder in scope
+`&`, a field whose type is the interface. Call sites do not write it: the compiler finds each field BY TYPE, taking the nearest binder in scope
 and otherwise the one instance in scope (two would be an error, since global scope
 is flat). The fields are in scope by name in the body, so the body's lambda starts
 at the first explicit parameter. It elaborates to a leading argument, so the
@@ -1389,25 +1389,25 @@ $ IOrder : (t: @Type) -> @Class = @struct compare: t -> t -> Ordering,
 $ impl_IOrder_for_int : IOrder @Int = .{
 	.compare = \a b => if a < b => Ordering.LT else if a > b => Ordering.GT else Ordering.EQ,
 }
-$ max_of : @ctx {t: @Type, d: IOrder t} -> t -> t -> t = \x y =>
+$ max_of : &{t: @Type, d: IOrder t} -> t -> t -> t = \x y =>
 	d.compare x y |> \ | Ordering.GT => x | _ => y
 $ biggest : @Int = max_of 3 7
 ```
 
-A signature may have any number of `@ctx` parameters, anywhere on its arrows, and
+A signature may have any number of `&` parameters, anywhere on its arrows, and
 each names one or more fields; an instance field's type must be a `@Class`
 applied to its arguments (an ordinary record is never searched), and field names
 are unique across the signature:
 
 ```ares
-$ abs : @ctx {t: @Type, o: IOrd t, s: ISub t, z: IZero t} -> t -> t = \x =>
+$ abs : &{t: @Type, o: IOrd t, s: ISub t, z: IZero t} -> t -> t = \x =>
 	if o.lt x z.zero => s.sub z.zero x else x
-$ floor_at : @ctx {t: @Type, o: IOrd t} -> t -> @ctx {z: IZero t} -> t -> t = \x y =>
+$ floor_at : &{t: @Type, o: IOrd t} -> t -> &{z: IZero t} -> t -> t = \x y =>
 	if o.lt x z.zero => y else x
 ```
 
 Calls inside the body find the fields by search, so they pass down without being
-written. An explicit `@ctx {.f = e}` argument names the fields it supplies (the
+written. An explicit `&{.f = e}` argument names the fields it supplies (the
 rest are still searched) and goes where its parameter stands, before the explicit
 argument that follows it:
 
@@ -1417,19 +1417,19 @@ $ IOrder : (t: @Type) -> @Class = @struct compare: t -> t -> Ordering,
 $ impl_IOrder_for_int : IOrder @Int = .{
 	.compare = \a b => if a < b => Ordering.LT else if a > b => Ordering.GT else Ordering.EQ,
 }
-$ max_of : @ctx {t: @Type, d: IOrder t} -> t -> t -> t = \x y =>
+$ max_of : &{t: @Type, d: IOrder t} -> t -> t -> t = \x y =>
 	d.compare x y |> \ | Ordering.GT => x | _ => y
-$ max3 : @ctx {t: @Type, d: IOrder t} -> t -> t -> t -> t = \x y z =>
+$ max3 : &{t: @Type, d: IOrder t} -> t -> t -> t -> t = \x y z =>
 	max_of (max_of x y) z          # d satisfies max_of's requirement, so it passes down
 $ as_min : @Int =
 	let flip : IOrder @Int = .{ .compare = \a b => impl_IOrder_for_int.compare b a } in
-	max_of @ctx {.d = flip} 3 7
+	max_of &{.d = flip} 3 7
 ```
 
 An instance field stands only on a global definition's own signature: not inside a
-parameter's type (`(@ctx {d: IOrd t} -> t) -> t`), an annotation, a field type, or
+parameter's type (`(&{d: IOrd t} -> t) -> t`), an annotation, a field type, or
 (for now) a local `let`'s signature, and not in a constructor's or effect
-operation's own `@ctx`. `@ctx {}` is an error.
+operation's own `&`. `&{}` is an error.
 
 An instance may itself take a context, which resolution fills in recursively, so
 `IEq (@Vec t)` is built from `IEq t`. Each instance field of an instance is
@@ -1469,12 +1469,12 @@ $ sum_to : @Int -> @Int -> @Int = \n acc =>
 declares an effect, and the body lists its operations like a struct's fields,
 operations of one type grouped as fields are (3.6). Each operation takes one argument
 and names its resume type. An operation whose handler never resumes (an
-exception) names a type variable of its own as its result, `@ctx {a: @Type}`.
+exception) names a type variable of its own as its result, `&{a: @Type}`.
 An effect with no operations is `= {}`.
 
 ```ares
 $ State : @Effect = get : {} -> @Int, put : @Int -> {},
-$ Exn   : @Effect = throw : @ctx {a: @Type} -> @Str -> a,
+$ Exn   : @Effect = throw : &{a: @Type} -> @Str -> a,
 $ Yield : @Effect = yield : @Int -> {},
 ```
 
@@ -1494,7 +1494,7 @@ imported is `TYPE_UNBOUND`. The builtin effects are `@IO`, `@Meta` and
 `@Shell`. A body `= name : Type, ...` under any other kind is a parse error.
 A global's signature may bind a variable of kind `@Effect`, standing for one
 effect of a row (section 8.5); a declaration's parameter or an operation's
-`@ctx` may not (`UNSUPPORTED`).
+`&` may not (`UNSUPPORTED`).
 
 ```ares
 $ State : (s: @Type) -> @Effect = get : {} -> s, put : s -> {},
@@ -1503,14 +1503,14 @@ $ count : {} -> <State @Int> @Int = let n = get {} in put (n + 1); n
 ```
 
 An operation's type may also use variables the effect does not declare, like
-`throw` above, bound in a `@ctx` that opens its type (#558); a name nothing
+`throw` above, bound in a `&` that opens its type (#558); a name nothing
 binds is a `TYPE_UNBOUND` error whose fix adds it there. Each use chooses those types, so a handler clause sees them as
 opaque: it can pass such a value along (resume with the argument it was given,
 store it), but it cannot make one up or inspect it. A clause that needs a
 concrete type takes it from an effect parameter instead.
 
 ```ares
-$ Exn : @Effect = throw : @ctx {a: @Type} -> @Str -> a,
+$ Exn : @Effect = throw : &{a: @Type} -> @Str -> a,
 $ safe : @Int = do 1 + Exn.throw "no" is k | Exn.throw m => 0     # aborts: fine
 # `| Exn.throw m => k 0` is an error: `k` wants `a` of `Exn.throw`, not @Int
 ```
@@ -1596,7 +1596,7 @@ parameters, so a function that only accepts pure callbacks is not one that
 accepts effectful ones.
 
 ```ares
-$ map : @ctx {a: @Type, e: @Row, b: @Type} -> (a -> <e> b) -> @Vec a -> <e> @Vec b = \f xs =>
+$ map : &{a: @Type, e: @Row, b: @Type} -> (a -> <e> b) -> @Vec a -> <e> @Vec b = \f xs =>
 	xs |> \ | [] => [] | h :: t => f h :: map f t
 ```
 
@@ -1611,8 +1611,8 @@ leaves `<l | e>`.
 
 ```ares
 $ Counter : @Effect = next : {} -> @Int,
-$ twice : @ctx {l: @Effect} -> ({} -> <l> @Int) -> <l> @Int = \g => g {} + g {}
-$ with_counter : @ctx {l: @Effect, e: @Row} -> @Int -> ({} -> <Counter, l | e> @Int) -> <l | e> @Int =
+$ twice : &{l: @Effect} -> ({} -> <l> @Int) -> <l> @Int = \g => g {} + g {}
+$ with_counter : &{l: @Effect, e: @Row} -> @Int -> ({} -> <Counter, l | e> @Int) -> <l | e> @Int =
 	\start body =>
 		let h = do body {} is k | next u => \s => (k s) (s + 1) | x => \s => x in
 		h start
@@ -1629,8 +1629,8 @@ effect itself:
 ```ares
 $ Ask : @Effect = ask : {} -> @Int,
 $ Tell : @Effect = tell : @Int -> {},
-$ pass : @ctx {l: @Effect, e: @Row} -> ({} -> <l | e> @Int) -> <l | e> @Int = \g => g {}
-$ both : {} -> <Ask, Tell> @Int = pass @ctx {.l = Ask} <| \_ => let n = ask {} in tell n; n
+$ pass : &{l: @Effect, e: @Row} -> ({} -> <l | e> @Int) -> <l | e> @Int = \g => g {}
+$ both : {} -> <Ask, Tell> @Int = pass &{.l = Ask} <| \_ => let n = ask {} in tell n; n
 ```
 
 An effectful function type lives in a universe large enough for its effects
@@ -1642,9 +1642,9 @@ universe against what the body needed (#607). A body that passes
 
 ```ares-fragment
 $ Ask : @Effect = ask : {} -> @Int,
-$ Exn : @Effect = throw : @ctx {a: @Type} -> @Str -> a,
-$ small : @ctx {t: @Type 1} -> t -> @Int = \_ => 0
-$ run : @ctx {l: @Effect} -> ({} -> <l> @Int) -> @Int = \g => small g
+$ Exn : @Effect = throw : &{a: @Type} -> @Str -> a,
+$ small : &{t: @Type 1} -> t -> @Int = \_ => 0
+$ run : &{l: @Effect} -> ({} -> <l> @Int) -> @Int = \g => small g
 $ bad : @Int = run (\_ => Exn.throw "no")
 ```
 
@@ -1739,8 +1739,8 @@ to an inclusive range, `..` keeps it whole. Every result is an O(1) strided view
 
 ```ares
 $ @import ARESxLA
-$ row : @ctx {m n: @Nat, a: @Type} -> Matrix m n a -> @Int -> @Tensor n a = \m i => m.[i]
-$ col : @ctx {m n: @Nat, a: @Type} -> Matrix m n a -> @Int -> @Tensor m a = \m j => m.[.., j]
+$ row : &{m n: @Nat, a: @Type} -> Matrix m n a -> @Int -> @Tensor n a = \m i => m.[i]
+$ col : &{m n: @Nat, a: @Type} -> Matrix m n a -> @Int -> @Tensor m a = \m j => m.[.., j]
 $ sub : @Tensor 8 @Int -> @Tensor 4 @Int = \m => m.[2 ... 5]      # inclusive 2..5, four elements
 ```
 
@@ -1753,7 +1753,7 @@ computed from the slots.
 
 ```ares
 $ @import ARESxLA
-$ transpose : @ctx {m n: @Nat, a: @Type} -> Matrix m n a -> Matrix n m a = \t =>
+$ transpose : &{m n: @Nat, a: @Type} -> Matrix m n a -> Matrix n m a = \t =>
 	@tensor_create (@tensor_index t 0)
 		(\j => @tensor_create t (\i => @tensor_index (@tensor_index t i) j))
 ```
@@ -1887,15 +1887,15 @@ signature and a comment:
 
 ```ares-fragment
 # Declared in CORE, which alone may declare a builtin.
-$ @iadd : @ctx {t: @Type} -> t -> t -> t = @extern "ares"
-$ @vec_push : @ctx {a: @Type} -> @Vec a -> a -> @Vec a = @extern "ares"
+$ @iadd : &{t: @Type} -> t -> t -> t = @extern "ares"
+$ @vec_push : &{a: @Type} -> @Vec a -> a -> @Vec a = @extern "ares"
 ```
 
 The definition's name is the builtin, so there is no symbol or library string,
 and a reference compiles to a direct call with no wrapper. Unlike a C extern, a
 builtin is curried. Only CORE may declare one, and no module may redefine one.
 The operators the parser rewrites (`;`, `|>`, `<|`) are declared the same way, for
-their types: `$ (|>) : @ctx {a: @Type, e: @Row, b: @Type} -> a -> (a -> <e> b) -> <e> b = @extern "ares"`. A few primitives stay inside the
+their types: `$ (|>) : &{a: @Type, e: @Row, b: @Type} -> a -> (a -> <e> b) -> <e> b = @extern "ares"`. A few primitives stay inside the
 compiler because their types have no surface syntax: `@cast` is checked
 specially, and the `@tensor_*` primitives are typed in the compiler (#342).
 
@@ -1931,7 +1931,7 @@ $ is55  : @Int -> Bool = \ | !fib 10 => true | _ => false   # pattern
 
 A type splice may stand at any type position: a signature, a struct field, a
 union payload, a type-level function's body, an effect operation, an effect-row argument, a
-`@ctx` field, or an annotation inside a body (`let x : T`, `\(x : T)`,
+`&` field, or an annotation inside a body (`let x : T`, `\(x : T)`,
 `(e : T)`). Effect-row entries themselves can be spliced too, as `<!X>`; a
 `!` right after an operator lexes on its own, so `<!X>` is `<` then `!X`.
 
@@ -2246,7 +2246,7 @@ A quick index of the `@`-forms and where each is documented above.
 | `@struct` `@union` | type declarations | 6 |
 | `@Effect` | the kind of effects, ending an effect declaration's signature | 8.1 |
 | `@extern` | foreign binding, builtin declaration | 10 |
-| `@ctx` | parameters solved by unification or instance search, and explicit arguments for them | 3.6, 7.4, 16 |
+| `&` | parameters solved by unification or instance search, and explicit arguments for them | 3.6, 7.4, 16 |
 | `@Class` | the kind of an interface, whose values instance search finds | 7.4 |
 | `@Type` `@l` `@max` `@imax` | universes and levels | 16 |
 | `@axiom` | a postulate | 16 |
@@ -2353,8 +2353,8 @@ it in its result, `(t: @Type 1) -> t -> t`; as in every definition, the
 signature's leading named parameters are bound in the body (section 7.4), so
 the identity is written `$ id : (t: @Type 1) -> t -> t = \x => x`.
 
-A signature that starts with `@ctx {u: @l, ...} ->` binds levels. A use passes
-them by name, `id @ctx {.u = 2} ...`, or leaves them out to be inferred. An
+A signature that starts with `&{u: @l, ...} ->` binds levels. A use passes
+them by name, `id &{.u = 2} ...`, or leaves them out to be inferred. An
 argument written `_` is inferred from the types around it:
 `trans _ _ _ e f`.
 

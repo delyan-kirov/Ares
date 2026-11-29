@@ -40,13 +40,12 @@ $ pollout : @Int = 4
 
 # Run `main` and every task it spawns to completion (see the module notes). A
 # task waiting on a descriptor is never woken here, so it counts as blocked.
-$ run_async : @ctx { m: @Type, e: @Row, a: @Type } -> ({} -> <Async m e | e> a)
-    -> <e> Opt a = \main =>
+$ run_async : &{ m: @Type, e: @Row, a: @Type } -> ({} -> <Async m e | e> a) -> <e> Opt a = \main =>
     run_with (\fds => @vec_new {}) main
 
 # `run_async` for tasks that may perform `@IO`: a group whose every task is
 # blocked, some on descriptors, sleeps in poll(2) until one is ready.
-$ run_io : @ctx { e: @Row, a: @Type } -> ({} -> <Async, @IO | e> a) -> <@IO | e> Opt a = \main =>
+$ run_io : &{ e: @Row, a: @Type } -> ({} -> <Async, @IO | e> a) -> <@IO | e> Opt a = \main =>
     run_with poll_ready main
 
 # ---- internals ----
@@ -65,7 +64,7 @@ $ Step : (m: @Type) -> (e: @Row) -> (a: @Type) -> @Type = @union
     Wants: { Chan m, m -> <e> Step m e a },
     Waits: { @Int, @Int, {} -> <e> Step m e a },
 
-$ step_main : @ctx { m: @Type, e: @Row, a: @Type } -> ({} -> <Async m e | e> a)
+$ step_main : &{ m: @Type, e: @Row, a: @Type } -> ({} -> <Async m e | e> a)
     -> <e> Step m e a = \t =>
     do t {}
     is k
@@ -77,7 +76,7 @@ $ step_main : @ctx { m: @Type, e: @Row, a: @Type } -> ({} -> <Async m e | e> a)
     | Async.wait_fd w => Step.Waits.{ w.0, w.1, k }
     | r               => Step.Done.{ Opt.Some.{ r } }
 
-$ step_child : @ctx { m: @Type, e: @Row, a: @Type } -> ({} -> <Async m e | e> {})
+$ step_child : &{ m: @Type, e: @Row, a: @Type } -> ({} -> <Async m e | e> {})
     -> <e> Step m e a = \t =>
     do t {}
     is k
@@ -94,12 +93,12 @@ $ step_child : @ctx { m: @Type, e: @Row, a: @Type } -> ({} -> <Async m e | e> {}
 $ Queue : (t: @Type) -> @Type = @struct
     front back: List t,
 
-$ q_empty : @ctx { t: @Type } -> {} -> Queue t = Queue.{ .front = List.Nil, .back = List.Nil }
+$ q_empty : &{ t: @Type } -> {} -> Queue t = Queue.{ .front = List.Nil, .back = List.Nil }
 
-$ q_push : @ctx { t: @Type } -> Queue t -> t -> Queue t = \q x =>
+$ q_push : &{ t: @Type } -> Queue t -> t -> Queue t = \q x =>
     Queue.{ .back = List.Cons.{ x, q.back } | q }
 
-$ q_pop : @ctx { t: @Type } -> Queue t -> Opt { t, Queue t } = \q =>
+$ q_pop : &{ t: @Type } -> Queue t -> Opt { t, Queue t } = \q =>
     q.front |> \
         | List.Cons.{ x, rest } => Opt.Some.{ { x, Queue.{ .front = rest, .back = q.back } } }
         | _ =>
@@ -108,7 +107,7 @@ $ q_pop : @ctx { t: @Type } -> Queue t -> Opt { t, Queue t } = \q =>
                     Opt.Some.{ { x, Queue.{ .front = rest, .back = List.Nil } } }
                 | _                     => Opt.None
 
-$ q_rev_onto : @ctx { t: @Type } -> List t -> List t -> List t = \l acc =>
+$ q_rev_onto : &{ t: @Type } -> List t -> List t -> List t = \l acc =>
     l |> \ | List.Cons.{ h, t } => q_rev_onto t (List.Cons.{ h, acc }) | _ => acc
 
 # A channel's state: its buffered values (at most `cap`), and the tasks parked
@@ -133,7 +132,7 @@ $ Sched : (m: @Type) -> (e: @Row) -> (a: @Type) -> @Type = @struct
     result: Opt a,
     poll: @Vec { @Int, @Int } -> <e> @Vec @Int,
 
-$ run_with : @ctx { e: @Row, m a: @Type } -> (@Vec { @Int, @Int } -> <e> @Vec @Int)
+$ run_with : &{ e: @Row, m a: @Type } -> (@Vec { @Int, @Int } -> <e> @Vec @Int)
     -> ({} -> <Async m e | e> a) -> <e> Opt a = \poll main =>
     schedule
         (
@@ -148,7 +147,7 @@ $ run_with : @ctx { e: @Row, m a: @Type } -> (@Vec { @Int, @Int } -> <e> @Vec @I
 
 # Run the next ready task. With none ready, wake the descriptor waiters that
 # can go on; with none of those either, the group is over.
-$ schedule : @ctx { m: @Type, e: @Row, a: @Type } -> Sched m e a -> <e> Opt a = \s =>
+$ schedule : &{ m: @Type, e: @Row, a: @Type } -> Sched m e a -> <e> Opt a = \s =>
     q_pop s.ready |> \
         | Opt.Some.{ p } => serve (p.0 {}) Sched.{ .ready = p.1 | s }
         | _ =>
@@ -158,7 +157,7 @@ $ schedule : @ctx { m: @Type, e: @Row, a: @Type } -> Sched m e a -> <e> Opt a = 
                 let woken = s.poll (fd_list s.waiting 0 (@vec_new {})) in
                 if @vec_len woken == 0 => s.result else schedule (wake s woken)
 
-$ fd_list : @ctx { m e a: @Type } -> @Vec (Waiter m e a) -> @Int -> @Vec { @Int, @Int }
+$ fd_list : &{ m e a: @Type } -> @Vec (Waiter m e a) -> @Int -> @Vec { @Int, @Int }
     -> @Vec { @Int, @Int } = \ws i acc =>
     if i >= @vec_len ws =>
         acc
@@ -167,7 +166,7 @@ $ fd_list : @ctx { m e a: @Type } -> @Vec (Waiter m e a) -> @Int -> @Vec { @Int,
 
 # Requeue the waiters at the `woken` indices (ascending), in order, and keep
 # the rest parked.
-$ wake : @ctx { m e a: @Type } -> Sched m e a -> @Vec @Int -> Sched m e a = \s woken =>
+$ wake : &{ m e a: @Type } -> Sched m e a -> @Vec @Int -> Sched m e a = \s woken =>
     let go =
         \i j ready rest =>
             if i >= @vec_len s.waiting =>
@@ -183,7 +182,7 @@ $ wake : @ctx { m e a: @Type } -> Sched m e a -> @Vec @Int -> Sched m e a = \s w
 
 # Serve what a task stopped for. An operation that can complete at once resumes
 # the same task right away; one that cannot parks it.
-$ serve : @ctx { m e a: @Type } -> Step m e a -> Sched m e a -> <e> Opt a = \st s =>
+$ serve : &{ m e a: @Type } -> Step m e a -> Sched m e a -> <e> Opt a = \st s =>
     st |> \
         | Step.Done.{ r }          =>
             schedule (r |> \ | Opt.Some.{ _ } => Sched.{ .result = r | s } | _ => s)
@@ -205,14 +204,13 @@ $ serve : @ctx { m e a: @Type } -> Step m e a -> Sched m e a -> <e> Opt a = \st 
         | Step.Waits.{ fd, ev, k } => schedule
             Sched.{ .waiting = @vec_push s.waiting Waiter.{ .fd = fd, .events = ev, .k = k } | s }
 
-$ set_chan : @ctx { m e a: @Type } -> Sched m e a -> @Int -> Mailbox m e a
-    -> Sched m e a = \s c ch =>
+$ set_chan : &{ m e a: @Type } -> Sched m e a -> @Int -> Mailbox m e a -> Sched m e a = \s c ch =>
     Sched.{ .chans = @vec_set s.chans c ch | s }
 
 # A waiting receiver takes the value directly; otherwise it is buffered if
 # there is room, and the sender parks if there is not.
-$ send_to : @ctx { m: @Type, e: @Row, a: @Type } -> @Int -> m -> ({} -> <e> Step m e a)
-    -> Sched m e a -> <e> Opt a = \c v k s =>
+$ send_to : &{ m: @Type, e: @Row, a: @Type } -> @Int -> m -> ({} -> <e> Step m e a) -> Sched m e a
+    -> <e> Opt a = \c v k s =>
     let ch = @vec_get s.chans c in
     q_pop ch.receivers |> \
         | Opt.Some.{ p } =>
@@ -228,7 +226,7 @@ $ send_to : @ctx { m: @Type, e: @Row, a: @Type } -> @Int -> m -> ({} -> <e> Step
 # A buffered value is taken first (and a parked sender's value moves into the
 # freed slot); with an empty buffer a parked sender hands over directly (the
 # zero-capacity rendezvous); otherwise the receiver parks.
-$ recv_from : @ctx { m: @Type, e: @Row, a: @Type } -> @Int -> (m -> <e> Step m e a) -> Sched m e a
+$ recv_from : &{ m: @Type, e: @Row, a: @Type } -> @Int -> (m -> <e> Step m e a) -> Sched m e a
     -> <e> Opt a = \c k s =>
     let ch = @vec_get s.chans c in
     q_pop ch.buf |> \
@@ -257,13 +255,13 @@ $ pollfd : @Int -> @Int -> PollFd = \fd events =>
     let ev : @Int16 = @cast events in
     PollFd.{ .fd = f, .events = ev, .revents = 0 }
 
-$ poll_now : @ctx { e: @Row } -> @Int -> @Int -> <@IO | e> Bool = \fd events =>
+$ poll_now : &{ e: @Row } -> @Int -> @Int -> <@IO | e> Bool = \fd events =>
     c_poll { [pollfd fd events], 1, 0 } > 0
 
 # Sleep until at least one descriptor is ready, then answer which ones are,
 # each probed without blocking. The C array poll(2) fills in is not read back,
 # so readiness is asked one descriptor at a time.
-$ poll_ready : @ctx { e: @Row } -> @Vec { @Int, @Int } -> <@IO | e> @Vec @Int = \fds =>
+$ poll_ready : &{ e: @Row } -> @Vec { @Int, @Int } -> <@IO | e> @Vec @Int = \fds =>
     let all = build_pollfds fds 0 (@vec_new {}) in
     let n : @Nat64 = @cast (@vec_len fds) in
     let forever : @Int32 = -1 in
@@ -275,7 +273,7 @@ $ build_pollfds : @Vec { @Int, @Int } -> @Int -> @Vec PollFd -> @Vec PollFd = \f
     else
         let p = @vec_get fds i in build_pollfds fds (i + 1) (@vec_push acc (pollfd p.0 p.1))
 
-$ probe : @ctx { e: @Row } -> @Vec { @Int, @Int } -> @Int -> @Vec @Int
+$ probe : &{ e: @Row } -> @Vec { @Int, @Int } -> @Int -> @Vec @Int
     -> <@IO | e> @Vec @Int = \fds i acc =>
     if i >= @vec_len fds =>
         acc

@@ -58,7 +58,7 @@ pub fn type_of(sig: &Signature, name: &str) -> Option<String> {
         return Some(shown.to_string());
     }
     let levels: Vec<String> = global.level_params.iter().map(|l| format!("{l}: @l")).collect();
-    Some(format!("@ctx {{{}}} -> {shown}", levels.join(", ")))
+    Some(format!("&{{{}}} -> {shown}", levels.join(", ")))
 }
 
 /// The normal form of global `name`'s body, printed (for tests and tools).

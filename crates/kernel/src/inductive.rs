@@ -13,7 +13,7 @@
 //! Lean's argument order:
 //!
 //! ```text
-//! D.elim : @ctx {..., m: @l} -> (params) -> (motive: D params -> @Type m)
+//! D.elim : &{..., m: @l} -> (params) -> (motive: D params -> @Type m)
 //!        -> (method for each constructor) -> (x: D params) -> motive x
 //! ```
 //!

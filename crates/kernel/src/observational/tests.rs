@@ -2,10 +2,10 @@ use crate::check::tests::{accept, reject, NAT};
 use crate::normal_form;
 
 const EQUALITY: &str = r"
-$ sym : @ctx {u: @l} -> (a: @Type (u + 1)) -> (x: a) -> (y: a) -> x ~ y -> y ~ x = \e => @transp x (\z => z ~ x) (@refl x) y e
-$ trans : @ctx {u: @l} -> (a: @Type (u + 1)) -> (x: a) -> (y: a) -> (z: a) -> x ~ y -> y ~ z -> x ~ z = \e f => @transp y (\w => x ~ w) e z f
-$ ap : @ctx {u: @l, v: @l} -> (a: @Type (u + 1)) -> (b: @Type (v + 1)) -> (f: a -> b) -> (x: a) -> (y: a) -> x ~ y -> f x ~ f y = \e => @transp x (\z => f x ~ f z) (@refl (f x)) y e
-$ subst : @ctx {u: @l, v: @l} -> (a: @Type (u + 1)) -> (p2: a -> @Type (v + 1)) -> (x: a) -> (y: a) -> x ~ y -> p2 x -> p2 y = \e p => @cast (p2 x) (p2 y) (@transp x (\z => p2 x ~ p2 z) (@refl (p2 x)) y e) p
+$ sym : &{u: @l} -> (a: @Type (u + 1)) -> (x: a) -> (y: a) -> x ~ y -> y ~ x = \e => @transp x (\z => z ~ x) (@refl x) y e
+$ trans : &{u: @l} -> (a: @Type (u + 1)) -> (x: a) -> (y: a) -> (z: a) -> x ~ y -> y ~ z -> x ~ z = \e f => @transp y (\w => x ~ w) e z f
+$ ap : &{u: @l, v: @l} -> (a: @Type (u + 1)) -> (b: @Type (v + 1)) -> (f: a -> b) -> (x: a) -> (y: a) -> x ~ y -> f x ~ f y = \e => @transp x (\z => f x ~ f z) (@refl (f x)) y e
+$ subst : &{u: @l, v: @l} -> (a: @Type (u + 1)) -> (p2: a -> @Type (v + 1)) -> (x: a) -> (y: a) -> x ~ y -> p2 x -> p2 y = \e p => @cast (p2 x) (p2 y) (@transp x (\z => p2 x ~ p2 z) (@refl (p2 x)) y e) p
 ";
 
 #[test]
@@ -87,7 +87,7 @@ fn transport_derives_the_usual_lemmas() {
 fn cast_computes_on_canonical_types() {
     let sig = accept(&format!(
         r"{NAT}{EQUALITY}
-$ moved : Nat = subst @ctx {{.u = 0, .v = 0}} Nat (\_ => Nat) two two (@refl two) four
+$ moved : Nat = subst &{{.u = 0, .v = 0}} Nat (\_ => Nat) two two (@refl two) four
 $ pair : {{Nat, Nat}} = @cast {{Nat, Nat}} {{Nat, Nat}} {{@tt, \_ => @tt}} {{two, four}}
 $ fn : Nat -> Nat = @cast (Nat -> Nat) (Nat -> Nat) {{@tt, \_ => @tt}} (\n => Nat.Succ.{{ n }})
 $ fn_is_succ : fn ~ (\n => Nat.Succ.{{ n }}) = \n => @refl Nat.Succ.{{ n }}
@@ -143,8 +143,8 @@ fn equality_proofs_must_typecheck() {
 // booleans, so it computes.
 const PARITY: &str = r"
 $ Bool : @Type 1 = @union False: {}, True: {}
-$ not : Bool -> Bool = \b => Bool.elim @ctx {.m = 1} (\_ => Bool) Bool.True Bool.False b
-$ even : Nat -> Bool = \n => Nat.elim @ctx {.m = 1} (\_ => Nat -> Bool) (\_ => Bool.True) (\_ r _ => not (r Nat.Zero)) n Nat.Zero
+$ not : Bool -> Bool = \b => Bool.elim &{.m = 1} (\_ => Bool) Bool.True Bool.False b
+$ even : Nat -> Bool = \n => Nat.elim &{.m = 1} (\_ => Nat -> Bool) (\_ => Bool.True) (\_ r _ => not (r Nat.Zero)) n Nat.Zero
 $ R : Nat -> Nat -> @Type 0 = \m n => even m ~ even n
 $ Parity : @Type 1 = @Quot Nat R (\x => @refl (even x)) (\x y e => @transp (even x) (\b => b ~ even x) (@refl (even x)) (even y) e) (\x y z e f => @transp (even y) (\b => even x ~ b) e (even z) f)
 $ class : Nat -> Parity = \n => @qin n

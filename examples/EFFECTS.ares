@@ -10,7 +10,7 @@ $ @mod EFFECTS
 $ @import ARESxALGO
 
 $ Exn : @Effect =
-    throw : @ctx { a: @Type } -> @Str -> a, # never resumes -> polymorphic result
+    throw : &{ a: @Type } -> @Str -> a, # never resumes -> polymorphic result
 $ Yield : @Effect = yield : @Int -> {},
 $ State : @Effect = get : {} -> @Int, put : @Int -> {},
 

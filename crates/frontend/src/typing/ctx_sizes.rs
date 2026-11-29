@@ -1,4 +1,4 @@
-//! `@ctx {n: @Nat}` fields passed at run time.
+//! `&{n: @Nat}` fields passed at run time.
 //!
 //! A `@Nat` field is erased unless its definition needs the number: its body
 //! uses `n` as a value, or passes `n` (or a size built from it) to a callee
@@ -50,7 +50,7 @@ pub(super) struct SizeUse {
 }
 
 impl<'a> Checker<'a> {
-    /// The `@Nat` fields of a signature's `@ctx`, in the order written.
+    /// The `@Nat` fields of a signature's `&`, in the order written.
     pub(super) fn nat_fields(&self, sig: Aol<Ty>) -> Vec<StrId> {
         let Some(fields) = self.ast.ctx_params.get(sig) else { return Vec::new() };
         self.ast
@@ -239,7 +239,7 @@ impl<'a> Checker<'a> {
                 let span = self.ast.ty_span(*sig).unwrap_or(Span::at(0));
                 self.errors.push(diag!(
                     Code::TypeMismatch, span, 0,
-                    "the instance `{d}` uses its `@ctx` field `{}` at run time", ordered[0];
+                    "the instance `{d}` uses its `&` field `{}` at run time", ordered[0];
                     note: "an instance is found by search, which passes no sizes"
                 ));
                 continue;
@@ -260,8 +260,8 @@ impl<'a> Checker<'a> {
                             Code::TypeMismatch, span, 0,
                             "cannot infer `{w}` of `{}` from the arguments, which it takes at run time", u.callee;
                             note: "a `@Nat` field its body uses is passed at run time: it must solve to literals \
-                                   and the caller's own `@ctx` sizes";
-                            help: "pass it explicitly, `{} @ctx {{.{w} = ...}}`, or bind the size in the caller's `@ctx`", u.callee
+                                   and the caller's own `&` sizes";
+                            help: "pass it explicitly, `{} &{{.{w} = ...}}`, or bind the size in the caller's `&`", u.callee
                         ));
                     }
                 }

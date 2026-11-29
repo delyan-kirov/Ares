@@ -3,7 +3,7 @@
 //!
 //! [`Checker::elaborate`] elaborates a [`Written`] type: type syntax from a
 //! signature, a field or an alias body, or an expression standing where a
-//! type or a size is expected (an explicit `@ctx` argument, a `(t: @Type)` or
+//! type or a size is expected (an explicit `&` argument, a `(t: @Type)` or
 //! `(n: @Nat)` argument). It validates names (an unknown or hidden type is an
 //! error with a fix), checks arities and parameter levels, expands aliases,
 //! turns `<...>` effect rows into row types, and turns tensor shapes and the
@@ -38,7 +38,7 @@ pub(super) struct Unbound {
 
 /// A type as written: type syntax from a signature, a field or an alias body,
 /// or an expression standing where a type or a size is expected (an explicit
-/// `@ctx {.f = e}` argument, the argument of a `(t: @Type)` or `(n: @Nat)`
+/// `&{.f = e}` argument, the argument of a `(t: @Type)` or `(n: @Nat)`
 /// parameter). Types are expressions (#406): one elaborator reads both,
 /// through [`Checker::shape`], so both get the same checks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -192,7 +192,7 @@ impl<'a> Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    /// The variables a signature's `@ctx` fields bind, by name, each fresh and of
+    /// The variables a signature's `&` fields bind, by name, each fresh and of
     /// its field's kind.
     pub(super) fn sig_tvars(&mut self, sig: Aol<Ty>) -> HashMap<StrId, Type> {
         let mut tvars = self.level_tvars(sig);
@@ -211,7 +211,7 @@ impl<'a> Checker<'a> {
         tvars
     }
 
-    /// The levels a signature's leading `@ctx {u: @l}` binds, each a fresh
+    /// The levels a signature's leading `&{u: @l}` binds, each a fresh
     /// level variable, by name. See Note [Level parameters].
     // Rule [Frontend-Level-Polymorphism]
     pub(super) fn level_tvars(&mut self, sig: Aol<Ty>) -> HashMap<StrId, Type> {
@@ -269,7 +269,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Elaborate `ty` reporting the names nothing binds: `sig` is the
-    /// signature it is, whose `@ctx` the fix extends, or `None` for an
+    /// signature it is, whose `&` the fix extends, or `None` for an
     /// annotation inside a body.
     pub(super) fn ty_reporting(&mut self, ty: Aol<Ty>, tvars: &mut HashMap<StrId, Type>, sig: Option<Aol<Ty>>) -> Type {
         let saved = std::mem::replace(&mut self.free_names, FreeNames::Report);
@@ -340,7 +340,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A `@ctx {n: @Type}` field the signature uses as a size is a `@Nat`.
+    /// A `&{n: @Type}` field the signature uses as a size is a `@Nat`.
     fn check_ctx_kinds(&mut self, sig: Aol<Ty>, tvars: &HashMap<StrId, Type>) {
         let Some(fields) = self.ast.ctx_params.get(sig).copied() else { return };
         for f in self.ast.slice(fields).to_vec() {
@@ -361,7 +361,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The error for the names found unbound, with the fix that binds them in
-    /// the signature's leading `@ctx`.
+    /// the signature's leading `&`.
     pub(super) fn report_unbound(&mut self, sig: Option<Aol<Ty>>) {
         let mut unbound = std::mem::take(&mut self.unbound);
         unbound.sort_by_key(|u| u.span.map_or(usize::MAX, |s| s.start));
@@ -389,7 +389,7 @@ impl<'a> Checker<'a> {
         self.errors.push(d);
     }
 
-    /// The edit adding `fields` to the `@ctx` that opens `sig`, or a new one
+    /// The edit adding `fields` to the `&` that opens `sig`, or a new one
     /// in front of it.
     fn ctx_insertion(&self, sig: Aol<Ty>, fields: &[String]) -> Option<Edit> {
         let mut bound: Vec<UseField> = Vec::new();
@@ -403,12 +403,12 @@ impl<'a> Checker<'a> {
             Some(end) => Some(Edit::new(Span::at(end), format!(", {}", fields.join(", ")))),
             None => {
                 let start = self.ast.ty_span(sig)?.start;
-                Some(Edit::new(Span::at(start), format!("@ctx {{{}}} -> ", fields.join(", "))))
+                Some(Edit::new(Span::at(start), format!("&{{{}}} -> ", fields.join(", "))))
             }
         }
     }
 
-    /// Check that each `@ctx` field of signature `sig` that unification solves
+    /// Check that each `&` field of signature `sig` that unification solves
     /// binds a type, a size or a row, or with `labels` (a global's signature)
     /// an effect.
     pub(super) fn check_ctx_fields(&mut self, sig: Aol<Ty>, labels: bool) {
@@ -423,7 +423,7 @@ impl<'a> Checker<'a> {
                 self.errors.push(label_variable(Some(f.span)));
                 continue;
             }
-            self.errors.push(dependent_only(Some(f.span), "a `@ctx` field of this sort"));
+            self.errors.push(dependent_only(Some(f.span), "a `&` field of this sort"));
         }
     }
 }
@@ -922,7 +922,7 @@ impl<'a> Checker<'a> {
 
     /// An expression read as an effect label and its arguments: an effect
     /// applied to types (`State @Int`), or a label variable in scope. What an
-    /// explicit `@ctx {.l = State}` gives a field `l: @Effect`.
+    /// explicit `&{.l = State}` gives a field `l: @Effect`.
     pub(super) fn label_of_expr(&mut self, e: Aol<Expr>, span: Span) -> Result<(Type, Type)> {
         let mut args = Vec::new();
         let mut head = e;
@@ -1269,13 +1269,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `name` stands where a level does, and no `@ctx {name: @l}` binds it.
+    /// `name` stands where a level does, and no `&{name: @l}` binds it.
     pub(super) fn unbound_level(&self, name: StrId, span: Span, tvars: &HashMap<StrId, Type>) -> Diagnostic {
         let known: Vec<&str> = tvars.iter().filter(|(_, t)| self.level_names.contains(t)).map(|(n, _)| n.as_str()).collect();
         let mut d = diag!(
             Code::TypeUnbound, span, 0,
             "the level `{name}` is not bound";
-            note: "a level is bound in the signature's first `@ctx`, as in `@ctx {{{name}: @l}} -> ...`"
+            note: "a level is bound in the signature's first `&`, as in `&{{{name}: @l}} -> ...`"
         );
         if let Some(c) = utilities::error::closest(name.as_str(), known.iter().copied()) {
             d = d.with_help(format!("did you mean `{c}`?"));
@@ -1498,7 +1498,7 @@ pub(super) enum SizeError {
     Term(Aol<Expr>),
 }
 
-/// The `name: @Kind` fields that bind `names` in a `@ctx`.
+/// The `name: @Kind` fields that bind `names` in a `&`.
 pub(super) fn ctx_fields(names: &[(StrId, Option<Span>, ParamKind)]) -> Vec<String> {
     names.iter().map(|(n, _, k)| format!("{n}: {}", k.written())).collect()
 }
@@ -1506,9 +1506,9 @@ pub(super) fn ctx_fields(names: &[(StrId, Option<Span>, ParamKind)]) -> Vec<Stri
 /// What binds the names an [`unbound_names`] error reports, with the edit
 /// that binds them there if one can be made.
 pub(super) enum Binder {
-    /// A global's or effect operation's signature, whose leading `@ctx` takes them.
+    /// A global's or effect operation's signature, whose leading `&` takes them.
     Signature(Option<Edit>),
-    /// A constructor's `@ctx`.
+    /// A constructor's `&`.
     Constructor(Option<Edit>),
     /// An annotation inside a body: the enclosing definition's signature.
     Body,
@@ -1527,9 +1527,9 @@ pub(super) fn unbound_names(names: &[(StrId, Option<Span>, ParamKind)], binder: 
     let first = names[0].1.unwrap_or(Span::at(0));
     let note = match binder {
         Binder::Constructor(_) => {
-            "a constructor binds its own variables in `@ctx`, as in `Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`"
+            "a constructor binds its own variables in `&`, as in `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`"
         }
-        _ => "a signature binds its type variables in `@ctx`, as in `@ctx {t: @Type} -> t -> t`",
+        _ => "a signature binds its type variables in `&`, as in `&{t: @Type} -> t -> t`",
     };
     let mut d = Diagnostic::error(Code::TypeUnbound, first, 0, format!("{shown} {verb} not bound")).with_note(note);
     for (_, span, _) in &names[1..] {
@@ -1542,13 +1542,13 @@ pub(super) fn unbound_names(names: &[(StrId, Option<Span>, ParamKind)], binder: 
         Binder::Constructor(edit) => ("constructor", edit),
         Binder::Body => {
             return d.with_help(format!(
-                "bind {shown} in the enclosing definition's `@ctx`, or write `_` for a type left to inference"
+                "bind {shown} in the enclosing definition's `&`, or write `_` for a type left to inference"
             ))
         }
     };
-    let fix = format!("bind {shown} in the {whose}'s `@ctx`");
+    let fix = format!("bind {shown} in the {whose}'s `&`");
     match edit {
         Some(edit) => d.with_fix(fix, vec![edit], Applicability::MachineApplicable),
-        None => d.with_help(format!("{fix}: `@ctx {{{}}} -> ...`", fields.join(", "))),
+        None => d.with_help(format!("{fix}: `&{{{}}} -> ...`", fields.join(", "))),
     }
 }

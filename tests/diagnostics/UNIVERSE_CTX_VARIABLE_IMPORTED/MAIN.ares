@@ -1,14 +1,14 @@
 $ @mod MAIN
 
-# An imported definition brings the level bounds its body put on a `@ctx`
+# An imported definition brings the level bounds its body put on a `&`
 # variable its type does not mention, for a bare and a qualified use.
 $ @import COUNT
 
 $ Ask : @Effect = ask : {} -> @Int,
-$ Exn : @Effect = throw : @ctx {a: @Type} -> @Str -> a,
+$ Exn : @Effect = throw : &{a: @Type} -> @Str -> a,
 
-$ fine : @Int = COUNT.countt @ctx {.t = @Int} {}
-$ fine_effect : @Int = counte @ctx {.l = Ask} {}
-$ big : @Int = countt @ctx {.t = @Type 1} {}  #~ error[TYPE_MISMATCH]: universe level mismatch
-$ qualified : @Int = COUNT.countt @ctx {.t = @Type 1} {}  #~ error[TYPE_MISMATCH]: universe level mismatch
-$ big_effect : @Int = COUNT.counte @ctx {.l = Exn} {}  #~ error[TYPE_MISMATCH]: universe of `Exn`, which an effect variable stands for
+$ fine : @Int = COUNT.countt &{.t = @Int} {}
+$ fine_effect : @Int = counte &{.l = Ask} {}
+$ big : @Int = countt &{.t = @Type 1} {}  #~ error[TYPE_MISMATCH]: universe level mismatch
+$ qualified : @Int = COUNT.countt &{.t = @Type 1} {}  #~ error[TYPE_MISMATCH]: universe level mismatch
+$ big_effect : @Int = COUNT.counte &{.l = Exn} {}  #~ error[TYPE_MISMATCH]: universe of `Exn`, which an effect variable stands for
