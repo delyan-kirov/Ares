@@ -1181,6 +1181,35 @@ $ w : Wrap @Int = .{ .inner = Box.{ .val = 7 } }
 $ deep : @Int = w.inner.val
 ```
 
+A field of type `@Nat` may stand in the types of the fields after it, as an
+inductive type's fields depend on earlier ones (#543). `Sized a` holds a
+vector together with its length:
+
+```ares
+$ Vec : (a: @Type) -> @Nat -> @Type =
+    @union Nil: {} -> Vec a 0, Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)
+$ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,
+$ one : Sized @Int = { .len = 1, .items = Vec.Cons.{ 5, Vec.Nil } }
+$ push : @ctx {a: @Type} -> a -> Sized a -> Sized a = \x s =>
+    let { .len, .items } = s in { .len = len + 1, .items = Vec.Cons.{ x, items } }
+```
+
+- A literal reads the value of `len` as a size (a number, a size in scope or
+  a transparent `let`, as for a `(n: @Nat)` argument) and checks `items` at
+  it. A length known only at run time is an error.
+- A pattern binds `len` as a size in scope, so the body may write
+  `Vec a len` and build another `Sized` from it. What `len` is stays
+  unknown: like a constructor's own variable, it may not be equated with
+  anything else.
+- A projection `s.items` has a length nothing names, so it fits no other
+  length. Take the value apart with a pattern to use the two together.
+- An update gives `len` and every field whose type mentions it, or none of
+  them.
+
+A struct with such a field has no record row, so it is not passed where a
+record is expected, and a C-layout struct has none. The length is an
+ordinary field at run time.
+
 ## 6.2 Record update
 `Type.{ .field = e | base }` copies unlisted fields from `base`. The `| base`
 comes last; a listed field may read from `base`.

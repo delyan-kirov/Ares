@@ -245,6 +245,7 @@ reported for it (#582, Note [The axiom report is complete] in
 | Frontend-Bool-Conversion | - | booleans in types compared after folding: comparisons of constant sizes or of a size with itself, and the connectives `not`, `&&` and disjunction of constants | conjecture | - | #406 | yes |
 | Frontend-Prop-Field | - | a `@ctx` field whose type is a proposition is proved at each use, erased: by evaluation, or from the hypotheses in scope read as literals (`&&` and `not` split a hypothesis and the goal, an equation of a size variable substitutes), with contradictory hypotheses proving anything | conjecture | - | #540 | yes |
 | Frontend-Branch-Hypothesis | - | a branch on a value the checker evaluates assumes what it tested: `c ~ true` and `c ~ false` in the branches of `if c`, `s ~ k` in the arm `k` of a match on `s`, the negations of the literal arms above a catch-all, and `g ~ true` under a guard | conjecture | - | #540 | yes |
+| Frontend-Dependent-Field | - | a struct field of type `@Nat` that later fields' types mention is a size of the value's own: a literal reads its value as a size and checks the later fields at it, a pattern binds it as a size in scope and rigid, a projection of a later field has a size nothing names, and an update gives the size and the fields that mention it together | conjecture | - | #543 | yes |
 | Frontend-Index-Refinement | - | in the arm of a match on an indexed family, the constructor's stated result is unified with the scrutinee's type, the signature's variables and the enclosing arms' constructor variables bound last; the ones the equations bind are known in that arm only, the constructor variables left unbound stay rigid in it, and the match's type is the expected one; a literal arm on a size or boolean the checker evaluates refines it to the literal the same way; an arm whose equations fail or are postponed refines nothing | conjecture | - | #543 | yes |
 
 How the deviations differ from their sources:
@@ -314,6 +315,16 @@ recursor's typing rule, Data-Elim, and the re-checker checks the result
 programs the frontend checks are not the kernel's: the two read different
 fragments of Ares (the frontend's `@ctx` implicits and machine sizes, the
 kernel's explicit arguments and unary `Nat`).
+
+Frontend-Dependent-Field (#543) reads a struct whose later fields mention
+an earlier size field as PLT25's inductive type with one constructor whose
+field types depend on the earlier fields (Section 4.1). The pattern is that
+constructor's eliminator with a non-dependent motive: the arm sees the size
+as a variable it may not equate with anything, as Data-Elim's arm sees the
+constructor's fields. A projection of a later field gives it a fresh such
+variable, short of the kernel's `s.items : Vec a s.len`. It is a conjecture
+for the reason Frontend-Index-Refinement is, and the kernel's scripts have
+no `@struct` to compare against yet.
 
 Bool-Reflection is the kernel's side of Frontend-Bool-Reflection (#595), and
 notation in the same way: the checker writes the equality out, so the

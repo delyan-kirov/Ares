@@ -2132,3 +2132,63 @@ fn a_hole_in_an_arm_has_the_type_the_arm_gives_it() {
     let e = rendered_errors(&format!("{VEC}{zip}"));
     assert!(e.contains("hole `???` has type `Vec {a, a} (n' + 1)`"), "{e}");
 }
+
+// ## Dependent fields (#543)
+
+const SIZED: &str = "$ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,\n\
+                     $ cons : @ctx {a: @Type, n: @Nat} -> a -> Vec a n -> Vec a (n + 1) = \\x v => Vec.Cons.{ x, v }\n";
+
+// Test [Frontend-Dependent-Field]
+#[test]
+fn a_literal_checks_later_fields_at_the_size_it_gives() {
+    let applies = |def: &str| assert_eq!(errors(&format!("{VEC}{SIZED}{def}")), "", "{def}");
+    let blocked = |def: &str, want: &str| {
+        let e = errors(&format!("{VEC}{SIZED}{def}"));
+        assert!(e.contains(want), "{def}: {e}");
+    };
+    applies("$ one : Sized @Int = { .len = 1, .items = cons 5 Vec.Nil }\n");
+    applies("$ two : Sized @Int = Sized.{ 2, cons 5 <| cons 6 Vec.Nil }\n");
+    applies("$ k : @Int = let n = 1 in let s : Sized @Int = { .len = n, .items = cons 5 Vec.Nil } in 0\n");
+    applies("$ wrap : @ctx {n: @Nat} -> Vec @Int n -> Sized @Int = \\v => { .len = n, .items = v }\n");
+    blocked("$ bad : Sized @Int = { .len = 2, .items = cons 5 Vec.Nil }\n", "size mismatch");
+    blocked("$ bad : @Nat -> Sized @Int = \\k => { .len = k, .items = Vec.Nil }\n", "a size that is a run-time value");
+    // A struct with a dependent field is not a record.
+    blocked("$ g : @ctx {r: @Row} -> { len: @Nat | r } -> @Nat = \\x => x.len\n\
+             $ bad : @Nat = g (Sized.{ 0, Vec.Nil })\n", "expected { len: @Nat");
+    blocked("$ T : @Type = @struct @extern \"C\" n: @Nat, v: @Tensor n @Int,\n", "C-layout struct");
+}
+
+// Test [Frontend-Dependent-Field]
+#[test]
+fn a_pattern_names_the_size_of_a_dependent_field() {
+    let applies = |def: &str| assert_eq!(errors(&format!("{VEC}{SIZED}{def}")), "", "{def}");
+    let blocked = |def: &str, want: &str| {
+        let e = errors(&format!("{VEC}{SIZED}{def}"));
+        assert!(e.contains(want), "{def}: {e}");
+    };
+    applies("$ push : @ctx {a: @Type} -> a -> Sized a -> Sized a = \\x s =>\n    \
+             let { .len, .items } = s in { .len = len + 1, .items = cons x items }\n");
+    applies("$ push : @ctx {a: @Type} -> a -> Sized a -> Sized a = \\x s =>\n    \
+             s |> \\ | Sized.{ n, v } => Sized.{ n + 1, cons x v }\n");
+    applies("$ ok : Sized @Int -> @Int = \\s => let { .len, .items } = s in let v : Vec @Int len = items in 0\n");
+    applies("$ count : Sized @Int -> @Nat = \\s => s.len\n");
+    // What the size is stays unknown.
+    blocked("$ bad : Sized @Int -> Vec @Int 1 = \\s => let { .len, .items } = s in items\n", "needs the `len` of this `Sized` to be `1`");
+    blocked("$ bad : Sized @Int -> Vec @Int 1 = \\s => s.items\n", "needs the `len` of this `Sized` to be `1`");
+    blocked("$ bad : Sized @Int -> Sized @Int = \\s =>\n    \
+             let { .len, .items } = s in let { .len = m, .items = w } = s in { .len = len, .items = w }\n", "to be the same as `len`");
+}
+
+// Test [Frontend-Dependent-Field]
+#[test]
+fn an_update_gives_a_size_and_what_is_built_at_it_together() {
+    let applies = |def: &str| assert_eq!(errors(&format!("{VEC}{SIZED}{def}")), "", "{def}");
+    let blocked = |def: &str, want: &str| {
+        let e = errors(&format!("{VEC}{SIZED}{def}"));
+        assert!(e.contains(want), "{def}: {e}");
+    };
+    applies("$ clear : Sized @Int -> Sized @Int = \\s => { .len = 0, .items = Vec.Nil | s }\n");
+    applies("$ clear : Sized @Int -> Sized @Int = \\s => Sized.{ .len = 0, .items = Vec.Nil | s }\n");
+    blocked("$ bad : Sized @Int -> Sized @Int = \\s => { .items = Vec.Nil | s }\n", "leaves `len` as it was");
+    blocked("$ bad : Sized @Int -> Sized @Int = \\s => { .len = 1, .items = Vec.Nil | s }\n", "size mismatch");
+}

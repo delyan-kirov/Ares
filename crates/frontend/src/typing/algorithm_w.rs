@@ -230,6 +230,17 @@ impl<'a> Checker<'a> {
                 },
                 _ => format!("`{}`", self.show(zonked)),
             };
+            if v.from != OpaqueFrom::Constructor {
+                let d = diag!(
+                    Code::TypeMismatch, v.span, 0,
+                    "the body of `{}` needs the `{}` of this `{}` to be {found}", sig.def, v.name, v.tag;
+                    note: "a `{}` holds some `{}`, and its type does not say which", v.tag, v.name
+                );
+                return Err(match v.from {
+                    OpaqueFrom::Projection => d.with_help(format!("take the value apart with a pattern, which names its `{}`", v.name)),
+                    _ => d.with_help(format!("return a `{}`, which carries its `{}` along", v.tag, v.name)),
+                });
+            }
             return Err(diag!(
                 Code::TypeMismatch, v.span, 0,
                 "the body of `{}` needs `{}` of `{}` to be {found}", sig.def, v.name, v.tag;
@@ -1159,7 +1170,8 @@ impl<'a> Checker<'a> {
             Expr::Field { record, name } => {
                 let (record, name) = (*record, *name);
                 let rec_ty = self.infer(record)?;
-                self.infer_field(rec_ty, name)
+                let span = self.ast.expr_span(e).unwrap_or(Span::at(0));
+                self.infer_field(rec_ty, name, span)
             }
             Expr::StructLit { ty, fields, spread } => {
                 let (ty, fields, spread) = (ty.map(|t| t), self.ast.slice(*fields), *spread);
@@ -1999,11 +2011,12 @@ impl<'a> Checker<'a> {
 // ## Records, structs and variants
 
 impl<'a> Checker<'a> {
-    pub(super) fn infer_field(&mut self, rec_ty: Type, field: StrId) -> Result<Type> {
+    pub(super) fn infer_field(&mut self, rec_ty: Type, field: StrId, span: Span) -> Result<Type> {
         let (head, args) = self.spine(rec_ty);
         if let TypeNode::Con(name) = self.unifier.types.node(head) {
             if let Some(info) = self.structs.get(&name).cloned() {
                 let mut subst = subst_from_args(&info.params, &args, &mut self.unifier);
+                self.own_sizes(name, &info, &mut subst, Some((span, OpaqueFrom::Projection)));
                 if let Some((_, ty)) = info.fields.iter().find(|(n, _)| *n == field) {
                     return Ok(self.ty_of_ast(*ty, &mut subst));
                 }
@@ -2073,7 +2086,10 @@ impl<'a> Checker<'a> {
                         .map(|(k, v)| (*k, v.clone()))
                         .expect("struct present");
                     self.struct_lit_names.insert(site, name);
-                    let subst = subst_from_args(&info.params, &args, &mut self.unifier);
+                    let mut subst = subst_from_args(&info.params, &args, &mut self.unifier);
+                    if self.updates_dependent_group(name, &info, fields)? {
+                        self.own_sizes(name, &info, &mut subst, None);
+                    }
                     (info, base_ty, subst)
                 }
                 _ => {
@@ -2090,7 +2106,8 @@ impl<'a> Checker<'a> {
                 Some((name, info)) => {
                     self.struct_lit_names.insert(site, name);
                     struct_name = name;
-                    let (args, subst) = self.instantiate_params(name, &info.params, &info.kinds);
+                    let (args, mut subst) = self.instantiate_params(name, &info.params, &info.kinds);
+                    self.own_sizes(name, &info, &mut subst, None);
                     (info, applied(&self.unifier.types, name, &args), subst)
                 }
                 // No fresh() escape hatch: a struct literal whose type cannot be
@@ -2155,6 +2172,16 @@ impl<'a> Checker<'a> {
                 }
             };
             covered[slot] = true;
+            // A dependent field's value is the size later fields are checked
+            // at, so the checker reads it. See Note [Dependent fields].
+            let fname = info.fields[slot].0;
+            if info.own.contains(&fname) {
+                let size = subst[&fname];
+                self.check_dependent_arg(value, true, size).map_err(|d| {
+                    d.with_note(format!("the type of a later field of `{struct_name}` depends on `{fname}`, so the checker reads its value"))
+                })?;
+                continue;
+            }
             // Check (not infer) so a `[..]` literal field takes its element/size or
             // Array-ness from the declared field type (bidirectional), like a call arg.
             let want = self.ty_of_ast(info.fields[slot].1, &mut subst);
@@ -2184,6 +2211,81 @@ impl<'a> Checker<'a> {
             }
         }
         Ok(result)
+    }
+
+    /// An update `{ .f = v | base }` of a struct with dependent fields, each
+    /// value of type `explicit`. See Note [Dependent fields].
+    fn update_dependent(&mut self, name: StrId, base_ty: Type, fields: &[FieldInit], explicit: &[(StrId, Type)]) -> Result<Type> {
+        let info = self.structs[&name].clone();
+        let (_, args) = self.spine(base_ty);
+        let mut subst = subst_from_args(&info.params, &args, &mut self.unifier);
+        if self.updates_dependent_group(name, &info, fields)? {
+            self.own_sizes(name, &info, &mut subst, None);
+        }
+        for (fi, &(field, got)) in fields.iter().zip(explicit) {
+            let FieldInit::Named { value, .. } = fi else { unreachable!("an update names its fields") };
+            let Some(&(_, ty)) = info.fields.iter().find(|(f, _)| *f == field) else {
+                return Err(diag!(
+                    Code::TypeMismatch, Span::at(0), 0,
+                    "record update sets `{field}`, which the base record does not have"
+                ));
+            };
+            if info.own.contains(&field) {
+                let span = self.ast.expr_span(*value).unwrap_or(Span::at(0));
+                let size = self.expr_as_size(*value).map_err(|d| {
+                    d.with_note(format!("the type of a later field of `{name}` depends on `{field}`, so the checker reads its value"))
+                })?;
+                self.unifier.unify(subst[&field], size, "in the size argument").map_err(|d| d.fill_span(span))?;
+                let nat = self.unifier.types.con(ty::NAT);
+                self.unifier.unify(got, nat, "in a record update")?;
+            } else {
+                let want = self.ty_of_ast(ty, &mut subst);
+                self.unifier.unify(got, want, "in a record update")?;
+            }
+        }
+        Ok(base_ty)
+    }
+
+    /// Whether an update `{ .. | base }` of the struct `name` gives its
+    /// dependent fields and the fields whose types mention them: all of
+    /// them, or an error when only some. See Note [Dependent fields].
+    fn updates_dependent_group(&self, name: StrId, info: &StructInfo, fields: &[FieldInit]) -> Result<bool> {
+        if info.own.is_empty() {
+            return Ok(false);
+        }
+        let given: Vec<StrId> = fields
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| match f {
+                FieldInit::Named { name, .. } => Some(*name),
+                FieldInit::Positional(_) => info.fields.get(i).map(|(n, _)| *n),
+            })
+            .collect();
+        let group: Vec<StrId> = info
+            .fields
+            .iter()
+            .filter(|(f, ty)| {
+                let mut vs = Vec::new();
+                collect_tyvars(self.ast, *ty, &mut vs);
+                info.own.contains(f) || vs.iter().any(|v| info.own.contains(v))
+            })
+            .map(|(f, _)| *f)
+            .collect();
+        if !group.iter().any(|f| given.contains(f)) {
+            return Ok(false);
+        }
+        match group.iter().find(|f| !given.contains(f)) {
+            None => Ok(true),
+            Some(missing) => {
+                let all = group.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
+                Err(diag!(
+                    Code::TypeMismatch, Span::at(0), 0,
+                    "this update of `{name}` leaves `{missing}` as it was";
+                    note: "{all} hold a size and what is built at it, so an update gives all of them or none";
+                    help: "give `{missing}` too, or build a new `{name}` with a literal"
+                ))
+            }
+        }
     }
 
     pub(super) fn infer_variant(
@@ -2307,6 +2409,9 @@ impl<'a> Checker<'a> {
             // Update preserves the base's shape (open or closed): each listed field
             // must resolve in the base, and the result type is the base's.
             let base_ty = self.infer(base)?;
+            if let Some(name) = self.dependent_struct(base_ty) {
+                return self.update_dependent(name, base_ty, fields, &explicit);
+            }
             for (n, got) in &explicit {
                 let want = self.field_type_of(base_ty, *n)?;
                 self.unifier.unify(*got, want, "in a record update")?;

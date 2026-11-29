@@ -1,0 +1,9 @@
+$ @mod DEPENDENT_FIELD_UPDATE
+
+$ Vec : (a: @Type) -> @Nat -> @Type =
+    @union Nil: {} -> Vec a 0, Cons: @ctx { n: @Nat } -> {a, Vec a n} -> Vec a (n + 1)
+
+$ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,
+
+# The length and the vector built at it change together.
+$ clear : Sized @Int -> Sized @Int = \s => { .items = Vec.Nil | s }  #~ error[TYPE_MISMATCH]: leaves `len` as it was
