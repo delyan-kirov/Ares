@@ -121,12 +121,12 @@ If it is a typo, the did-you-mean fix corrects it. If the name lives in a
 standard-library module, the fix adds the `$ @import MODULE` import.
 
 A lowercase name in a type that nothing binds is a type variable the signature
-forgot to bind: a signature binds each in `@ctx`, as in
-`$ id : @ctx {t: @Type} -> t -> t`. The fix adds it there, as a `@Type`, a
+forgot to bind: a signature binds each in `&`, as in
+`$ id : &{t: @Type} -> t -> t`. The fix adds it there, as a `@Type`, a
 `@Nat` (a size) or a `@Row` (an effect row) by how the signature uses it.
-The same holds for a constructor's own variables, bound in a `@ctx` ahead of
-its payload (`Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`), and for
-an effect operation's (`throw : @ctx {a: @Type} -> @Str -> a`).
+The same holds for a constructor's own variables, bound in a `&` ahead of
+its payload (`Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`), and for
+an effect operation's (`throw : &{a: @Type} -> @Str -> a`).
 
 ## TYPE_ANNOTATION_REQUIRED
 

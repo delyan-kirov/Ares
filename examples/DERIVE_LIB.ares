@@ -3,7 +3,7 @@ $ @mod DERIVE_LIB
 # \file DERIVE_LIB.ares
 # \info A generic type whose `to_string` is DERIVED here and then used from another
 #       module (`DERIVE_SHOW`). This exercises cross-module generic instances: the
-#       derived `$ to_string : Wrap t -> @Str  @ctx to_string : t -> @Str` keeps its
+#       derived `$ to_string : Wrap t -> @Str  &to_string : t -> @Str` keeps its
 #       dictionary requirement across the import boundary, so a caller in another
 #       module still plans the element dictionary.
 

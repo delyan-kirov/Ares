@@ -43,9 +43,9 @@ $ P : Num -> @Type 1 = @axiom
 fn identity_at_every_level() {
     accept(
         r"
-$ id : @ctx {u: @l} -> (t: @Type u) -> t -> t = \x => x
-$ id1 : (t: @Type 1) -> t -> t = id @ctx {.u = 1} t
-$ selfapp : (t: @Type 1) -> t -> t = id @ctx {.u = 2} ((t: @Type 1) -> t -> t) id1 t
+$ id : &{u: @l} -> (t: @Type u) -> t -> t = \x => x
+$ id1 : (t: @Type 1) -> t -> t = id &{.u = 1} t
+$ selfapp : (t: @Type 1) -> t -> t = id &{.u = 2} ((t: @Type 1) -> t -> t) id1 t
 ",
     );
 }
@@ -124,7 +124,7 @@ fn universes_are_not_cumulative() {
 
 #[test]
 fn levels_must_be_given_and_bound() {
-    reject("$ id : @ctx {u: @l} -> (t: @Type u) -> t -> t = \\x => x\n$ f : @Type 1 = id\n", "cannot infer level `u` of `id`");
+    reject("$ id : &{u: @l} -> (t: @Type u) -> t -> t = \\x => x\n$ f : @Type 1 = id\n", "cannot infer level `u` of `id`");
     reject("$ A : @Type v = @axiom\n", "unknown level `v`");
 }
 
@@ -227,7 +227,7 @@ $ contradiction : (p2: @Type 0) -> p2 -> Not p2 -> @Bottom = \p n => n p
 
 pub(crate) const NAT: &str = r"
 $ Nat : @Type 1 = @union Zero: {}, Succ: Nat
-$ add : Nat -> Nat -> Nat = \m n => Nat.elim @ctx {.m = 1} (\_ => Nat) n (\_ r => Nat.Succ.{ r }) m
+$ add : Nat -> Nat -> Nat = \m n => Nat.elim &{.m = 1} (\_ => Nat) n (\_ r => Nat.Succ.{ r }) m
 $ two : Nat = Nat.Succ.{ Nat.Succ.{ Nat.Zero } }
 $ four : Nat = Nat.Succ.{ Nat.Succ.{ Nat.Succ.{ Nat.Succ.{ Nat.Zero } } } }
 $ P : Nat -> @Type 1 = @axiom
@@ -246,7 +246,7 @@ fn applications_of_one_definition_compare_by_arguments() {
     // `pow two sixteen` unfolds to 65536 constructors; equal arguments make
     // the two sides equal without unfolding it.
     let src = format!(
-        "{NAT}$ mul : Nat -> Nat -> Nat = \\m n => Nat.elim @ctx {{.m = 1}} (\\_ => Nat) Nat.Zero (\\_ r => add n r) m\n$ pow : Nat -> Nat -> Nat = \\b e => Nat.elim @ctx {{.m = 1}} (\\_ => Nat) Nat.Succ.{{ Nat.Zero }} (\\_ r => mul b r) e\n$ sixteen : Nat = mul four four\n$ p : P (pow two sixteen) = @axiom\n$ q : P (pow two (add (mul two four) (mul four two))) = p\n"
+        "{NAT}$ mul : Nat -> Nat -> Nat = \\m n => Nat.elim &{{.m = 1}} (\\_ => Nat) Nat.Zero (\\_ r => add n r) m\n$ pow : Nat -> Nat -> Nat = \\b e => Nat.elim &{{.m = 1}} (\\_ => Nat) Nat.Succ.{{ Nat.Zero }} (\\_ r => mul b r) e\n$ sixteen : Nat = mul four four\n$ p : P (pow two sixteen) = @axiom\n$ q : P (pow two (add (mul two four) (mul four two))) = p\n"
     );
     accept(&src);
 }
@@ -280,13 +280,13 @@ fn recursor_types_are_generated() {
 fn parameters_and_dependent_motives() {
     accept(&format!(
         r"{NAT}
-$ List : @ctx {{u: @l}} -> (a: @Type (u + 1)) -> @Type (u + 1) = @union Nil: {{}}, Cons: {{h: a, t: List @ctx {{.u = u}} a}}
-$ length : List @ctx {{.u = 0}} Nat -> Nat = \xs => List.elim @ctx {{.u = 0, .m = 1}} Nat (\_ => Nat) Nat.Zero (\_ _ r => Nat.Succ.{{ r }}) xs
-$ xs : List @ctx {{.u = 0}} Nat = List.Cons.{{ two, List.Cons.{{ four, List.Nil }} }}
+$ List : &{{u: @l}} -> (a: @Type (u + 1)) -> @Type (u + 1) = @union Nil: {{}}, Cons: {{h: a, t: List &{{.u = u}} a}}
+$ length : List &{{.u = 0}} Nat -> Nat = \xs => List.elim &{{.u = 0, .m = 1}} Nat (\_ => Nat) Nat.Zero (\_ _ r => Nat.Succ.{{ r }}) xs
+$ xs : List &{{.u = 0}} Nat = List.Cons.{{ two, List.Cons.{{ four, List.Nil }} }}
 $ p : P (length xs) = @axiom
 $ q : P two = p
 $ Unit : @Type 1 = @union Unit: {{}}
-$ Vec : Nat -> @Type 1 = \n => Nat.elim @ctx {{.m = 2}} (\_ => @Type 1) Unit (\_ t => {{Nat, t}}) n
+$ Vec : Nat -> @Type 1 = \n => Nat.elim &{{.m = 2}} (\_ => @Type 1) Unit (\_ t => {{Nat, t}}) n
 $ v : Vec two = {{Nat.Zero, four, Unit.Unit}}
 "
     ));
@@ -340,8 +340,8 @@ fn the_index_rules_out_constructors() {
     let src = format!(
         r"{NAT}{VEC}
 $ Unit : @Type 1 = @union Unit: {{}}
-$ Head : Nat -> @Type 1 = \k => Nat.elim @ctx {{.m = 2}} (\_ => @Type 1) Unit (\_ _ => Nat) k
-$ head : (n: Nat) -> Vec Nat Nat.Succ.{{ n }} -> Nat = \v => Vec.elim @ctx {{.m = 1}} Nat (\k _ => Head k) Unit.Unit (\m h t r => h) Nat.Succ.{{ n }} v
+$ Head : Nat -> @Type 1 = \k => Nat.elim &{{.m = 2}} (\_ => @Type 1) Unit (\_ _ => Nat) k
+$ head : (n: Nat) -> Vec Nat Nat.Succ.{{ n }} -> Nat = \v => Vec.elim &{{.m = 1}} Nat (\k _ => Head k) Unit.Unit (\m h t r => h) Nat.Succ.{{ n }} v
 $ h : Nat = head Nat.Zero Vec.Vcons.{{ Nat.Zero, four, (Vec.Vnil : Vec Nat Nat.Zero) }}
 "
     );
@@ -353,7 +353,7 @@ $ h : Nat = head Nat.Zero Vec.Vcons.{{ Nat.Zero, four, (Vec.Vnil : Vec Nat Nat.Z
 fn a_value_at_propositionally_equal_indices_is_a_cast() {
     let src = format!(
         r"{NAT}{VEC}
-$ length : (a: @Type 1) -> (n: Nat) -> Vec a n -> Nat = \v => Vec.elim @ctx {{.m = 1}} a (\_ _ => Nat) Nat.Zero (\m h t r => Nat.Succ.{{ r }}) n v
+$ length : (a: @Type 1) -> (n: Nat) -> Vec a n -> Nat = \v => Vec.elim &{{.m = 1}} a (\_ _ => Nat) Nat.Zero (\m h t r => Nat.Succ.{{ r }}) n v
 $ k : Nat = @axiom
 $ e : Nat.Succ.{{ Nat.Zero }} ~ k = @axiom
 $ one : Vec Nat Nat.Succ.{{ Nat.Zero }} = Vec.Vcons.{{ Nat.Zero, two, (Vec.Vnil : Vec Nat Nat.Zero) }}
@@ -371,7 +371,7 @@ fn the_identity_type_is_an_indexed_family() {
     let src = format!(
         r"{NAT}
 $ Id : (a: @Type 1) -> (x: a) -> (y: a) -> @Type 1 = @union Idrefl: {{}} -> Id a x x
-$ J : (a: @Type 1) -> (x: a) -> (p2: (y: a) -> Id a x y -> @Type 1) -> p2 x (Id.Idrefl : Id a x x) -> (y: a) -> (p: Id a x y) -> p2 y p = \d y p => Id.elim @ctx {{.m = 1}} a x p2 d y p
+$ J : (a: @Type 1) -> (x: a) -> (p2: (y: a) -> Id a x y -> @Type 1) -> p2 x (Id.Idrefl : Id a x x) -> (y: a) -> (p: Id a x y) -> p2 y p = \d y p => Id.elim &{{.m = 1}} a x p2 d y p
 $ p : P two = @axiom
 $ q : P (J Nat two (\_ _ => Nat) two two (Id.Idrefl : Id Nat two two)) = p
 "
@@ -416,7 +416,7 @@ fn a_motive_level_left_out_is_inferred() {
     let sig = accept(&format!(
         "{NAT}$ double : Nat -> Nat = \\n => Nat.elim (\\_ => Nat) Nat.Zero (\\_ r => Nat.Succ.{{ Nat.Succ.{{ r }} }}) n\n$ add_zero : (n: Nat) -> add n Nat.Zero ~ n = Nat.elim (\\n => add n Nat.Zero ~ n) @tt (\\_ ih => ih) n\n"
     ));
-    assert_eq!(normal_form(&sig, "double").unwrap(), r"\n => Nat.elim @ctx {.m = 1} (\_ => Nat) Nat.Zero (\_ => \r => Nat.Succ.{ Nat.Succ.{ r } }) n");
+    assert_eq!(normal_form(&sig, "double").unwrap(), r"\n => Nat.elim &{.m = 1} (\_ => Nat) Nat.Zero (\_ => \r => Nat.Succ.{ Nat.Succ.{ r } }) n");
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn a_wrong_proof_is_rejected_with_holes_as_without() {
 
 #[test]
 fn a_level_left_out_of_a_declaration_is_inferred() {
-    accept("$ List : @ctx {u: @l} -> (a: @Type (u + 1)) -> @Type (u + 1) = @union Nil: {}, Cons: {h: a, t: List a}\n");
+    accept("$ List : &{u: @l} -> (a: @Type (u + 1)) -> @Type (u + 1) = @union Nil: {}, Cons: {h: a, t: List a}\n");
 }
 
 #[test]

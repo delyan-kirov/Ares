@@ -28,7 +28,7 @@ level constraints decided?
    the `subtype` path of conversion (#475).
 4. **Efficient implementation.** Lean's level check is fast and incomplete;
    Rocq's graph is complete for its constraints.
-5. **Fits Ares.** #406 settled level binders `@ctx {u: @l}`; that needs
+5. **Fits Ares.** #406 settled level binders `&{u: @l}`; that needs
    polymorphism and `imax` (for `@Type 0`).
 
 ## Decision record (proposed)

@@ -243,7 +243,7 @@ reported for it (#582, Note [The axiom report is complete] in
 | Frontend-Let-Transparent | PT22 | Fig. 4, β-red; the frontend checker's mirror of Let, for a `let` of a size, a boolean or a type, in propositions, annotations and `(n: @Nat)` arguments | published | PT22 Normalisation | - | yes |
 | Frontend-Bool-Reflection | - | a boolean `b` where a type is expected is `b ~ true`, as SSReflect's `is_true` coercion; notation over Frontend-Eq-Form at `Bool` | conjecture | - | #406 | yes |
 | Frontend-Bool-Conversion | - | booleans in types compared after folding: comparisons of constant sizes or of a size with itself, and the connectives `not`, `&&` and disjunction of constants | conjecture | - | #406 | yes |
-| Frontend-Prop-Field | - | a `@ctx` field whose type is a proposition is proved at each use, erased: by evaluation, or from the hypotheses in scope read as literals (`&&` and `not` split a hypothesis and the goal, an equation of a size variable substitutes), with contradictory hypotheses proving anything | conjecture | - | #540 | yes |
+| Frontend-Prop-Field | - | a `&` field whose type is a proposition is proved at each use, erased: by evaluation, or from the hypotheses in scope read as literals (`&&` and `not` split a hypothesis and the goal, an equation of a size variable substitutes), with contradictory hypotheses proving anything | conjecture | - | #540 | yes |
 | Frontend-Branch-Hypothesis | - | a branch on a value the checker evaluates assumes what it tested: `c ~ true` and `c ~ false` in the branches of `if c`, `s ~ k` in the arm `k` of a match on `s`, the negations of the literal arms above a catch-all, and `g ~ true` under a guard | conjecture | - | #540 | yes |
 | Frontend-Dependent-Field | - | a struct field of type `@Nat` that later fields' types mention is a size of the value's own: a literal reads its value as a size and checks the later fields at it, a pattern binds it as a size in scope and rigid, a projection of a later field has a size nothing names, and an update gives the size and the fields that mention it together | conjecture | - | #543 | yes |
 | Frontend-Index-Refinement | - | in the arm of a match on an indexed family, the constructor's stated result is unified with the scrutinee's type, the signature's variables and the enclosing arms' constructor variables bound last; the ones the equations bind are known in that arm only, the constructor variables left unbound stay rigid in it, and the match's type is the expected one; a literal arm on a size or boolean the checker evaluates refines it to the literal the same way; an arm whose equations fail or are postponed refines nothing | conjecture | - | #543 | yes |
@@ -272,7 +272,7 @@ kernel checks again for what it reads (Note [Declaration levels] in
 `crates/frontend/src/typing/unify/levels.rs`). Frontend-Data-Level mirrors
 the kernel's check of each constructor field against its type's universe,
 with two choices the kernel does not make: a bare `@Type` result is the least
-universe that holds every member, and a member's own `@ctx` type variable is a
+universe that holds every member, and a member's own `&` type variable is a
 field in `@Type u + 1`. Frontend-Effect-Level has no source: no effect system
 in the survey (`survey/9-effects.md`) gives effects universes. It reads an
 effect as the signature of its free monad, so an operation generic in a type
@@ -313,7 +313,7 @@ kernel lowers a match to its recursor, where the same refinement is the
 recursor's typing rule, Data-Elim, and the re-checker checks the result
 (`crates/kernel/src/check/matches.rs`). It stays a conjecture while the
 programs the frontend checks are not the kernel's: the two read different
-fragments of Ares (the frontend's `@ctx` implicits and machine sizes, the
+fragments of Ares (the frontend's `&` implicits and machine sizes, the
 kernel's explicit arguments and unary `Nat`).
 
 Frontend-Dependent-Field (#543) reads a struct whose later fields mention

@@ -171,16 +171,16 @@ impl Unifier {
 
 // Note [Level parameters]
 //
-// A signature's first `@ctx` may bind levels, `@ctx {u: @l} -> (t: @Type u)
+// A signature's first `&` may bind levels, `&{u: @l} -> (t: @Type u)
 // -> t -> t` (#567). Each name is a level variable in the signature's
 // variable map (`Checker::level_tvars`), so `@Type u`, `@Type (u + 1)` and
 // `@Type (@max u v)` elaborate against it, and the scheme generalises it
 // like the level of a bare `@Type`. Unlike that one, a named level is the
 // signature's own: the body may not fix it (`check_sig_vars_rigid`). A use
-// leaves it to unification or gives it, `id @ctx {.u = 2}`.
+// leaves it to unification or gives it, `id &{.u = 2}`.
 //
 // The constraints between named levels are inferred from the body, as for
-// bare universes, unless the `@ctx` ends in an `if`: `{u: @l, v: @l if v <=
+// bare universes, unless the `&` ends in an `if`: `{u: @l, v: @l if v <=
 // u}`. Then they are exact. The body may need only what the `if` entails,
 // and the `if` goes with the scheme, so each use meets it. A declared type's
 // level names must each be the universe of a parameter,
@@ -200,7 +200,7 @@ impl Unifier {
 // lives in exactly one universe, so `@Int` is in `@Type 1` and `@Type 1` in
 // `@Type 2`, and nowhere else. A type used as a value, `@Int` in `f @Int`,
 // has the type `@Type (level @Int)`. A type variable bound by
-// `@ctx {t: @Type u}` or `(t: @Type u)` carries its level `u`, and binding
+// `&{t: @Type u}` or `(t: @Type u)` carries its level `u`, and binding
 // it to a type `X` equates `level(X)` with `u`. What a bare `@Type` gives
 // instead is polymorphism: its level is a fresh variable each use chooses.
 //
@@ -234,7 +234,7 @@ pub struct LevelLe {
 //
 // A bare `@Type` result is the least universe that holds every member: a
 // struct's fields, a constructor's payload, an operation's type. A member's
-// own `@ctx {a: @Type u}` variables count at `u + 1`, as the kernel's Pi and
+// own `&{a: @Type u}` variables count at `u + 1`, as the kernel's Pi and
 // constructor fields do: a constructor that stores a type is a large type,
 // and so is an effect with an operation generic in its result. A stated
 // `@Type c` result is the universe, and every member must fit in it: a member

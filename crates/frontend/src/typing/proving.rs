@@ -1,6 +1,6 @@
-//! Proposition fields of `@ctx`, and the hypotheses that prove them (#540).
+//! Proposition fields of `&`, and the hypotheses that prove them (#540).
 //!
-//! A `@ctx` field whose type is a proposition (`ok: i < n`) is proved at each
+//! A `&` field whose type is a proposition (`ok: i < n`) is proved at each
 //! use, not searched for: by evaluation, or from the hypotheses in scope
 //! there. A proof is erased, so the field travels in the instance bundle as
 //! `{}`. See Note [Proving propositions].
@@ -17,7 +17,7 @@ use crate::typing::types::BoolOp;
 // Note [Proving propositions]
 //
 // A proposition field is a goal at each use of the definition that declares
-// it, solved at the enclosing definition's boundary with the other `@ctx`
+// it, solved at the enclosing definition's boundary with the other `&`
 // fields, once inference has pinned the sizes it compares. The solver is
 // deliberately small (automation is #549):
 //
@@ -348,8 +348,8 @@ impl<'a> Checker<'a> {
         let mut shown = self.unifier.show_all_named(&[goal, reduced], names.clone());
         let (goal_s, reduced_s) = (shown.remove(0), shown.remove(0));
         let what = match field {
-            Some(f) => format!("the `@ctx` field `{f}` of `{fname}`"),
-            None => format!("a `@ctx` field of `{fname}`"),
+            Some(f) => format!("the `&` field `{f}` of `{fname}`"),
+            None => format!("a `&` field of `{fname}`"),
         };
         let mut d = diag!(
             Code::TypeMismatch, Span::at(0), 0,
@@ -377,7 +377,7 @@ impl<'a> Checker<'a> {
         }
         let field = field.map_or("field".to_string(), |f| f.as_str().to_string());
         d.with_help(format!(
-            "test it first, as in `if {goal_s} => ... else ...`, or pass a proof as `@ctx {{.{field} = ...}}`"
+            "test it first, as in `if {goal_s} => ... else ...`, or pass a proof as `&{{.{field} = ...}}`"
         ))
     }
 }

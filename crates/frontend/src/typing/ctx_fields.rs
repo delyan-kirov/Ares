@@ -1,12 +1,12 @@
-//! What each `@ctx` field of a signature is (#590).
+//! What each `&` field of a signature is (#590).
 //!
-//! The parser files a signature's `@ctx` fields by their place alone: the
+//! The parser files a signature's `&` fields by their place alone: the
 //! levels `u: @l` in [`Ast::level_params`], every other field in
 //! [`Ast::ctx_params`]. What a field is follows from its type, read with the
 //! type-level globals at its head unfolded, since types are terms (#535):
 //!
 //! - a sort, `@Type`, `@Nat`, `@Row`, `@Effect` or `@Class`, or a global that
-//!   stands for one (`$ Ty : @Type 2 = @Type`, then `@ctx {t: Ty}`): the field
+//!   stands for one (`$ Ty : @Type 2 = @Type`, then `&{t: Ty}`): the field
 //!   binds a variable unification solves;
 //! - any other type: an instance field, found by instance search, or a
 //!   proposition field (#540), proved at each use. These travel as the
@@ -18,7 +18,7 @@
 
 use super::*;
 
-/// The sorts: a `@ctx` field of one of these types binds a variable.
+/// The sorts: a `&` field of one of these types binds a variable.
 const SORTS: [&str; 5] = [ty::UNIVERSE, ty::NAT, "@Row", "@Effect", "@Class"];
 
 /// How many type-level globals reading a field's sort unfolds: one that
@@ -63,13 +63,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The `@ctx` fields of `sig` that unification solves, those whose type
+    /// The `&` fields of `sig` that unification solves, those whose type
     /// is a sort, in the order written.
     pub(super) fn sort_fields(&self, sig: Aol<Ty>) -> Vec<UseField> {
         self.ctx_fields(sig).filter(|f| self.sort_of_ast(f.ty).is_some()).collect()
     }
 
-    /// The instance fields of `sig`, the `@ctx` fields whose type is no sort,
+    /// The instance fields of `sig`, the `&` fields whose type is no sort,
     /// in the order written: the parts of its context parameter.
     pub(super) fn use_fields(&self, sig: Aol<Ty>) -> Vec<UseField> {
         self.ctx_fields(sig).filter(|f| self.sort_of_ast(f.ty).is_none()).collect()

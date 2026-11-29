@@ -128,7 +128,7 @@ $ ck_roots : @Int =
         1
 
 # ---- complex tensors ----
-# LA passes the element arithmetic as a `@ctx` dictionary, so a complex tensor
+# LA passes the element arithmetic as a `&` dictionary, so a complex tensor
 # reduces with no tensor-side support: the three CORE overloads are enough.
 
 $ xs : @Tensor 2 Cpx = [Cpx.{ 1.0, 1.0 }, Cpx.{ 2.0, 0.0 }]

@@ -1269,7 +1269,7 @@ impl Checker<'_> {
         Ok((Term::Global(id, levels), ty))
     }
 
-    /// The levels `@ctx {.u = l}` gives global `id`, by parameter, `None`
+    /// The levels `&{.u = l}` gives global `id`, by parameter, `None`
     /// where left out.
     fn level_args(&self, ctx: &Context, name: &str, id: GlobalId, level_args: &[LevelArg]) -> Result<Vec<Option<Level>>> {
         let params = &self.sig.global(id).level_params;

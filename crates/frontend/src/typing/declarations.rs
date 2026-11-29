@@ -44,7 +44,7 @@ impl<'a> Checker<'a> {
     //
     // As an inductive type, it has one constructor whose field types depend
     // on earlier fields. The checker reads `len` as a variable of the
-    // struct's own, like a constructor's `@ctx {n: @Nat}`, so `Sized a` holds a vector
+    // struct's own, like a constructor's `&{n: @Nat}`, so `Sized a` holds a vector
     // of some length together with that length:
     //
     // - a literal reads the value of `len` as a size (a number, a size in
@@ -177,7 +177,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A constructor's stated result builds its own union, applied to every
-    /// parameter and index: `Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`.
+    /// parameter and index: `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`.
     fn check_variant_result(&self, union: StrId, tag: StrId, result: Aol<Ty>, arity: usize) -> Result<()> {
         let mut args = 0;
         let mut head = result;
@@ -227,7 +227,7 @@ impl<'a> Checker<'a> {
     /// Check that each type declared in this module uses its parameters as
     /// what they range over: a `@Nat` one as a size, a `@Row` one as a row
     /// tail or an effect's row argument, a `@Type` one as a type. A
-    /// constructor's or operation's own variables are bound by its `@ctx`,
+    /// constructor's or operation's own variables are bound by its `&`,
     /// which says what each ranges over.
     pub(super) fn check_decl_kinds(&mut self, program: &Program) -> Result<()> {
         for item in self.ast.slice(program.items) {
@@ -287,7 +287,7 @@ impl<'a> Checker<'a> {
                         let fields = ctx_fields(&unbound).join(", ");
                         let edit = match (ctx.last(), decl.ctx_at) {
                             (Some(last), _) => Some(Edit::new(Span::at(last.span.end), format!(", {fields}"))),
-                            (None, Some(at)) => Some(Edit::new(Span::at(at), format!("@ctx {{{fields}}} -> "))),
+                            (None, Some(at)) => Some(Edit::new(Span::at(at), format!("&{{{fields}}} -> "))),
                             (None, None) => None,
                         };
                         self.errors.push(unbound_names(&unbound, Binder::Constructor(edit)));
@@ -304,7 +304,7 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// Give each field of a constructor's or operation's `@ctx` the kind it
+    /// Give each field of a constructor's or operation's `&` the kind it
     /// declares.
     fn bind_own_ctx(&self, ctx: Option<Slice<UseField>>, env: &mut HashMap<StrId, ParamKind>) {
         for f in ctx.map(|c| self.ast.slice(c).to_vec()).unwrap_or_default() {
@@ -314,22 +314,22 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Check a constructor's or operation's `@ctx` (`member` of `decl`) binds
+    /// Check a constructor's or operation's `&` (`member` of `decl`) binds
     /// only variables of its own, each a type, a size or a row.
     pub(super) fn check_own_ctx(&self, decl: StrId, member: StrId, params: &[StrId], ctx: Option<Slice<UseField>>) -> Result<()> {
         for f in ctx.map(|c| self.ast.slice(c).to_vec()).unwrap_or_default() {
             if params.contains(&f.name) {
                 return Err(diag!(
                     Code::DuplicateSymbol, f.span, 0,
-                    "`{}` is a parameter of `{decl}`, which `{member}`'s `@ctx` cannot bind again", f.name;
-                    help: "drop `{}` from the `@ctx`: `{member}` sees `{decl}`'s parameters", f.name
+                    "`{}` is a parameter of `{decl}`, which `{member}`'s `&` cannot bind again", f.name;
+                    help: "drop `{}` from the `&`: `{member}` sees `{decl}`'s parameters", f.name
                 ));
             }
             if self.kind_of_ast(f.ty).is_none() {
                 return Err(diag!(
                     Code::TypeMismatch, f.span, 0,
-                    "`@ctx` field `{}` of `{member}` is not a type, a size or a row", f.name;
-                    note: "`@ctx` binds what unification solves: `@Type`, `@Nat` or `@Row`"
+                    "`&` field `{}` of `{member}` is not a type, a size or a row", f.name;
+                    note: "`&` binds what unification solves: `@Type`, `@Nat` or `@Row`"
                 ));
             }
         }
@@ -1580,7 +1580,7 @@ impl<'a> Checker<'a> {
 
     /// The type a struct pattern's field `name` (or the `index`th) is
     /// matched at. A variable bound to a dependent field holds its size, as
-    /// a `@ctx {n: @Nat}` field does, so it stands in types too.
+    /// a `&{n: @Nat}` field does, so it stands in types too.
     /// See Note [Dependent fields].
     pub(super) fn struct_pattern_field_ty(
         &mut self,
@@ -1893,7 +1893,7 @@ fn lower_first(name: &str) -> String {
 const DECL_LEVEL_ROUNDS: usize = 8;
 
 /// A struct, union or effect declaration, as `check_decl_levels` reads it:
-/// the parameters its members see, and each member's types with the `@ctx`
+/// the parameters its members see, and each member's types with the `&`
 /// that binds its own variables.
 struct LevelDecl {
     name: StrId,
@@ -1905,11 +1905,11 @@ struct LevelDecl {
 }
 
 /// A binder of kind `@Effect` where only a global's signature may bind one:
-/// a declaration's parameter, or an effect operation's own `@ctx`.
+/// a declaration's parameter, or an effect operation's own `&`.
 pub(super) fn label_variable(span: Option<Span>) -> Diagnostic {
     diag!(
         Code::Unsupported, span.unwrap_or(Span::at(0)), 0,
         "a variable of kind `@Effect` is bound only in a global's signature";
-        note: "a global binds one in its `@ctx`, as in `@ctx {{l: @Effect, e: @Row}} -> ({{}} -> <l | e> a) -> <l | e> a`"
+        note: "a global binds one in its `&`, as in `&{{l: @Effect, e: @Row}} -> ({{}} -> <l | e> a) -> <l | e> a`"
     )
 }

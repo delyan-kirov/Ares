@@ -9,13 +9,13 @@ use kernel::{check_script, normal_form, Signature};
 const PRELUDE: &str = r"$ @mod RULE
 $ Nat : @Type 1 = @union Zero: {}, Succ: Nat
 $ Bool : @Type 1 = @union False: {}, True: {}
-$ List : @ctx {u: @l} -> (a: @Type (u + 1)) -> @Type (u + 1) = @union Nil: {}, Cons: {h: a, t: List @ctx {.u = u} a}
-$ add : Nat -> Nat -> Nat = \m n => Nat.elim @ctx {.m = 1} (\_ => Nat) n (\_ r => Nat.Succ.{ r }) m
+$ List : &{u: @l} -> (a: @Type (u + 1)) -> @Type (u + 1) = @union Nil: {}, Cons: {h: a, t: List &{.u = u} a}
+$ add : Nat -> Nat -> Nat = \m n => Nat.elim &{.m = 1} (\_ => Nat) n (\_ r => Nat.Succ.{ r }) m
 $ two : Nat = Nat.Succ.{ Nat.Succ.{ Nat.Zero } }
 $ four : Nat = Nat.Succ.{ Nat.Succ.{ Nat.Succ.{ Nat.Succ.{ Nat.Zero } } } }
 $ P : Nat -> @Type 1 = @axiom
-$ not : Bool -> Bool = \b => Bool.elim @ctx {.m = 1} (\_ => Bool) Bool.True Bool.False b
-$ even : Nat -> Bool = \n => Nat.elim @ctx {.m = 1} (\_ => Nat -> Bool) (\_ => Bool.True) (\_ r _ => not (r Nat.Zero)) n Nat.Zero
+$ not : Bool -> Bool = \b => Bool.elim &{.m = 1} (\_ => Bool) Bool.True Bool.False b
+$ even : Nat -> Bool = \n => Nat.elim &{.m = 1} (\_ => Nat -> Bool) (\_ => Bool.True) (\_ r _ => not (r Nat.Zero)) n Nat.Zero
 $ R : Nat -> Nat -> @Type 0 = \m n => even m ~ even n
 $ Parity : @Type 1 = @Quot Nat R (\x => @refl (even x)) (\x y e => @transp (even x) (\b => b ~ even x) (@refl (even x)) (even y) e) (\x y z e f => @transp (even y) (\b => even x ~ b) e (even z) f)
 $ class : Nat -> Parity = \n => @qin n
@@ -62,10 +62,10 @@ fn univ() {
 // Test [Level-Polymorphism]
 #[test]
 fn level_polymorphism() {
-    applies("$ id : @ctx {u: @l} -> (t: @Type u) -> t -> t = \\x => x\n$ n : Nat = id @ctx {.u = 1} Nat Nat.Zero\n");
+    applies("$ id : &{u: @l} -> (t: @Type u) -> t -> t = \\x => x\n$ n : Nat = id &{.u = 1} Nat Nat.Zero\n");
     // A level left out is inferred from the types around the use.
-    applies("$ id : @ctx {u: @l} -> (t: @Type u) -> t -> t = \\x => x\n$ n : Nat = id Nat Nat.Zero\n");
-    blocked("$ id : @ctx {u: @l} -> (t: @Type u) -> t -> t = \\x => x\n$ n : @Type 1 = id\n", "cannot infer level `u` of `id`");
+    applies("$ id : &{u: @l} -> (t: @Type u) -> t -> t = \\x => x\n$ n : Nat = id Nat Nat.Zero\n");
+    blocked("$ id : &{u: @l} -> (t: @Type u) -> t -> t = \\x => x\n$ n : @Type 1 = id\n", "cannot infer level `u` of `id`");
 }
 
 // Test [Pi-Form]
@@ -176,18 +176,18 @@ fn eq_box() {
 // Test [Eq-Stuck]
 #[test]
 fn eq_stuck() {
-    let maybe_proofs = "@ctx {u: @l} -> (A: @Type u) -> (a b: A)";
-    applies(&format!("$ r : @ctx {{u: @l}} -> (a2: @Type u) -> (a: a2) -> (b: a2) -> a ~ a = @refl a\n"));
+    let maybe_proofs = "&{u: @l} -> (A: @Type u) -> (a b: A)";
+    applies(&format!("$ r : &{{u: @l}} -> (a2: @Type u) -> (a: a2) -> (b: a2) -> a ~ a = @refl a\n"));
     // `@Type u` may be the propositions, but is not known to be.
-    blocked(&format!("$ r : @ctx {{u: @l}} -> (a2: @Type u) -> (a: a2) -> (b: a2) -> a ~ b = @tt\n"), "expected `a ~ b`, found `@Top`");
+    blocked(&format!("$ r : &{{u: @l}} -> (a2: @Type u) -> (a: a2) -> (b: a2) -> a ~ b = @tt\n"), "expected `a ~ b`, found `@Top`");
 }
 
 // Test [Eq-Data-Stuck]
 #[test]
 fn eq_data_stuck() {
-    applies("$ r : (a: @Type 1) -> List @ctx {.u = 0} a ~ List @ctx {.u = 0} a = @refl (List @ctx {.u = 0} a)\n");
-    let lists = "(A B: @Type 1) -> List @ctx {.u = 0} A ~ List @ctx {.u = 0} B";
-    blocked(&format!("$ inj : (a: @Type 1) -> (b: @Type 1) -> List @ctx {{.u = 0}} a ~ List @ctx {{.u = 0}} b -> a ~ b = \\e => e\n"), "expected `a ~ b`, found `List @ctx {.u = 0} a ~ List @ctx {.u = 0} b`");
+    applies("$ r : (a: @Type 1) -> List &{.u = 0} a ~ List &{.u = 0} a = @refl (List &{.u = 0} a)\n");
+    let lists = "(A B: @Type 1) -> List &{.u = 0} A ~ List &{.u = 0} B";
+    blocked(&format!("$ inj : (a: @Type 1) -> (b: @Type 1) -> List &{{.u = 0}} a ~ List &{{.u = 0}} b -> a ~ b = \\e => e\n"), "expected `a ~ b`, found `List &{.u = 0} a ~ List &{.u = 0} b`");
 }
 
 // Test [Bool-Reflection]
@@ -297,8 +297,8 @@ fn eq_univ_data() {
 // Test [Data-Eq-Projection]
 #[test]
 fn data_eq_projection() {
-    let lists = "(A B: @Type 1) -> List @ctx {.u = 0} A ~ List @ctx {.u = 0} B";
-    let sig = applies(&format!("$ inj : (a: @Type 1) -> (b: @Type 1) -> List @ctx {{.u = 0}} a ~ List @ctx {{.u = 0}} b -> a ~ b = \\e => List.eq_Cons_h @ctx {{.u = 0}} a b e\n"));
+    let lists = "(A B: @Type 1) -> List &{.u = 0} A ~ List &{.u = 0} B";
+    let sig = applies(&format!("$ inj : (a: @Type 1) -> (b: @Type 1) -> List &{{.u = 0}} a ~ List &{{.u = 0}} b -> a ~ b = \\e => List.eq_Cons_h &{{.u = 0}} a b e\n"));
     // A projection is part of the theory, not a postulate.
     assert_eq!(kernel::axioms(&sig, "inj"), Some(Vec::new()));
     // Only the field types are equal, not the parameters: `X` is not a field.
@@ -395,15 +395,15 @@ fn data_form() {
 // Test [Data-Ctor]
 #[test]
 fn data_ctor() {
-    applies("$ xs : List @ctx {.u = 0} Nat = List.Cons.{ two, List.Nil }\n");
+    applies("$ xs : List &{.u = 0} Nat = List.Cons.{ two, List.Nil }\n");
     blocked("$ n : Nat = Nat.Succ.{ Bool.True }\n", "expected `Nat`, found `Bool`");
 }
 
 // Test [Data-Elim]
 #[test]
 fn data_elim() {
-    applies("$ pred : Nat -> Nat = \\n => Nat.elim @ctx {.m = 1} (\\_ => Nat) Nat.Zero (\\k _ => k) n\n");
-    blocked("$ pred : Nat -> Nat = \\n => Nat.elim @ctx {.m = 1} (\\_ => Nat) Nat.Zero (\\k => k) n\n", "expected `Nat -> Nat`, found `Nat`");
+    applies("$ pred : Nat -> Nat = \\n => Nat.elim &{.m = 1} (\\_ => Nat) Nat.Zero (\\k _ => k) n\n");
+    blocked("$ pred : Nat -> Nat = \\n => Nat.elim &{.m = 1} (\\_ => Nat) Nat.Zero (\\k => k) n\n", "expected `Nat -> Nat`, found `Nat`");
 }
 
 // Test [Data-Ford]
@@ -411,7 +411,7 @@ fn data_elim() {
 fn data_ford() {
     let vec = r"
 $ Vec : (a: @Type 1) -> (n: Nat) -> @Type 1 = @union Vnil: {} -> Vec a Nat.Zero, Vcons: {m: Nat, h: a, t: Vec a m} -> Vec a Nat.Succ.{ m }
-$ vlength : (a: @Type 1) -> (n: Nat) -> Vec a n -> Nat = \v => Vec.elim @ctx {.m = 1} a (\_ _ => Nat) Nat.Zero (\m h t r => Nat.Succ.{ r }) n v
+$ vlength : (a: @Type 1) -> (n: Nat) -> Vec a n -> Nat = \v => Vec.elim &{.m = 1} a (\_ _ => Nat) Nat.Zero (\m h t r => Nat.Succ.{ r }) n v
 ";
     let sig = applies(&format!("{vec}$ one : Vec Nat Nat.Succ.{{ Nat.Zero }} = Vec.Vcons.{{ Nat.Zero, two, (Vec.Vnil : Vec Nat Nat.Zero) }}\n$ n : Nat = vlength Nat Nat.Succ.{{ Nat.Zero }} one\n"));
     assert_eq!(normal(&sig, "n"), "Nat.Succ.{ Nat.Zero }");
@@ -446,7 +446,7 @@ fn nat_literal() {
 fn positivity_restricted() {
     applies("$ Rose : @Type 1 = @union Leaf: {}, Node: {Rose, Rose}\n");
     blocked("$ Bad : @Type 1 = @union Mk: {Bad -> Bad}\n", "may only occur as the result of a field");
-    blocked("$ Nest : @Type 1 = @union Mk: List @ctx {.u = 0} Nest\n", "may only occur as the result of a field");
+    blocked("$ Nest : @Type 1 = @union Mk: List &{.u = 0} Nest\n", "may only occur as the result of a field");
 }
 
 // Test [Positivity-Branching]
@@ -455,32 +455,32 @@ fn positivity_branching() {
     // A countable ordinal and the length of its leftmost branch.
     let ord = r"
 $ Ord : @Type 1 = @union Oz: {}, Os: Ord, Lim: {f: Nat -> Ord}
-$ left : Ord -> Nat = \o => Ord.elim @ctx {.m = 1} (\_ => Nat) Nat.Zero (\_ r => Nat.Succ.{ r }) (\_ r => Nat.Succ.{ r Nat.Zero }) o
-$ n : Nat = left Ord.Lim.{ \k => Nat.elim @ctx {.m = 1} (\_ => Ord) Ord.Oz (\_ r => Ord.Os.{ r }) k }
+$ left : Ord -> Nat = \o => Ord.elim &{.m = 1} (\_ => Nat) Nat.Zero (\_ r => Nat.Succ.{ r }) (\_ r => Nat.Succ.{ r Nat.Zero }) o
+$ n : Nat = left Ord.Lim.{ \k => Nat.elim &{.m = 1} (\_ => Ord) Ord.Oz (\_ r => Ord.Os.{ r }) k }
 ";
     let sig = applies(ord);
     assert_eq!(normal(&sig, "n"), "Nat.Succ.{ Nat.Zero }");
     // A W-type: the branching depends on an earlier field.
     let w = r"
 $ W : (a2: @Type 1) -> (b: a2 -> @Type 1) -> @Type 1 = @union Sup: {a: a2, f: b a -> W a2 b}
-$ size : (a2: @Type 1) -> (b: a2 -> @Type 1) -> W a2 b -> Nat = \w => W.elim @ctx {.m = 1} a2 b (\_ => Nat) (\a f r => Nat.Succ.{ Nat.Zero }) w
+$ size : (a2: @Type 1) -> (b: a2 -> @Type 1) -> W a2 b -> Nat = \w => W.elim &{.m = 1} a2 b (\_ => Nat) (\a f r => Nat.Succ.{ Nat.Zero }) w
 ";
     applies(w);
     // An index that depends on the branch.
     let indexed = r"
 $ T : (n: Nat) -> @Type 1 = @union Tl: {m: Nat} -> T m, Tn: {f: (k: Nat) -> T k} -> T Nat.Zero
-$ depth : (n: Nat) -> T n -> Nat = \t => T.elim @ctx {.m = 1} (\_ _ => Nat) (\_ => Nat.Zero) (\f r => Nat.Succ.{ r two }) n t
+$ depth : (n: Nat) -> T n -> Nat = \t => T.elim &{.m = 1} (\_ _ => Nat) (\_ => Nat.Zero) (\f r => Nat.Succ.{ r two }) n t
 $ d : Nat = depth Nat.Zero T.Tn.{ \k => T.Tl.{ k } }
 ";
     let sig = applies(indexed);
     assert_eq!(normal(&sig, "d"), "Nat.Succ.{ Nat.Zero }");
     // The hypothesis is a function, not a value.
     blocked(
-        &format!("{ord}$ bad : Ord -> Nat = \\o => Ord.elim @ctx {{.m = 1}} (\\_ => Nat) Nat.Zero (\\_ r => Nat.Succ.{{ r }}) (\\_ r => Nat.Succ.{{ r }}) o\n"),
+        &format!("{ord}$ bad : Ord -> Nat = \\o => Ord.elim &{{.m = 1}} (\\_ => Nat) Nat.Zero (\\_ r => Nat.Succ.{{ r }}) (\\_ r => Nat.Succ.{{ r }}) o\n"),
         "expected `Nat`, found `Nat -> Nat`",
     );
     blocked("$ Bad : @Type 1 = @union Mk: {(Bad -> Nat) -> Bad}\n", "may only occur as the result of a field");
-    blocked("$ Bad : @Type 1 = @union Mk: {Nat -> List @ctx {.u = 0} Bad}\n", "may only occur as the result of a field");
+    blocked("$ Bad : @Type 1 = @union Mk: {Nat -> List &{.u = 0} Bad}\n", "may only occur as the result of a field");
 }
 
 // ## Quotients

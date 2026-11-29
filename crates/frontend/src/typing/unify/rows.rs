@@ -225,7 +225,7 @@ impl Unifier {
 // Note [Effect label variables]
 //
 // A row label is an effect, of kind `@Effect`, or a variable of that kind
-// standing for one: `@ctx {l: @Effect, e: @Row} -> ... -> <l | e> a` (#585).
+// standing for one: `&{l: @Effect, e: @Row} -> ... -> <l | e> a` (#585).
 // A label variable stands for a whole effect, arguments included, so each one
 // is elaborated with an arguments variable of its own that every occurrence
 // shares; solving `l` to `State` unifies those with `State`'s.
@@ -243,7 +243,7 @@ impl Unifier {
 // one place left pins it: `l` sought in `<A>` is `A`, and `A` sought in
 // `<B, l>` makes `l` be `A`. An equation still postponed when its definition
 // is checked is an error that asks for the effect to be named,
-// `f @ctx {.l = State}`.
+// `f &{.l = State}`.
 //
 // Inside the body of a definition, the label variables its signature binds
 // are rigid (`rigid_labels`): an effect of the body's own, different from
@@ -570,7 +570,7 @@ impl Unifier {
                 format!("cannot tell which effect stands for a label variable in `{}` and `{}` {}", shown[0], shown[1], c.where_),
             )
             .with_note("an effect variable is solved only when exactly one effect of the other row can be it")
-            .with_help("name the effect where the function is used, as in `f @ctx {.l = State}`"),
+            .with_help("name the effect where the function is used, as in `f &{.l = State}`"),
         )
     }
 

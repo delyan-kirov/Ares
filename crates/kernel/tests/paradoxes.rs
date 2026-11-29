@@ -42,7 +42,7 @@ fn no_field_is_as_large_as_its_type() {
     rejects("large-field", "$ Big : @Type 1 = @union Mk: @Type 1\n", "this field is too large");
     rejects(
         "large-field-polymorphic",
-        "$ Big : @ctx {u: @l} -> @Type (u + 1) = @union Mk: @Type (u + 1)\n",
+        "$ Big : &{u: @l} -> @Type (u + 1) = @union Mk: @Type (u + 1)\n",
         "this field is too large",
     );
 }

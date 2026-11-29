@@ -6,14 +6,14 @@
 //!
 //! ```text
 //! $ @mod ID
-//! $ id : @ctx {u: @l} -> (t: @Type u) -> t -> t = \x => x
-//! $ two : @Type 1 -> @Type 1 = id @ctx {.u = 2} (@Type 1 -> @Type 1) (\a => a)
+//! $ id : &{u: @l} -> (t: @Type u) -> t -> t = \x => x
+//! $ two : @Type 1 -> @Type 1 = id &{.u = 2} (@Type 1 -> @Type 1) (\a => a)
 //! ```
 //!
 //! A signature's leading named parameters are bound by the signature, as in
 //! every Ares definition (#437): `id`'s body binds only `x`. Every other
 //! argument is explicit except levels, which a reference to a
-//! level-polymorphic global supplies with `@ctx {.u = l}`. The checker infers
+//! level-polymorphic global supplies with `&{.u = l}`. The checker infers
 //! left-out levels and an argument written `_` from the types around the
 //! application (see `check::spine`).
 //!
@@ -56,7 +56,7 @@ pub struct Raw {
 
 #[derive(Clone, Debug)]
 pub enum RawKind {
-    /// A name, with the level arguments of `name @ctx {.u = l}`.
+    /// A name, with the level arguments of `name &{.u = l}`.
     Var(Name, Vec<LevelArg>),
     Sort(RawLevel),
     Pi(Name, Box<Raw>, Box<Raw>),
@@ -286,14 +286,14 @@ impl Lower<'_> {
         }
     }
 
-    /// The kernel's `@ctx` binds levels only: a type is an explicit binder.
+    /// The kernel's `&` binds levels only: a type is an explicit binder.
     fn only_levels(&self, sig: Aol<Ty>) -> Result<()> {
         if let Some(cond) = self.ast.level_constraints.get(sig) {
             return Err(self.error(self.expr_span(*cond), "the kernel takes no `if` on levels: a level parameter ranges over every level"));
         }
         let Some(fields) = self.ast.ctx_params.get(sig) else { return Ok(()) };
         let f = self.ast.slice(*fields)[0];
-        Err(self.error(f.span, format!("the kernel's `@ctx` binds levels only: bind `{}` as `({}: ...) ->`", f.name, f.name)))
+        Err(self.error(f.span, format!("the kernel's `&` binds levels only: bind `{}` as `({}: ...) ->`", f.name, f.name)))
     }
 
     fn level_params(&self, sig: Aol<Ty>) -> Vec<(Name, Span)> {
@@ -303,7 +303,7 @@ impl Lower<'_> {
 
     fn constructor(&self, v: &frontend::VariantDecl, item_span: Span) -> Result<RawConstructor> {
         if let Some(f) = self.ast.slice(v.ctx).first() {
-            return Err(self.error(f.span, format!("a kernel constructor binds `{}` as a field, not in `@ctx`", f.name)));
+            return Err(self.error(f.span, format!("a kernel constructor binds `{}` as a field, not in `&`", f.name)));
         }
         let mut fields = Vec::new();
         match &v.payload {
@@ -602,7 +602,7 @@ impl Lower<'_> {
     }
 
     /// An application: a primitive or `@Type` at its head takes its own
-    /// arguments, and a `@ctx {.u = l}` argument gives the head its levels.
+    /// arguments, and a `&{.u = l}` argument gives the head its levels.
     fn spine(&self, head: Head, args: Vec<Arg>, span: Span) -> Result<Raw> {
         let mut levels = Vec::new();
         let mut rest = Vec::new();
@@ -645,7 +645,7 @@ impl Lower<'_> {
             }
         };
         if let Some(l) = levels.first() {
-            return Err(self.error(l.span, "only a global takes `@ctx` levels"));
+            return Err(self.error(l.span, "only a global takes `&` levels"));
         }
         for a in rest {
             let a = self.arg(a)?;

@@ -1248,7 +1248,7 @@ impl<'a> Checker<'a> {
 
             Expr::CtxArg(_) => Err(diag!(
                 Code::TypeMismatch, self.ast.expr_span(e).unwrap_or(Span::at(0)), 0,
-                "a `@ctx {{...}}` argument stands only among a call's arguments"
+                "a `&{{...}}` argument stands only among a call's arguments"
             )),
             // A type where a value stands is a value of `@Type`, as in
             // `f (@Int -> @Int)`. It is elaborated like an annotation, so an
@@ -1510,7 +1510,7 @@ impl<'a> Checker<'a> {
         args_rev.reverse();
         let args = args_rev;
 
-        // Explicit `@ctx {.f = e}` arguments come off the spine and are registered
+        // Explicit `&{.f = e}` arguments come off the spine and are registered
         // against the head's reference site, which is where the context is planned.
         // Each remembers how many explicit arguments precede it, which must be
         // where its fields' parameters stand.
@@ -1877,7 +1877,7 @@ impl<'a> Checker<'a> {
         }
         if let Some(scheme) = self.lookup(name) {
             let t = self.unifier.instantiate(scheme);
-            // A `@ctx {n: @Nat}` field holds the size `n` stands for, a `@Nat`.
+            // A `&{n: @Nat}` field holds the size `n` stands for, a `@Nat`.
             match self.size_of_req(t) {
                 Some(_) => {
                     self.note_size_ref(name);
@@ -1886,7 +1886,7 @@ impl<'a> Checker<'a> {
                 None => Ok(t),
             }
         } else if self.scoped_tvars.get(&name).is_some_and(|t| !self.unifier.is_size_var(*t)) {
-            // A `@ctx {t: @Type}` field as a value is the type, erased.
+            // A `&{t: @Type}` field as a value is the type, erased.
             self.type_terms.insert(site);
             let t = self.scoped_tvars[&name];
             Ok(self.universe_holding(t))
@@ -2779,7 +2779,7 @@ pub(super) struct SigVars {
     /// The variables of the constructors the body matched.
     opaque: Vec<OpaqueVar>,
     /// The signature and its context scheme, before generalising, for one
-    /// with `@ctx` fields. See Note [Context schemes].
+    /// with `&` fields. See Note [Context schemes].
     pub(super) ctx_scheme: Option<(Aol<Ty>, Type)>,
 }
 

@@ -63,9 +63,9 @@
 
 %token AT_MOD AT_STRUCT AT_UNION AT_MAIN AT_BUILD
 %token AT_IFACE
-%token AT_CTX       /* `@ctx`: parameters solved by unification or instance
-                       search, `@ctx {t: @Type, d: IOrd t} ->`, and arguments
-                       that give some by name, `f @ctx {.t = @Int}` (#537, #573) */
+%token CTX       /* `&`: parameters solved by unification or instance
+                    search, `&{t: @Type, d: IOrd t} ->`, and arguments
+                    that give some by name, `f &{.t = @Int}` (#537, #573) */
 %token AT_PRIVATE AT_EXTERN AT_ARRAY AT_IMPORT
 %token AT_TYCON     /* any other @name: a built-in type (@Int64, @Str, @Vec) or
                        effect (@IO) in a type, an intrinsic (@vec_len) as a value */
@@ -146,7 +146,7 @@ global
   | DOLLAR LPAREN operator_name RPAREN COLON expr EQ expr  /* `$ (+) : T = e` */
   ;
 
-/* A signature is an expression, like every type; `@ctx` parameters stand on
+/* A signature is an expression, like every type; `&` parameters stand on
  * its arrows (see ctx_param). `=` is never an operator, so it ends the type. */
 opt_sig   : /* empty */ | COLON expr ;
 body      : expr | extern_lit ;
@@ -177,7 +177,7 @@ type_decl
 
 /* Several fields of one type share it by juxtaposition, `x y z: @Float64`
  * (#575), wherever fields are named: struct fields, payload fields, record
- * types, effect operations and `@ctx` fields. The group is sugar parser.rs
+ * types, effect operations and `&` fields. The group is sugar parser.rs
  * expands into one field per name. Where an expression could stand in the
  * same place (a payload's positional field, a tuple, a definition's body),
  * one token of lookahead cannot tell `a b: T` from the application `a b`,
@@ -218,8 +218,8 @@ payload_decl
   | LBRACE RBRACE ARROW expr
   | LBRACE payload_fields opt_comma RBRACE ARROW expr
   /* Its own variables, those of the result beyond the parameters, are bound
-   * in a `@ctx` ahead of the payload (#558):
-   * `Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`. Only a
+   * in a `&` ahead of the payload (#558):
+   * `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`. Only a
    * constructor that states its result has one. */
   | ctx_param ARROW LBRACE RBRACE ARROW expr
   | ctx_param ARROW LBRACE payload_fields opt_comma RBRACE ARROW expr
@@ -233,33 +233,33 @@ payload_field  : expr | app COLON expr ;  /* `app` is a run of names, see struct
 
 effect_body : op_decls opt_comma ;
 op_decls    : op_decl | op_decls COMMA op_decl ;
-/* An operation's type may open with a `@ctx` binding its own variables,
- * chosen by each performer: `throw : @ctx {a: @Type} -> @Str -> a` (#558).
+/* An operation's type may open with a `&` binding its own variables,
+ * chosen by each performer: `throw : &{a: @Type} -> @Str -> a` (#558).
  * `expr` admits `ctx_param ARROW expr`; parser.rs takes only a leading one. */
 op_decl     : app COLON expr ;  /* `app` is a run of names, see struct_body */
 
 opt_comma   : /* empty */ | COMMA ;
 
-/* A `@ctx` parameter is a closed record of named fields that call sites do
+/* A `&` parameter is a closed record of named fields that call sites do
  * not write, each solved by the sort of its type (#406, #537, #573): types
  * `t: @Type`, sizes `n: @Nat`, rows `e: @Row`, effects `l: @Effect` and
  * universe levels `u: @l` by unification, and instances `d: IOrd t`, whose type is a `@Class`, by search
- * in scope. Levels stand in the signature's first `@ctx`, ahead of its
+ * in scope. Levels stand in the signature's first `&`, ahead of its
  * parameters. A signature binds every type variable it names this way. The
  * fields are in scope by name in the body, like a named-record parameter's,
  * so the body's lambda starts at the first explicit parameter. Any number,
  * anywhere on a global's signature, at least one field, names unique across
  * the signature; never inside a parameter's type, an annotation, a local
  * `let`'s type or a field type, which parser.rs enforces: the grammar admits
- * `(@ctx {d: I t} -> t) -> t`, parser.rs rejects it. A constructor or an
+ * `(&{d: I t} -> t) -> t`, parser.rs rejects it. A constructor or an
  * effect operation opens with one binding its own variables, and no instance
  * (#558). A use leaves the fields to be solved or gives some by name,
- * `f @ctx {.t = @Int, .d = flip}`.
- * The first `@ctx` may end in `if cond`, the constraints between its levels
- * (#567): `@ctx {u: @l, v: @l if v <= u}`. parser.rs reads the `@l` before
+ * `f &{.t = @Int, .d = flip}`.
+ * The first `&` may end in `if cond`, the constraints between its levels
+ * (#567): `&{u: @l, v: @l if v <= u}`. parser.rs reads the `@l` before
  * the `if` as the whole field type, so the `if` never becomes its argument. */
-ctx_param  : AT_CTX LBRACE use_fields opt_comma RBRACE
-           | AT_CTX LBRACE use_fields KW_IF expr RBRACE
+ctx_param  : CTX LBRACE use_fields opt_comma RBRACE
+           | CTX LBRACE use_fields KW_IF expr RBRACE
            ;
 use_fields : names COLON expr | use_fields COMMA names COLON expr ;
 
@@ -308,7 +308,7 @@ expr
   /* The function type, at that same lowest level: `a -> b -> c` is
    * `a -> (b -> c)`, and `a |> f -> b` is `(a |> f) -> b`. An effect row may
    * follow the arrow (`a -> <@IO> b`); `<` and `<|` cannot start an operand,
-   * so the row is unambiguous. A `@ctx` parameter stands only left of an
+   * so the row is unambiguous. A `&` parameter stands only left of an
    * arrow. An ascribed name left of an arrow names the parameter,
    * `(x: A) -> B`; in a signature the body sees `x` bound. */
   | op_expr ARROW expr
@@ -406,12 +406,12 @@ plain
   | LPAREN expr RPAREN
   | LPAREN operator_name RPAREN  /* an operator as a function value: `(+) 1 1` */
   | LPAREN expr COLON expr RPAREN  /* a type ascription: `([] : List @Int)` */
-  /* An explicit `@ctx` argument, matched to the signature's `@ctx` fields by
-   * name; omitted fields are still solved: `zero_of @ctx {.t = @Int}`,
-   * `id @ctx {.u = 2}` for a level, `max_of @ctx {.d = flip} 3 7` for an
-   * instance. At least one field: an empty `@ctx {}` supplies nothing, so it
+  /* An explicit `&` argument, matched to the signature's `&` fields by
+   * name; omitted fields are still solved: `zero_of &{.t = @Int}`,
+   * `id &{.u = 2}` for a level, `max_of &{.d = flip} 3 7` for an
+   * instance. At least one field: an empty `&{}` supplies nothing, so it
    * is an error. It precedes the explicit argument that follows its parameter. */
-  | AT_CTX LBRACE use_inits opt_comma RBRACE
+  | CTX LBRACE use_inits opt_comma RBRACE
   /* `_`, left to elaboration: in a type the checker solves it from the body
    * (#535); in a term the kernel infers it from the types around it (#470). */
   | UNDERSCORE

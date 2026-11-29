@@ -20,13 +20,13 @@ $ Shape : @Type = @union
     Rect: { @Int, @Int },
 
 # A GENERIC union: one type parameter. `derive_show` reflects the parameter and
-# generates `$ to_string : Box t -> @Str  @ctx to_string : t -> @Str`, one generic
+# generates `$ to_string : Box t -> @Str  &to_string : t -> @Str`, one generic
 # instance covering every element type.
 $ Box : (t: @Type) -> @Type = @union
     Empty: {},
     Full: { t },
 
-# A GENERIC struct with TWO type parameters: one `@ctx to_string` dictionary per
+# A GENERIC struct with TWO type parameters: one `&to_string` dictionary per
 # parameter, each resolved by type.
 $ Pair : (a: @Type) -> (b: @Type) -> @Type = @struct
     fst: a,
@@ -49,7 +49,7 @@ $ ck_nary : @Int = if to_string (Shape.Rect.{ 3, 4 }) == "Rect(3, 4)" => 0 else 
 $ ck_interp : @Int =
     if "c=?(Rgb.{ .r = 9, .g = 8, .b = 7 })" == "c=Rgb { r = 9 g = 8 b = 7 }" => 0 else 16
 
-# The generic derive works at any instantiation: the `@ctx to_string` dictionary
+# The generic derive works at any instantiation: the `&to_string` dictionary
 # renders the element (an `@Int` here, a `Shape` there, via its own derived one).
 $ ck_gen_int : @Int = if to_string (Box.Full.{ 7 } : Box @Int) == "Full(7)" => 0 else 32
 $ ck_gen_empty : @Int = if to_string (Box.Empty : Box @Int) == "Empty" => 0 else 64
@@ -71,7 +71,7 @@ $ ck_pair2 : @Int =
         512
 
 # A generic instance derived in ANOTHER module (DERIVE_LIB) still works here: the
-# imported `to_string : Wrap t` kept its `@ctx to_string : t` requirement, so this
+# imported `to_string : Wrap t` kept its `&to_string : t` requirement, so this
 # call plans the element dictionary across the module boundary.
 $ ck_xmod : @Int =
     if to_string (DERIVE_LIB.Wrap.Just.{ 5 } : DERIVE_LIB.Wrap @Int) == "Just(5)" => 0 else 1024

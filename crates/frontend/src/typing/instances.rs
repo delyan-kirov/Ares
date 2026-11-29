@@ -1,6 +1,6 @@
 //! Context instance resolution.
 //!
-//! A definition whose signature's `@ctx` has instance fields, those whose type
+//! A definition whose signature's `&` has instance fields, those whose type
 //! is a `@Class`, takes them as one argument, implicitly. At each use the checker plans the requirement, then
 //! resolves it at the enclosing definition's boundary, once inference has
 //! pinned the requirement's type variables. Resolution searches by type: first
@@ -87,13 +87,13 @@ impl<'a> Checker<'a> {
                 Some(h) if self.is_nominal(h) => {
                     return Err(diag!(
                         Code::TypeMismatch, span, 0,
-                        "`@ctx` field {field} of `{name}` is a `{}`, which instance search never looks for",
+                        "`&` field {field} of `{name}` is a `{}`, which instance search never looks for",
                         written.unwrap_or_else(|| self.show(part));
                         note: "a field is searched for when its type is a `@Class`; `{h}` is an ordinary record";
                         help: "declare `{h}` at `@Class`, as in `$ {h} : (t: @Type) -> @Class = @struct ...`"
                     ));
                 }
-                _ => return Err(dependent_only(Some(span), "a `@ctx` field that is a value")),
+                _ => return Err(dependent_only(Some(span), "a `&` field that is a value")),
             }
         }
         Ok(())
@@ -183,17 +183,17 @@ impl<'a> Checker<'a> {
 
 // Note [Context schemes]
 //
-// A use with explicit `@ctx {.f = v}` arguments, or of a signature with
+// A use with explicit `&{.f = v}` arguments, or of a signature with
 // `@Nat` fields, elaborates the signature afresh (`infer_ctx_given`) to name
 // its fields. That copy has none of the level constraints the body adds: on
-// a named level, on the level of a `@ctx` type variable, or on the level of
+// a named level, on the level of a `&` type variable, or on the level of
 // an effect variable. The definition's scheme generalises only the type a
-// use sees, so it loses a `@ctx` variable that type does not mention, with
-// its bounds: `countt : @ctx {t: @Type} -> {} -> @Int = count t` would take
+// use sees, so it loses a `&` variable that type does not mention, with
+// its bounds: `countt : &{t: @Type} -> {} -> @Int = count t` would take
 // `.t = @Type 1` (#613).
 //
-// So a definition whose `@ctx` binds levels or fields has a context scheme
-// besides: the tuple of its exposed type and its `@ctx` variables, levels
+// So a definition whose `&` binds levels or fields has a context scheme
+// besides: the tuple of its exposed type and its `&` variables, levels
 // first, in the order `ctx_scheme_names` gives. Settling its levels keeps
 // them all, and it is generalised with the definition, so the constraints
 // on them go with it. It is keyed by the signature, the same for a bare, a
@@ -207,7 +207,7 @@ impl<'a> Checker<'a> {
 
 impl<'a> Checker<'a> {
     /// Plan the context argument of `fname` at use `site`. The fields an explicit
-    /// `@ctx {.f = e}` names are checked and used as given; the rest, and the whole
+    /// `&{.f = e}` names are checked and used as given; the rest, and the whole
     /// context when there is no such argument, are resolved at the enclosing
     /// definition's boundary, where the requirement's type variables are pinned
     /// (so `max_of 3 7` searches for a context over `@Int` rather than over a bare
@@ -254,7 +254,7 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// Move the fields of explicit `@ctx` arguments `given` that name an
+    /// Move the fields of explicit `&` arguments `given` that name an
     /// instance field of `uses`, the signature of a callee with some, to the
     /// context `site` plans, each as its written expression. The rest, the
     /// fields unification solves, are returned, or `None` when none is left.
@@ -293,7 +293,7 @@ impl<'a> Checker<'a> {
         (!rest.is_empty()).then_some(rest)
     }
 
-    /// An explicit `@ctx` argument whose callee declares no `@ctx` field.
+    /// An explicit `&` argument whose callee declares no `&` field.
     pub(super) fn ctx_without_fields(&self, head: Aol<Expr>, given: &[UseOverride]) -> Diagnostic {
         let span = self.ast.expr_span(given[0].site).unwrap_or(Span::at(0));
         let callee = match self.node(head) {
@@ -302,11 +302,11 @@ impl<'a> Checker<'a> {
         };
         diag!(
             Code::TypeMismatch, span, 0,
-            "a `@ctx` argument, but {callee} declares no `@ctx` parameter"
+            "a `&` argument, but {callee} declares no `&` parameter"
         )
     }
 
-    /// A reference to `name` with explicit `@ctx {.f = v}` arguments, or to
+    /// A reference to `name` with explicit `&{.f = v}` arguments, or to
     /// one with `@Nat` fields: its signature `sig` elaborated afresh, each field
     /// given unified with its value; the fields left out are solved as usual.
     /// `uses` tells a callee that also takes instance fields, planned here.
@@ -340,7 +340,7 @@ impl<'a> Checker<'a> {
             self.unifier.pair_labels(items[0], exposed)?;
             self.unifier.unify(items[0], exposed, &where_)?;
             let names = self.ctx_scheme_names(sig, &tvars);
-            assert_eq!(names.len() + 1, items.len(), "a context scheme has one item per `@ctx` variable");
+            assert_eq!(names.len() + 1, items.len(), "a context scheme has one item per `&` variable");
             for (f, &item) in names.iter().zip(&items[1..]) {
                 self.unifier.unify(item, tvars[f], &where_)?;
             }
@@ -353,23 +353,23 @@ impl<'a> Checker<'a> {
                 let Some(field) = fields.iter().find(|x| x.name == f).copied() else {
                     let uses = self.use_fields(sig);
                     let known: Vec<&str> = fields.iter().chain(&uses).map(|x| x.name.as_str()).collect();
-                    let mut d = diag!(Code::TypeMismatch, span, 0, "`{name}` has no `@ctx` field `{f}`");
+                    let mut d = diag!(Code::TypeMismatch, span, 0, "`{name}` has no `&` field `{f}`");
                     if let Some(c) = utilities::error::closest(f.as_str(), known.iter().copied()) {
                         d = d.with_help(format!("did you mean `{c}`?"));
                     }
                     return Err(d);
                 };
                 if seen.contains(&f) {
-                    return Err(diag!(Code::DuplicateSymbol, span, 0, "`@ctx` field `{f}` of `{name}` is given twice"));
+                    return Err(diag!(Code::DuplicateSymbol, span, 0, "`&` field `{f}` of `{name}` is given twice"));
                 }
                 seen.push(f);
                 if field.before != u.at {
                     let at = self.ast.expr_span(u.site).unwrap_or(span);
                     return Err(diag!(
                         Code::TypeMismatch, at, 0,
-                        "`@ctx` field `{f}` of `{name}` goes after {} explicit argument(s), not {}",
+                        "`&` field `{f}` of `{name}` goes after {} explicit argument(s), not {}",
                         field.before, u.at;
-                        note: "an explicit `@ctx` argument precedes the explicit argument that follows its parameter"
+                        note: "an explicit `&` argument precedes the explicit argument that follows its parameter"
                     ));
                 }
                 if self.ast.level_params.get(sig).is_some_and(|ls| self.ast.slice(*ls).iter().any(|l| l.name == f)) {
@@ -384,7 +384,7 @@ impl<'a> Checker<'a> {
                     let (label, args) = self.label_of_expr(value, span)?;
                     let want = tvars[&f];
                     let want_args = self.unifier.label_args(want);
-                    let where_ = format!("in the `@ctx` field `{f}` of `{name}`");
+                    let where_ = format!("in the `&` field `{f}` of `{name}`");
                     self.unifier.unify(want_args, args, &where_).map_err(|d| d.fill_span(span))?;
                     self.unifier.unify(want, label, &where_).map_err(|d| d.fill_span(span))?;
                     continue;
@@ -395,7 +395,7 @@ impl<'a> Checker<'a> {
                 };
                 let want = tvars[&f];
                 self.unifier
-                    .unify(want, vt, &format!("in the `@ctx` field `{f}` of `{name}`"))
+                    .unify(want, vt, &format!("in the `&` field `{f}` of `{name}`"))
                     .map_err(|d| d.fill_span(span))?;
             }
         }
@@ -409,7 +409,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The `@ctx` levels and variables of `sig` that `tvars` binds, in the
+    /// The `&` levels and variables of `sig` that `tvars` binds, in the
     /// order its context scheme lists them. See Note [Context schemes].
     pub(super) fn ctx_scheme_names(&self, sig: Aol<Ty>, tvars: &HashMap<StrId, Type>) -> Vec<StrId> {
         let levels = self.ast.level_params.get(sig).map(|fs| self.ast.slice(*fs)).unwrap_or(&[]);
@@ -417,7 +417,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The variables a context scheme lists after the exposed type, for a
-    /// signature with a `@ctx` that binds levels or fields.
+    /// signature with a `&` that binds levels or fields.
     pub(super) fn ctx_scheme_items(&self, sig: Aol<Ty>, tvars: &HashMap<StrId, Type>) -> Option<Vec<Type>> {
         if self.ast.level_params.get(sig).is_none() && self.sort_fields(sig).is_empty() {
             return None;
@@ -425,7 +425,7 @@ impl<'a> Checker<'a> {
         Some(self.ctx_scheme_names(sig, tvars).iter().map(|n| tvars[n]).collect())
     }
 
-    /// The level an explicit `@ctx {.u = l}` argument gives: a number, a
+    /// The level an explicit `&{.u = l}` argument gives: a number, a
     /// level `scoped` binds, `l + n` or `@max a b`.
     pub(super) fn level_of_expr(&mut self, e: Aol<Expr>, scoped: &HashMap<StrId, Type>) -> Result<Type> {
         let span = self.ast.expr_span(e).unwrap_or(Span::at(0));
@@ -466,7 +466,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Match the instance fields of explicit `@ctx` arguments to `fname`'s
+    /// Match the instance fields of explicit `&` arguments to `fname`'s
     /// by name, check each value against its field's type, and return
     /// `(position in the bundle, value)` for each. A field must be given where its
     /// parameter stands: after exactly the explicit arguments declared before it.
@@ -488,19 +488,19 @@ impl<'a> Checker<'a> {
                     let known: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
                     let mut d = diag!(
                         Code::TypeMismatch, span, 0,
-                        "`{fname}` has no `@ctx` field `{name}`"
+                        "`{fname}` has no `&` field `{name}`"
                     );
                     if let Some(c) = utilities::error::closest(name.as_str(), known.iter().copied()) {
                         d = d.with_help(format!("did you mean `{c}`?"));
                     } else if known.is_empty() {
-                        d = d.with_note(format!("`{fname}` declares no `@ctx` parameter"));
+                        d = d.with_note(format!("`{fname}` declares no `&` parameter"));
                     }
                     return Err(d);
                 };
                 if out.iter().any(|g| g.0 == i) {
                     return Err(diag!(
                         Code::DuplicateSymbol, span, 0,
-                        "`@ctx` field `{name}` of `{fname}` is given twice"
+                        "`&` field `{name}` of `{fname}` is given twice"
                     ));
                 }
                 let field = fields[i];
@@ -508,9 +508,9 @@ impl<'a> Checker<'a> {
                     let site = self.ast.expr_span(u.site).unwrap_or(span);
                     return Err(diag!(
                         Code::TypeMismatch, site, 0,
-                        "`@ctx` field `{name}` of `{fname}` goes after {} explicit argument(s), not {}",
+                        "`&` field `{name}` of `{fname}` goes after {} explicit argument(s), not {}",
                         field.before, u.at;
-                        note: "an explicit `@ctx` argument precedes the explicit argument that follows its parameter"
+                        note: "an explicit `&` argument precedes the explicit argument that follows its parameter"
                     ));
                 }
                 let want = if parts.is_empty() { req } else { parts[i] };
@@ -1010,7 +1010,7 @@ impl<'a> Checker<'a> {
             self.show(req)
         )
         .with_help(
-            "annotate the call so its type is known, or declare a `@ctx` field of that type \
+            "annotate the call so its type is known, or declare a `&` field of that type \
              on the enclosing definition so the context is passed in",
         )
     }
@@ -1031,16 +1031,16 @@ impl<'a> Checker<'a> {
         ))
     }
 
-    /// A call of `fname` passing `value` as its `@ctx` field for `req`. An
-    /// operator is written in its function form, `(+) @ctx {.d = v} a b`, since
+    /// A call of `fname` passing `value` as its `&` field for `req`. An
+    /// operator is written in its function form, `(+) &{.d = v} a b`, since
     /// the infix form has no place for an explicit argument.
     fn explicit_use_call(&self, fname: StrId, req: Type, value: &str) -> String {
         let field = self.use_field_hint(fname, req);
         let name = fname.as_str();
         if name.bytes().next().is_some_and(crate::lexer::data::is_operator_char) {
-            format!("({name}) @ctx {{.{field} = {value}}} a b")
+            format!("({name}) &{{.{field} = {value}}} a b")
         } else {
-            format!("{name} @ctx {{.{field} = {value}}} ...")
+            format!("{name} &{{.{field} = {value}}} ...")
         }
     }
 

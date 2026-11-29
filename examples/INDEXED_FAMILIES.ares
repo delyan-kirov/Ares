@@ -17,45 +17,45 @@ $ Step : (e: @Row) -> @Type = @struct run: @Int -> <e> @Int,
 # result; the `@Nat` after it is an index, which each constructor states.
 $ Vec : (a: @Type) -> @Nat -> @Type = @union
     Nil: {} -> Vec a 0,
-    Cons: @ctx { n: @Nat } -> { a, Vec a n } -> Vec a (n + 1)
+    Cons: &{ n: @Nat } -> { a, Vec a n } -> Vec a (n + 1)
 
-$ cons : @ctx { a: @Type, n: @Nat } -> a -> Vec a n -> Vec a (n + 1) = \x xs => Vec.Cons.{ x, xs }
+$ cons : &{ a: @Type, n: @Nat } -> a -> Vec a n -> Vec a (n + 1) = \x xs => Vec.Cons.{ x, xs }
 
 # The lengths are checked as the vectors are built.
 $ three : Vec @Int 3 = cons 1 <| cons 2 <| cons 3 Vec.Nil
 
-$ to_list : @ctx { a: @Type, n: @Nat } -> Vec a n -> List a = \v =>
+$ to_list : &{ a: @Type, n: @Nat } -> Vec a n -> List a = \v =>
     v |> \ | Vec.Cons.{ h, t } => h :: to_list t | Vec.Nil => []
 
 # A match refines the index in each arm (#543): in `Nil` the length `n` is
 # `0`, in `Cons` it is the tail's length plus one, so `map` keeps it.
-$ map : @ctx { a b: @Type, n: @Nat } -> (a -> b) -> Vec a n -> Vec b n = \f v =>
+$ map : &{ a b: @Type, n: @Nat } -> (a -> b) -> Vec a n -> Vec b n = \f v =>
     v |> \ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => Vec.Cons.{ f h, map f t }
 
 # The tail of a vector one longer than `n` is `n` long. No `Nil` has that
 # type, so the `_` arm is never taken; saying so is dependent coverage (#548).
-$ tail : @ctx { a: @Type, n: @Nat } -> Vec a (n + 1) -> Vec a n = \v =>
+$ tail : &{ a: @Type, n: @Nat } -> Vec a (n + 1) -> Vec a n = \v =>
     v |> \ | Vec.Cons.{ _, t } => t | _ => tail v
 
 # An index may be a type: each constructor says which.
 $ Expr : @Type -> @Type = @union
     Num: { @Int } -> Expr @Int,
     Flag: { Bool } -> Expr Bool,
-    Both: @ctx { a b: @Type } -> { Expr a, Expr b } -> Expr { a, b }
+    Both: &{ a b: @Type } -> { Expr a, Expr b } -> Expr { a, b }
 
 $ both : Expr { @Int, Bool } = Expr.Both.{ Expr.Num.{ 1 }, Expr.Flag.{ true } }
 
-$ size : @ctx { a: @Type } -> Expr a -> @Int = \e =>
+$ size : &{ a: @Type } -> Expr a -> @Int = \e =>
     e |> \ | Expr.Both.{ l, r } => size l + size r | _ => 1
 
 # Matching on an index that is a type tells the arm which type: in `Num`,
 # `a` is `@Int`, so the payload is the result.
-$ eval : @ctx { a: @Type } -> Expr a -> a =
+$ eval : &{ a: @Type } -> Expr a -> a =
     \ | Expr.Num.{ n } => n | Expr.Flag.{ b } => b | Expr.Both.{ l, r } => { eval l, eval r }
 
 $ window : Window 2 @Int = { .samples = [4, 5], .label = "w" }
 
-$ twice : @ctx { e: @Type } -> Step e = Step.{ .run = \x => 2 * x }
+$ twice : &{ e: @Type } -> Step e = Step.{ .run = \x => 2 * x }
 
 $ sum : List @Int -> @Int = \l => l |> \ | List.Cons.{ h, t } => h + sum t | _ => 0
 

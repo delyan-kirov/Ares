@@ -8,16 +8,16 @@ $ @mod DEPENDENT_FIELDS
 
 $ Vec : (a: @Type) -> @Nat -> @Type = @union
     Nil: {} -> Vec a 0,
-    Cons: @ctx { n: @Nat } -> { a, Vec a n } -> Vec a (n + 1)
+    Cons: &{ n: @Nat } -> { a, Vec a n } -> Vec a (n + 1)
 
 $ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,
 
-$ cons : @ctx { a: @Type, n: @Nat } -> a -> Vec a n -> Vec a (n + 1) = \x xs => Vec.Cons.{ x, xs }
+$ cons : &{ a: @Type, n: @Nat } -> a -> Vec a n -> Vec a (n + 1) = \x xs => Vec.Cons.{ x, xs }
 
-$ map : @ctx { a b: @Type, n: @Nat } -> (a -> b) -> Vec a n -> Vec b n = \f v =>
+$ map : &{ a b: @Type, n: @Nat } -> (a -> b) -> Vec a n -> Vec b n = \f v =>
     v |> \ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => Vec.Cons.{ f h, map f t }
 
-$ to_list : @ctx { a: @Type, n: @Nat } -> Vec a n -> List a = \v =>
+$ to_list : &{ a: @Type, n: @Nat } -> Vec a n -> List a = \v =>
     v |> \ | Vec.Cons.{ h, t } => h :: to_list t | Vec.Nil => []
 
 # The checker reads `.len = 2` as the size `items` is checked at.
@@ -25,17 +25,17 @@ $ pair : Sized @Int = { .len = 2, .items = cons 1 <| cons 2 Vec.Nil }
 
 # A pattern binds `len` as a size: `map` keeps it, and `len + 1` is the
 # length after `cons`.
-$ smap : @ctx { a b: @Type } -> (a -> b) -> Sized a -> Sized b = \f s =>
+$ smap : &{ a b: @Type } -> (a -> b) -> Sized a -> Sized b = \f s =>
     let { .len, .items } = s in { .len = len, .items = map f items }
 
-$ push : @ctx { a: @Type } -> a -> Sized a -> Sized a = \x s =>
+$ push : &{ a: @Type } -> a -> Sized a -> Sized a = \x s =>
     s |> \ | Sized.{ n, v } => Sized.{ n + 1, cons x v }
 
 # An update gives the length and the vector together.
-$ clear : @ctx { a: @Type } -> Sized a -> Sized a = \s => { .len = 0, .items = Vec.Nil | s }
+$ clear : &{ a: @Type } -> Sized a -> Sized a = \s => { .len = 0, .items = Vec.Nil | s }
 
 # At run time the length is an ordinary field.
-$ count : @ctx { a: @Type } -> Sized a -> @Int = \s => @cast s.len
+$ count : &{ a: @Type } -> Sized a -> @Int = \s => @cast s.len
 
 $ sum : List @Int -> @Int = \l => l |> \ | List.Cons.{ h, t } => h + sum t | _ => 0
 

@@ -261,28 +261,28 @@ macro, exercising reflection + forward-referenced injection (2b) + overload
 extension together.
 
 **Generic types.** `@type_params` lets the derive read a type's parameters, so a
-generic type derives a single generic instance with one `@ctx to_string`
-dictionary per parameter: `$ to_string : Pair a b -> @Str  @ctx to_string : a ->
+generic type derives a single generic instance with one `&to_string`
+dictionary per parameter: `$ to_string : Pair a b -> @Str  &to_string : a ->
 @Str, to_string : b -> @Str`. Each dictionary renders its parameter, and one
 instance covers every instantiation (`Box @Int`, `Pair @Int Bool`, nesting
 through each element's own derived `to_string`). This is `instance (Show a, Show
 b) => Show (Pair a b)`, and it needed two checker changes:
 
 1. Lifting the old rule that a name could not be *both* overloaded and carry
-   `@ctx` implicits: an overload candidate now carries its implicit requirements
+   `&` implicits: an overload candidate now carries its implicit requirements
    (sharing the signature's type variables), and a call resolving to it plans the
    dictionary at the site (`Cand::implicits`, `apply_overload_cand`,
    `scheme_with_implicits`).
-2. Resolving *same-named* `@ctx` dictionaries **by type**. A body use of
+2. Resolving *same-named* `&` dictionaries **by type**. A body use of
    `to_string` inside the instance selects the dictionary whose parameter matches
    the argument's type; when the argument is a bare type variable, resolution is by
    variable identity (`current_dicts`, `dict_calls`, the `bare_var_id` narrowing in
-   `typing.rs`; lowering binds duplicated dictionaries as `@ctx$<slot>` params).
-   This also fixed a latent bug where two same-named `@ctx` implicits silently
+   `typing.rs`; lowering binds duplicated dictionaries as `&$<slot>` params).
+   This also fixed a latent bug where two same-named `&` implicits silently
    shadowed, miscompiling.
 
-The `@ctx` declaration syntax is a flat comma list, repeatable: `@ctx a : A, b :
-B`. (The former `@ctx { ... }` block form was removed.) Lowering already composed
+The `&` declaration syntax is a flat comma list, repeatable: `&a : A, b :
+B`. (The former `&{ ... }` block form was removed.) Lowering already composed
 overload-rewrite with implicit-arg injection, so it needed no change beyond the
 duplicated-dictionary binder naming.
 
@@ -850,7 +850,7 @@ the `@build` message loop (`@msg`/`@add_code`/`@modules`).
    the driver evaluates it, requires an `@Code`, and splices its source at the
    node's span. Nests inside larger types (`@Vec (@e ...)`). Every type position
    is collected (#160): def signatures, struct fields, union payloads, alias
-   bodies, effect operations, effect-row arguments (`<State (@e X)>`), `@ctx`
+   bodies, effect operations, effect-row arguments (`<State (@e X)>`), `&`
    fields, and the annotations inside a body (`let x : T`, `\(x : T)`,
    `(e : T)`). Before #160 a member-type `@e` parsed but was never spliced, so it
    stood as an unchecked variable. See `examples/META_TYPE.ares`.

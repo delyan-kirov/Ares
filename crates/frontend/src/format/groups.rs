@@ -4,7 +4,7 @@
 //! The merge drops tokens, so it runs on an item's tokens before layout, and
 //! the re-lex check compares the output with the merged tokens.
 //!
-//! The lists it merges are the entries of every `{ }` (a `@ctx`, a record
+//! The lists it merges are the entries of every `{ }` (a `&`, a record
 //! type, a variant payload; a tuple or a literal has no `name:` entries) and
 //! an item's body after `@struct` or after the `=` that starts an effect's
 //! operations. Entries are split at the commas outside brackets and effect

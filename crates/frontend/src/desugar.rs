@@ -510,7 +510,7 @@ impl<'a> Desugarer<'a> {
 
             Expr::App(f, x) => {
                 let (f, x) = (*f, *x);
-                // An explicit `@ctx {...}` argument is not applied here: the
+                // An explicit `&{...}` argument is not applied here: the
                 // checker took it off the spine. Its instances went in the head's
                 // resolved context, which `apply_ctx` injects at the head
                 // reference; its types and sizes `apply_sizes` passes where needed.

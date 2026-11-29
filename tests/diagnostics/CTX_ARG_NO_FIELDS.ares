@@ -1,5 +1,5 @@
 $ @mod CTX_ARG_NO_FIELDS
 
-# A callee without `@ctx` fields takes no `@ctx` argument.
+# A callee without `&` fields takes no `&` argument.
 $ one : @Int -> @Int = \x => x
-$ a : @Int = one @ctx {.t = @Int} 1  #~ error[TYPE_MISMATCH]: a `@ctx` argument, but `one` declares no `@ctx` parameter
+$ a : @Int = one &{.t = @Int} 1  #~ error[TYPE_MISMATCH]: a `&` argument, but `one` declares no `&` parameter

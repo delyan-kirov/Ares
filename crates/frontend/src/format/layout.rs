@@ -153,7 +153,7 @@ impl Layout<'_, '_> {
             (LBrace, _) | (_, RBrace) => true,
             (Dot, _) => false,
             (_, Dot) => y.gap,
-            (Lambda, _) => false,
+            (Lambda | Ctx, _) => false,
             (_, Colon) => y.gap,
             (Op, _) if self.unary(a) => false,
             (Op, _) | (_, Op) if matches!(x.text, "<" | ">" | "<>") || matches!(y.text, "<" | ">" | "<>") => y.gap,

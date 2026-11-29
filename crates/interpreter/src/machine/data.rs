@@ -1327,6 +1327,7 @@ fn token_kind_name(kind: frontend::Kind) -> &'static str {
         FatArrow => "FatArrow",
         Arrow => "Arrow",
         Lambda => "Lambda",
+        Ctx => "Ctx",
         Colon => "Colon",
         Dollar => "Dollar",
         Comma => "Comma",

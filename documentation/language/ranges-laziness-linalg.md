@@ -50,7 +50,7 @@ future work, not part of the LA capstone. Timeline of increment 1 (2026-08-09):
   multi-axis form); `transpose`/`matmul`/`dot`/`concat`/`slice`/`row`/`col` all live
   in `library/ARESxLA.ares` as ordinary Ares. Element arithmetic arrives as instance fields
   naming the interfaces it needs
-  (`@ctx {p: IAdd a, m: IMul a, z: IZero a}`), not a Num class, so `matmul`/`dot` are
+  (`&{p: IAdd a, m: IMul a, z: IZero a}`), not a Num class, so `matmul`/`dot` are
   element-generic over @Int and Real by supplying the dictionary.
 - **Kernels shipped** (#367): `dot`/`matmul` call the `@tensor_dot`/`@tensor_matmul`
   primitives with the dictionary's methods as plain functions
@@ -273,7 +273,7 @@ constraints. Status now:
   surface + overloadable `index`. Buffer/view/stride tensor representation
   (increment 2a). O(1) views: transpose/row/col/slice (increment 2b). Multi-axis
   slicing with inclusive `...` ranges in index position (increment 3). Range
-  PATTERNS (`is lo ... hi`). Element-generic ops via `@ctx` dictionaries. Per-axis
+  PATTERNS (`is lo ... hi`). Element-generic ops via `&` dictionaries. Per-axis
   variance `@contra`/`@co` with a variance-typed `matmul` (increment 4). The LA
   capstone is complete.
 - **Done (separate from LA):** expression-form ranges `[lo ... hi]` as a

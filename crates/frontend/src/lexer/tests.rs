@@ -50,6 +50,29 @@ fn operators_maximal_munch() {
 }
 
 #[test]
+fn a_lone_ampersand_is_the_context_token() {
+    // `&` opens a context parameter or argument; `&&` and `&&&` stay operators.
+    assert_eq!(
+        kinds("f &{.t = a} && b &&& c"),
+        vec![
+            Kind::Word,
+            Kind::Ctx,
+            Kind::LBrace,
+            Kind::Dot,
+            Kind::Word,
+            Kind::Eq,
+            Kind::Word,
+            Kind::RBrace,
+            Kind::Op,
+            Kind::Word,
+            Kind::Op,
+            Kind::Word,
+            Kind::Eof,
+        ]
+    );
+}
+
+#[test]
 fn compose_is_one_token_not_the_pipe_plus_a_bracket() {
     // A run of operator characters is looked up whole, so `<|>` is the composition
     // operator, not `<|` followed by `>`; the pipe still lexes where the run ends.

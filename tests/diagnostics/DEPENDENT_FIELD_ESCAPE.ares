@@ -1,7 +1,7 @@
 $ @mod DEPENDENT_FIELD_ESCAPE
 
 $ Vec : (a: @Type) -> @Nat -> @Type =
-    @union Nil: {} -> Vec a 0, Cons: @ctx { n: @Nat } -> {a, Vec a n} -> Vec a (n + 1)
+    @union Nil: {} -> Vec a 0, Cons: &{ n: @Nat } -> {a, Vec a n} -> Vec a (n + 1)
 
 $ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,
 

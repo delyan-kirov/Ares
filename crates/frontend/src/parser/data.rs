@@ -54,15 +54,15 @@ pub struct Ast {
     item_spans: Store<ItemSpan>,
     slice_slots: Store<SliceSlot>,
     use_fields: Store<UseField>,
-    /// The level parameters of a signature's leading `@ctx {u: @l, ...} ->`,
+    /// The level parameters of a signature's leading `&{u: @l, ...} ->`,
     /// keyed by the signature (the handle `Item::Def::sig` and the checker's
     /// context tables carry). Each field's `ty` is its `@l`.
     pub level_params: SecondaryMap<Ty, Slice<UseField>>,
-    /// The `if` that closes a signature's leading `@ctx`, `{n: @l, m: @l if
+    /// The `if` that closes a signature's leading `&`, `{n: @l, m: @l if
     /// n < m}`: the constraints on its levels, keyed like
     /// [`Ast::level_params`].
     pub level_constraints: SecondaryMap<Ty, Aol<Expr>>,
-    /// The other `@ctx` fields of a signature, keyed like
+    /// The other `&` fields of a signature, keyed like
     /// [`Ast::level_params`], in the order written. What each is the checker
     /// decides from its type (#590): a sort (`@Type`, `@Nat`, `@Row`,
     /// `@Effect`, or a global standing for one) binds a variable unification
@@ -354,7 +354,7 @@ pub struct ItemSpan {
 /// A top-level `$ ...` declaration.
 #[derive(Clone, Debug)]
 pub enum Item {
-    /// `$ name [: ty] = body`. The `@ctx` fields of `sig` are filed under it
+    /// `$ name [: ty] = body`. The `&` fields of `sig` are filed under it
     /// in [`Ast::level_params`] and [`Ast::ctx_params`].
     Def {
         name: StrId,
@@ -383,7 +383,7 @@ pub enum Item {
     /// `$ Name : sig = @union Tag: payload, ...`. `params` name the leading
     /// binders of `sig` that every constructor's stated result passes through
     /// as themselves; the binders after them are indices, which a constructor
-    /// states after its payload, `Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`.
+    /// states after its payload, `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`.
     /// `splices` are `!X` entries generating variants, as for structs.
     Union {
         name: StrId,
@@ -450,15 +450,15 @@ pub struct EntrySplice {
 
 /// One `Tag : payload` arm of a union declaration. `result` is the stated
 /// result of an indexed family's constructor, `Tag: {fields} -> D a i`, and
-/// `ctx` the `@ctx` fields binding the constructor's own variables,
-/// `Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`.
+/// `ctx` the `&` fields binding the constructor's own variables,
+/// `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`.
 #[derive(Clone, Debug)]
 pub struct VariantDecl {
     pub tag: StrId,
     /// Where the tag is written.
     pub tag_span: Span,
     pub ctx: Slice<UseField>,
-    /// Where what follows `Tag:` starts, the place a new `@ctx` goes.
+    /// Where what follows `Tag:` starts, the place a new `&` goes.
     pub ctx_at: Option<usize>,
     pub payload: Payload,
     pub result: Option<Aol<Ty>>,
@@ -790,7 +790,7 @@ pub enum Expr {
         expr: Aol<Expr>,
         ty: Aol<Ty>,
     },
-    /// `@ctx {.f = e, ...}` in argument position: values for the named `@ctx`
+    /// `&{.f = e, ...}` in argument position: values for the named `&`
     /// fields of the callee, its levels, types, sizes and instances; the ones
     /// it omits are solved as usual.
     CtxArg(Slice<FieldInit>),
@@ -809,9 +809,9 @@ pub enum FieldInit {
     Positional(Aol<Expr>),
 }
 
-/// One field of a `@ctx {name: Type, ...}` parameter. `before` counts the
+/// One field of a `&{name: Type, ...}` parameter. `before` counts the
 /// explicit parameters the signature declares ahead of it, which is where an
-/// explicit `@ctx {.name = e}` argument goes.
+/// explicit `&{.name = e}` argument goes.
 #[derive(Clone, Copy, Debug)]
 pub struct UseField {
     pub name: StrId,
@@ -820,7 +820,7 @@ pub struct UseField {
     pub span: Span,
 }
 
-/// The type of a `@ctx {n: @Nat}` field as a value in its definition's
+/// The type of a `&{n: @Nat}` field as a value in its definition's
 /// body: `@Size n` holds the natural number `n` stands for.
 pub const SIZE_OF: &str = "@Size";
 

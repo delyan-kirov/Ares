@@ -4,4 +4,4 @@ $ @mod CTX_VALUE_THROUGH_GLOBAL
 # instance field's type is a class: `@Int` is neither.
 $ Num : @Type = @Int
 
-$ get : @ctx { d: Num } -> @Int = d  #~ error[UNSUPPORTED]: a `@ctx` field that is a value needs dependent types
+$ get : &{ d: Num } -> @Int = d  #~ error[UNSUPPORTED]: a `&` field that is a value needs dependent types

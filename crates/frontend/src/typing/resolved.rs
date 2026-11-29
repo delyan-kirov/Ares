@@ -40,9 +40,9 @@ pub enum CtxVal {
     /// One component of a bundle already in scope, as `base.index`: a function that
     /// received several contexts as one tuple passes a single one onward.
     Proj(Box<CtxVal>, usize),
-    /// An explicit `@ctx {...}` instance field; lowering lowers this AST node in place.
+    /// An explicit `&{...}` instance field; lowering lowers this AST node in place.
     Expr(Aol<Expr>),
-    /// A natural number, part of a `@ctx` size passed at run time.
+    /// A natural number, part of a `&` size passed at run time.
     Nat(u64),
     /// A proof of a proposition field, erased to `{}`.
     Proof,
@@ -119,7 +119,7 @@ pub struct Resolved {
     /// lowering injects ahead of the explicit arguments (from
     /// [`Checker::ctx_calls`]).
     pub ctx_args: HashMap<Aol<Expr>, CtxVal>,
-    /// The `@ctx` sizes each reference passes at run time, ahead of its
+    /// The `&` sizes each reference passes at run time, ahead of its
     /// context, and the `@Nat` fields a definition (keyed by its body) takes
     /// as leading parameters (from [`Checker::size_args`] and
     /// [`Checker::size_params`]).

@@ -1,7 +1,7 @@
 //! Universe levels and the decision procedure for `<=` between them.
 //!
 //! A level is built from `0`, successor, `max`, `imax` and level parameters
-//! (the prenex `u: @l` fields of a global's `@ctx`). Level `0` is the universe
+//! (the prenex `u: @l` fields of a global's `&`). Level `0` is the universe
 //! of propositions, so the sort of a Pi type is `imax a b`: `0` when the
 //! codomain is a proposition, `max a b` otherwise (Lean's rule, from the
 //! impredicative system of Pujet and Tabareau, "Impredicative Observational

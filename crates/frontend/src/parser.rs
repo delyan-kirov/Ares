@@ -45,7 +45,7 @@ pub struct Parser<'a> {
     last_end: usize,
     /// Errors recovered from at item boundaries, in source order.
     errors: Vec<Diagnostic>,
-    /// A `@ctx T ->` parameter read in the current signature. It is an error,
+    /// A `&T ->` parameter read in the current signature. It is an error,
     /// raised once the body is parsed, so its fix can rewrite both.
     ctx_written: Option<CtxWritten>,
     /// The names a `let` or an applied lambda binds while an expression is
@@ -54,10 +54,10 @@ pub struct Parser<'a> {
     ty_env: Vec<(StrId, Aol<Ty>)>,
 }
 
-/// Where a signature wrote the reserved `@ctx T ->` parameter.
+/// Where a signature wrote the reserved `&T ->` parameter.
 #[derive(Clone, Copy)]
 struct CtxWritten {
-    /// The `@ctx` keyword.
+    /// The `&` keyword.
     kw: Token,
     /// The parameter's type, `T`.
     ty: Aol<Ty>,
@@ -940,7 +940,7 @@ impl<'a> Parser<'a> {
                 Code::UnexpectedToken,
                 f.span,
                 at_tok.line,
-                format!("a type declaration binds `{}` as a parameter, not in `@ctx`", f.name),
+                format!("a type declaration binds `{}` as a parameter, not in `&`", f.name),
             )
             .with_help(format!("write it on the signature's arrows: `({}: {written}) -> ... -> @Type`", f.name)));
         }
@@ -1104,7 +1104,7 @@ impl<'a> Parser<'a> {
         Ok(Some(Item::Alias { name, params, ty, sig, body }))
     }
 
-    /// Parse a definition's type signature. `@ctx {f: T, ...} ->` parameters may
+    /// Parse a definition's type signature. `&{f: T, ...} ->` parameters may
     /// stand anywhere on its arrow spine. Their fields, with the place each was
     /// written, go in [`Ast::level_params`] (the `@l` ones) and
     /// [`Ast::ctx_params`] (the rest) under the returned signature, the arrows
@@ -1123,18 +1123,18 @@ impl<'a> Parser<'a> {
                 if cond.is_some() {
                     level_cond = cond;
                 }
-                self.binder_arrow("@ctx")?;
+                self.binder_arrow("&")?;
                 continue;
             }
             if self.at_ctx()? {
                 if self.ctx_written.is_some() {
                     return Err(self.ctx_reserved()?);
                 }
-                let kw = self.bump()?; // '@ctx'
+                let kw = self.bump()?; // '&'
                 let e = self.parse_expr(table::ARROW.left + 1)?;
                 let ty = self.to_ty(e)?;
                 let span = Span::new(kw.span.start, self.last_end);
-                expect!(self, Kind::Arrow, "expected '->' after the `@ctx` parameter");
+                expect!(self, Kind::Arrow, "expected '->' after the `&` parameter");
                 self.ctx_written = Some(CtxWritten { kw, ty, span });
                 continue;
             }
@@ -1157,7 +1157,7 @@ impl<'a> Parser<'a> {
         Ok(to)
     }
 
-    /// File a signature's `@ctx` levels and other fields under it.
+    /// File a signature's `&` levels and other fields under it.
     fn record_ctx(&mut self, sig: Aol<Ty>, levels: Vec<UseField>, ctx: Vec<UseField>, cond: Option<Aol<Expr>>) {
         if let Some(cond) = cond {
             self.ast.level_constraints.insert(sig, cond);
@@ -1172,7 +1172,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The `->` after a `@ctx` parameter, which carries no effect row.
+    /// The `->` after a `&` parameter, which carries no effect row.
     fn binder_arrow(&mut self, binder: &str) -> Result<()> {
         let t = self.peek()?;
         if !matches!(t.kind, Kind::Arrow) {
@@ -1191,8 +1191,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The `{name: Type, ...}` of a `@ctx` parameter, from its keyword. A field
-    /// of type `@l` is a level, bound only by the signature's first `@ctx`
+    /// The `{name: Type, ...}` of a `&` parameter, from its keyword. A field
+    /// of type `@l` is a level, bound only by the signature's first `&`
     /// ahead of every parameter (`leading`); a field whose type is no sort is
     /// an instance, found by search, and goes in `uses`; the others go in
     /// `ctx`. A name is unique across the signature's fields. The fields may
@@ -1204,20 +1204,20 @@ impl<'a> Parser<'a> {
         levels: &mut Vec<UseField>,
         ctx: &mut Vec<UseField>,
     ) -> Result<Option<Aol<Expr>>> {
-        self.bump()?; // '@ctx'
+        self.bump()?; // '&'
         self.bump()?; // '{'
         if matches!(self.peek_kind()?, Kind::RBrace) {
             let t = self.peek()?;
-            return Err(self.unexpected(&t, "expected a `name: Type` field: a `@ctx` parameter names at least one"));
+            return Err(self.unexpected(&t, "expected a `name: Type` field: a `&` parameter names at least one"));
         }
         loop {
             let n = self.group_len()?;
             if n == 0 {
-                self.expect_word("expected a `name: Type` field in the `@ctx` parameter")?;
+                self.expect_word("expected a `name: Type` field in the `&` parameter")?;
                 let at = self.peek()?;
                 return Err(self
-                    .unexpected(&at, "expected ':' after the `@ctx` field name")
-                    .with_help("a `@ctx` field is named, as in `@ctx {t: @Type}`"));
+                    .unexpected(&at, "expected ':' after the `&` field name")
+                    .with_help("a `&` field is named, as in `&{t: @Type}`"));
             }
             let (names, mark) = self.group_names(n)?;
             for (t, name) in names {
@@ -1227,23 +1227,23 @@ impl<'a> Parser<'a> {
             if matches!(self.peek_kind()?, Kind::If) {
                 let at = self.peek()?;
                 if levels.is_empty() {
-                    return Err(Diagnostic::error(Code::UnexpectedToken, at.span, at.line, "an `if` in a `@ctx` constrains its levels, and this one binds none")
-                        .with_help("bind the levels it constrains, as in `@ctx {n: @l, m: @l if n < m}`"));
+                    return Err(Diagnostic::error(Code::UnexpectedToken, at.span, at.line, "an `if` in a `&` constrains its levels, and this one binds none")
+                        .with_help("bind the levels it constrains, as in `&{n: @l, m: @l if n < m}`"));
                 }
                 self.bump()?; // 'if'
                 let cond = self.parse_expr(0)?;
-                expect!(self, Kind::RBrace, "expected '}' after the `if` that ends the `@ctx` fields");
+                expect!(self, Kind::RBrace, "expected '}' after the `if` that ends the `&` fields");
                 return Ok(Some(cond));
             }
             if !self.eat(|k| matches!(k, Kind::Comma))? || matches!(self.peek_kind()?, Kind::RBrace) {
                 break;
             }
         }
-        expect!(self, Kind::RBrace, "expected '}' to close the `@ctx` parameter");
+        expect!(self, Kind::RBrace, "expected '}' to close the `&` parameter");
         Ok(None)
     }
 
-    /// One `@ctx` field `name: T`, its name `t` read and the cursor on `T`:
+    /// One `&` field `name: T`, its name `t` read and the cursor on `T`:
     /// a level `@l` goes in `levels`, any other field in `ctx`.
     fn parse_ctx_field(
         &mut self,
@@ -1279,7 +1279,7 @@ impl<'a> Parser<'a> {
             Ty::Con { module: None, name: k } if k.as_str() == "@l" => {
                 if !leading {
                     return Err(Diagnostic::error(Code::UnexpectedToken, t.span, t.line, format!("the level `{name}` is bound after a parameter"))
-                        .with_help("bind every level in the signature's first `@ctx`, ahead of its parameters"));
+                        .with_help("bind every level in the signature's first `&`, ahead of its parameters"));
                 }
                 levels.push(field);
             }
@@ -1288,7 +1288,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The `@ctx {..} ->` opening a constructor's or effect operation's type,
+    /// The `&{..} ->` opening a constructor's or effect operation's type,
     /// binding the variables it uses beyond the declaration's parameters.
     /// Levels are the declaration's, so `@l` fields are an error here.
     fn parse_own_ctx(&mut self, what: &str) -> Result<Vec<UseField>> {
@@ -1301,7 +1301,7 @@ impl<'a> Parser<'a> {
             return Err(Diagnostic::error(Code::UnexpectedToken, l.span, 0, format!("{what} binds no level"))
                 .with_help(format!("bind `{}` in the declaration's signature", l.name)));
         }
-        self.binder_arrow("@ctx")?;
+        self.binder_arrow("&")?;
         Ok(ctx)
     }
 
@@ -1315,21 +1315,21 @@ impl<'a> Parser<'a> {
         Err(self.unexpected(&t, "expected a type"))
     }
 
-    /// The error for `@ctx`, which dependent types (#406) will give its own meaning.
+    /// The error for `&`, which dependent types (#406) will give its own meaning.
     fn ctx_reserved(&mut self) -> Result<Diagnostic> {
         let t = self.peek()?;
         Ok(Self::ctx_reserved_at(&t)
-            .with_help("an instance parameter is a named `@ctx` field: `@ctx {d: IOrd t} -> ...`, with `d` in scope in the body"))
+            .with_help("an instance parameter is a named `&` field: `&{d: IOrd t} -> ...`, with `d` in scope in the body"))
     }
 
     fn ctx_reserved_at(kw: &Token) -> Diagnostic {
-        Diagnostic::error(Code::UnexpectedToken, kw.span, kw.line, "a `@ctx` parameter is a record of named fields")
-            .with_note("each field is solved by its sort: `@ctx {t: @Type, d: IOrd t}` unifies `t` and searches for `d`")
+        Diagnostic::error(Code::UnexpectedToken, kw.span, kw.line, "a `&` parameter is a record of named fields")
+            .with_note("each field is solved by its sort: `&{t: @Type, d: IOrd t}` unifies `t` and searches for `d`")
     }
 
-    /// `= body` after a definition's signature. A `@ctx T ->` parameter in that
+    /// `= body` after a definition's signature. A `&T ->` parameter in that
     /// signature is reported here, with the body in hand: the rewrite to
-    /// `@ctx {d: T} ->` also drops the body's lambda parameter `d`, which the
+    /// `&{d: T} ->` also drops the body's lambda parameter `d`, which the
     /// field now binds by name.
     fn parse_def_body(&mut self) -> Result<Aol<Expr>> {
         let Some(ctx) = self.ctx_written.take() else {
@@ -1346,9 +1346,9 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The `@ctx` error with the edit to named fields: they are named after the
+    /// The `&` error with the edit to named fields: they are named after the
     /// lambda parameter that bound the context (a name, or a tuple of names for
-    /// `@ctx {A, B}`), and that parameter is dropped from the body.
+    /// `&{A, B}`), and that parameter is dropped from the body.
     fn ctx_use_fix(&self, ctx: CtxWritten, body: Aol<Expr>) -> Diagnostic {
         let d = Self::ctx_reserved_at(&ctx.kw);
         let Expr::Lambda { params, body: inner } = self.ast.expr(body) else {
@@ -1389,13 +1389,13 @@ impl<'a> Parser<'a> {
         };
         let unnamed = matches!(self.ast.pat(first.pat), Pattern::Wild);
         d.with_fix(
-            "name the instance in a `@ctx` field, in scope by name in the body",
-            vec![Edit::new(ctx.span, format!("@ctx {{{}}}", fields.join(", "))), Edit::new(drop, "")],
+            "name the instance in a `&` field, in scope by name in the body",
+            vec![Edit::new(ctx.span, format!("&{{{}}}", fields.join(", "))), Edit::new(drop, "")],
             if unnamed { Applicability::MaybeIncorrect } else { Applicability::MachineApplicable },
         )
     }
 
-    /// The `@ctx` error with prose help quoting the written type, for a body
+    /// The `&` error with prose help quoting the written type, for a body
     /// whose shape gives no field names.
     fn ctx_use_help(&self, d: Diagnostic, ty: Aol<Ty>) -> Diagnostic {
         let written = self.ast.ty_span(ty).map_or("IOrd t", |s| &self.src[s.start..s.end]);
@@ -1411,7 +1411,7 @@ impl<'a> Parser<'a> {
             _ => format!("d: {written}"),
         };
         d.with_help(format!(
-            "an instance parameter is a named `@ctx` field: `@ctx {{{fields}}} -> ...`, with each field in scope \
+            "an instance parameter is a named `&` field: `&{{{fields}}} -> ...`, with each field in scope \
              by name in the body (drop the lambda parameter that bound `{written}`)"
         ))
     }
@@ -1421,7 +1421,7 @@ impl<'a> Parser<'a> {
     /// ([`Self::named_binding`]). The written lambdas bind the rest, left to
     /// right, so which parameter a lambda binds is read off the signature alone
     /// (#437). The instance fields are the checker's to bind, once it knows
-    /// which `@ctx` fields they are.
+    /// which `&` fields they are.
     fn bind_signature(&mut self, sig: Aol<Ty>, body: Aol<Expr>) -> Aol<Expr> {
         if matches!(self.ast.expr(body), Expr::Extern { .. } | Expr::Builtin) {
             return body;
@@ -1490,10 +1490,9 @@ impl<'a> Parser<'a> {
         node
     }
 
-    /// Is the next token the `@ctx` keyword?
+    /// Is the next token the `&` that opens a context parameter or argument?
     fn at_ctx(&mut self) -> Result<bool> {
-        let t = self.peek()?;
-        Ok(matches!(t.kind, Kind::At) && self.intrinsic_name(t) == "ctx")
+        Ok(matches!(self.peek_kind()?, Kind::Ctx))
     }
 
     /// Is the next token the `@name` intrinsic keyword?
@@ -1610,9 +1609,9 @@ impl<'a> Parser<'a> {
                             Code::UnexpectedToken,
                             tag_span,
                             0,
-                            format!("constructor `{tag}` binds `{}` in `@ctx` but states no result", f.name),
+                            format!("constructor `{tag}` binds `{}` in `&` but states no result", f.name),
                         )
-                        .with_note("a constructor's own variables are those of the result it states, as in `Cons: @ctx {n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`")
+                        .with_note("a constructor's own variables are those of the result it states, as in `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`")
                         .with_help("write the payload in braces and state the result: `{T} -> D a i`"));
                     }
                     let ctx = self.ast.make_slice(ctx);
@@ -1703,7 +1702,7 @@ impl<'a> Parser<'a> {
     }
 
     fn starts_type_arg(&mut self) -> Result<bool> {
-        // `@ctx` opens a signature's parameters, and a splice is a prefix
+        // `&` opens a signature's parameters, and a splice is a prefix
         // operator, so neither is an argument: `@Vec (!f a)`.
         if self.at_ctx()? || self.at_splice()? {
             return Ok(false);
@@ -1714,14 +1713,14 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// `@ctx {d: T} ->` anywhere but on a definition's signature.
+    /// `&{d: T} ->` anywhere but on a definition's signature.
     fn ctx_param_misplaced(&mut self) -> Result<Diagnostic> {
         let at = self.peek()?;
         Ok(Diagnostic::error(
             Code::UnexpectedToken,
             at.span,
             at.line,
-            "a `@ctx` parameter stands only on the arrows of a global's signature",
+            "a `&` parameter stands only on the arrows of a global's signature",
         )
         .with_note("or first in a constructor's or effect operation's type; not inside a parameter's type, an annotation, a local `let`'s type, or a field type"))
     }
@@ -2215,6 +2214,7 @@ impl<'a> Parser<'a> {
                 | Kind::LBrace
                 | Kind::LBrack
                 | Kind::At
+                | Kind::Ctx
         )
     }
 
@@ -2356,6 +2356,7 @@ impl<'a> Parser<'a> {
             Kind::If => self.parse_if(),
             Kind::Do => self.parse_handle(),
             Kind::Lambda => self.parse_lambda(),
+            Kind::Ctx => self.parse_ctx_term(),
             Kind::LBrack => self.parse_list(),
             Kind::At => self.parse_at_term(),
             Kind::LBrace => self.parse_brace_expr(),
@@ -2886,23 +2887,6 @@ impl<'a> Parser<'a> {
                 let arms = self.ast.make_slice(Vec::new());
                 Ok(self.match_lambda(arms, 1))
             }
-            "ctx" if matches!(self.peek_kind_at(1)?, Kind::LBrace) && matches!(self.peek_kind_at(2)?, Kind::Dot) => {
-                self.parse_ctx_arg()
-            }
-            "ctx" if matches!(self.peek_kind_at(1)?, Kind::LBrace) && matches!(self.peek_kind_at(2)?, Kind::RBrace) => {
-                let t = self.peek_at(2)?;
-                Err(self.unexpected(&t, "expected a `.field = value`: a `@ctx` argument supplies at least one field"))
-            }
-            "ctx" if matches!(self.peek_kind_at(1)?, Kind::LBrace) && self.group_len_at(2)? > 0 =>
-            {
-                Err(self.ctx_param_misplaced()?)
-            }
-            "ctx" => {
-                let t = self.peek()?;
-                Err(Self::ctx_reserved_at(&t).with_help(
-                    "an explicit instance is passed by its `@ctx` field's name: `f @ctx {.d = value} ...`",
-                ))
-            }
             "Array" if matches!(self.peek_kind_at(1)?, Kind::Dot) => self.parse_array(),
             "extern" => self.parse_extern(),
             // Any other lowercase `@name` is a reference to a compiler intrinsic
@@ -2922,13 +2906,33 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `@ctx {.t = @Int, .d = rev_ord, ...}`: values for some of the callee's
-    /// `@ctx` fields, by name, each the expression written. The checker
+    /// A `&` in expression position: an argument `&{.d = value}`, or a
+    /// misplaced parameter.
+    fn parse_ctx_term(&mut self) -> Result<Aol<Expr>> {
+        let at = self.peek()?;
+        if matches!(self.peek_kind_at(1)?, Kind::LBrace) {
+            if matches!(self.peek_kind_at(2)?, Kind::Dot) {
+                return self.parse_ctx_arg();
+            }
+            if matches!(self.peek_kind_at(2)?, Kind::RBrace) {
+                let t = self.peek_at(2)?;
+                return Err(self.unexpected(&t, "expected a `.field = value`: a `&` argument supplies at least one field"));
+            }
+            if self.group_len_at(2)? > 0 {
+                return Err(self.ctx_param_misplaced()?);
+            }
+        }
+        Err(Self::ctx_reserved_at(&at)
+            .with_help("an explicit instance is passed by its `&` field's name: `f &{.d = value} ...`"))
+    }
+
+    /// `&{.t = @Int, .d = rev_ord, ...}`: values for some of the callee's
+    /// `&` fields, by name, each the expression written. The checker
     /// elaborates it by its field's sort: a level, a type, a size, an effect,
     /// an instance or a proof.
     fn parse_ctx_arg(&mut self) -> Result<Aol<Expr>> {
         let start = self.here()?;
-        self.bump()?; // '@ctx'
+        self.bump()?; // '&'
         self.bump()?; // '{'
         let mut inits = Vec::new();
         loop {
@@ -2941,7 +2945,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        expect!(self, Kind::RBrace, "expected '}' to close the `@ctx` argument");
+        expect!(self, Kind::RBrace, "expected '}' to close the `&` argument");
         let inits = self.ast.make_slice(inits);
         let node = self.expr(Expr::CtxArg(inits));
         Ok(self.stamp(start, node))
