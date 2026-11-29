@@ -110,7 +110,14 @@ impl<'a> Checker<'a> {
             Pattern::Struct { ty, fields } => {
                 let ty = *ty;
                 let fields = self.ast.slice(*fields);
-                self.type_struct_pattern(ty, fields, expected)
+                self.type_struct_pattern(pat, ty, fields, expected)
+            }
+            // A struct with dependent fields has no record row, so its own
+            // rule binds the fields. See Note [Dependent fields].
+            Pattern::Record { fields, rest: None } if self.dependent_struct(expected).is_some() => {
+                let ty = self.dependent_struct(expected).expect("guarded");
+                let fields = self.ast.slice(*fields);
+                self.type_struct_pattern(pat, ty, fields, expected)
             }
             Pattern::Record { fields, rest } => {
                 let fields = self.ast.slice(*fields);
@@ -123,7 +130,7 @@ impl<'a> Checker<'a> {
                 let fields = self.ast.slice(*fields);
                 if let Some(name) = self.module_struct(*module, *ty, tag) {
                     self.qualified_struct_pats.insert(pat);
-                    return self.type_struct_pattern(name, fields, expected);
+                    return self.type_struct_pattern(pat, name, fields, expected);
                 }
                 if let Some(d) = self.unqualified_alias_ctor(*module, *ty, tag) {
                     let span = self.ast.pat_span(pat).unwrap_or(Span::at(0));
@@ -183,6 +190,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn type_struct_pattern(
         &mut self,
+        pat: Aol<Pattern>,
         ty: StrId,
         fields: &'a [FieldPat],
         expected: Type,
@@ -206,25 +214,29 @@ impl<'a> Checker<'a> {
         let (args, mut subst) = self.instantiate_params(ty, &info.params, &info.kinds);
         self.unifier
             .unify(expected, applied(&self.unifier.types, ty, &args), "in a struct pattern")?;
+        let span = self.ast.pat_span(pat).unwrap_or(Span::at(0));
+        self.own_sizes(ty, &info, &mut subst, Some((span, OpaqueFrom::Pattern)));
         // A pattern may bind fewer fields than the struct has, but never more: a
         // binder with no field behind it names nothing and faults when read.
         for (i, f) in fields.iter().enumerate() {
             match f {
                 FieldPat::Named { name, pat } => {
                     let name = *name;
-                    let want = self.struct_field_ty(&info, &mut subst, Some(name), i);
+                    let binder = matches!(self.pnode(*pat), Pattern::Var(_));
+                    let want = self.struct_pattern_field_ty(&info, &mut subst, Some(name), i, binder);
                     let want = want.ok_or_else(|| no_such_field("struct", ty, name))?;
                     self.type_pattern(*pat, want)?;
                 }
                 FieldPat::Positional(pat) => {
-                    let want = self.struct_field_ty(&info, &mut subst, None, i);
+                    let binder = matches!(self.pnode(*pat), Pattern::Var(_));
+                    let want = self.struct_pattern_field_ty(&info, &mut subst, None, i, binder);
                     let n = info.fields.len();
                     let want = want.ok_or_else(|| no_field_at("struct", ty, i, n))?;
                     self.type_pattern(*pat, want)?;
                 }
                 FieldPat::Shorthand(name) => {
                     let name = *name;
-                    let want = self.struct_field_ty(&info, &mut subst, Some(name), i);
+                    let want = self.struct_pattern_field_ty(&info, &mut subst, Some(name), i, true);
                     let want = want.ok_or_else(|| no_such_field("struct", ty, name))?;
                     self.bind_local(name, want)?;
                 }
@@ -297,7 +309,7 @@ impl<'a> Checker<'a> {
         } else {
             self.unifier.unify(expected, result, "in a variant pattern")?;
         }
-        self.opaque_vars.extend(own.into_iter().map(|(name, ty)| OpaqueVar { name, tag, span, ty }));
+        self.opaque_vars.extend(own.into_iter().map(|(name, ty)| OpaqueVar { name, tag, span, ty, from: OpaqueFrom::Constructor }));
         if let Some(u) = union {
             self.variant_pattern_unions.insert(pat, u);
         }

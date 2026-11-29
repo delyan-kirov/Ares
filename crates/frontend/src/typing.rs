@@ -114,6 +114,9 @@ struct StructInfo {
     c_union: bool,
     /// Declared at `@Class`: an interface, whose values instance search finds.
     class: bool,
+    /// The `@Nat` fields a later field's type mentions, `len` in
+    /// `@struct len: @Nat, items: Vec a len`. See Note [Dependent fields].
+    own: Vec<StrId>,
 }
 
 /// A declared union type: its parameters and then its indices, `kinds` what
@@ -152,6 +155,20 @@ struct OpaqueVar {
     tag: StrId,
     span: Span,
     ty: Type,
+    /// Where the variable comes from.
+    from: OpaqueFrom,
+}
+
+/// What an [`OpaqueVar`] stands for.
+#[derive(Clone, Copy, PartialEq)]
+enum OpaqueFrom {
+    /// A constructor's own variable.
+    Constructor,
+    /// The size of a struct's dependent field, `len` of a `Sized`, which a
+    /// pattern binds. See Note [Dependent fields].
+    Pattern,
+    /// The same size, under a projection of a later field.
+    Projection,
 }
 
 /// What the match arms around a `???` knew there: what each variable their

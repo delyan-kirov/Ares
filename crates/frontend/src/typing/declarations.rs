@@ -36,6 +36,51 @@ impl<'a> Checker<'a> {
         Ok(declared)
     }
 
+    // Note [Dependent fields]
+    //
+    // A struct field may be a size that later fields' types mention:
+    //
+    //     $ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,
+    //
+    // As an inductive type, it has one constructor whose field types depend
+    // on earlier fields. The checker reads `len` as a variable of the
+    // struct's own, like a constructor's `@ctx {n: @Nat}`, so `Sized a` holds a vector
+    // of some length together with that length:
+    //
+    // - a literal reads the value of `len` as a size (a number, a size in
+    //   scope, a transparent `let`) and checks `items` at it;
+    // - a pattern binds `len` as a size in scope (of type `@Size k`), so the
+    //   arm may write `Vec a len` and build another `Sized` from it; `k`
+    //   itself is opaque, as a constructor's variable is (`OpaqueVar`);
+    // - a projection `s.items` has an opaque length, since nothing in the
+    //   checker names `s.len` as a size;
+    // - an update gives every field of the group or none of them, so a
+    //   length and its vector never come apart.
+    //
+    // Sizes are erased, so `len` is an ordinary field at run time.
+
+    /// The `@Nat` fields of a struct that a later field's type mentions. A
+    /// parameter of the same name is the parameter.
+    /// See Note [Dependent fields].
+    fn dependent_fields(&self, fields: &[crate::parser::data::FieldDecl], params: &[StrId]) -> Vec<StrId> {
+        let mut sizes: Vec<StrId> = Vec::new();
+        let mut own: Vec<StrId> = Vec::new();
+        for f in fields {
+            let mut vs = Vec::new();
+            collect_tyvars(self.ast, f.ty, &mut vs);
+            for v in vs {
+                if sizes.contains(&v) && !own.contains(&v) {
+                    own.push(v);
+                }
+            }
+            if self.kind_of_ast(f.ty) == Some(ParamKind::Nat) && !params.contains(&f.name) {
+                sizes.push(f.name);
+            }
+        }
+        sizes.retain(|f| own.contains(f));
+        sizes
+    }
+
     /// A declared type's recorded span, or the no-location sentinel.
     pub(super) fn ty_span_or_none(&self, ty: Aol<Ty>) -> Span {
         self.ast.ty_span(ty).unwrap_or(Span::at(0))
@@ -203,7 +248,10 @@ impl<'a> Checker<'a> {
                     (info.params[..info.uniform].to_vec(), info.kinds[..info.uniform].to_vec())
                 }
             };
-            let env: HashMap<StrId, ParamKind> = params.into_iter().zip(kinds).collect();
+            let mut env: HashMap<StrId, ParamKind> = params.into_iter().zip(kinds).collect();
+            if let Item::Struct { .. } = item {
+                env.extend(self.structs[&name].own.iter().map(|f| (*f, ParamKind::Nat)));
+            }
             for ty in members {
                 let mut env = env.clone();
                 self.bind_own_ctx(self.ast.ctx_params.get(ty).copied(), &mut env);
@@ -409,8 +457,18 @@ impl<'a> Checker<'a> {
                         self.ast.slice(*splices),
                         self.ast.slice(*fields),
                     );
-                    let collected = self.tyvars_with_spans(fields.iter().map(|f| f.ty));
+                    let own = self.dependent_fields(fields, params);
+                    let mut collected = self.tyvars_with_spans(fields.iter().map(|f| f.ty));
+                    collected.retain(|(v, _)| !own.contains(v));
                     let name = *name;
+                    if abi.is_some() && !own.is_empty() {
+                        let at = fields.iter().find(|f| f.name == own[0]).map_or(Span::at(0), |f| self.ty_span_or_none(f.ty));
+                        return Err(diag!(
+                            Code::Unsupported, at, 0,
+                            "a C-layout struct has no field another field's type depends on";
+                            note: "`{}` stands in the type of a later field of `{name}`", own[0]
+                        ));
+                    }
                     // A blessed interface is the compiler's own: CORE declares it, and
                     // exactly one field, because a desugar site projects that field
                     // without knowing its name.
@@ -452,6 +510,7 @@ impl<'a> Checker<'a> {
                             crepr,
                             c_union: *c_union,
                             class: self.ast.classes.get(*sig).is_some(),
+                            own,
                         },
                     );
                     self.own_type_names.push(name);
@@ -1044,6 +1103,7 @@ impl<'a> Checker<'a> {
         let decls: Vec<(StrId, Vec<StrId>, Vec<(StrId, Aol<Ty>)>)> = self
             .structs
             .iter()
+            .filter(|(_, info)| info.own.is_empty())
             .map(|(name, info)| (*name, info.params.clone(), info.fields.clone()))
             .collect();
         let mut rows = HashMap::new();
@@ -1462,6 +1522,13 @@ impl<'a> Checker<'a> {
         let (head, args) = self.spine(ty);
         if let TypeNode::Con(name) = self.unifier.types.node(head) {
             if let Some(info) = self.structs.get(&name).cloned() {
+                if let Some(&f) = info.own.first() {
+                    return Err(diag!(
+                        Code::TypeMismatch, Span::at(0), 0,
+                        "`{name}` is not a record here: the type of a later field depends on its field `{f}`";
+                        help: "build it with a literal, `{name}.{{ .. }}`, and take it apart with a pattern"
+                    ));
+                }
                 let mut subst = subst_from_args(&info.params, &args, &mut self.unifier);
                 return Ok(info
                     .fields
@@ -1509,6 +1576,53 @@ impl<'a> Checker<'a> {
             None => info.fields.get(index).map(|(_, t)| *t),
         }?;
         Some(self.ty_of_ast(ast_ty, subst))
+    }
+
+    /// The type a struct pattern's field `name` (or the `index`th) is
+    /// matched at. A variable bound to a dependent field holds its size, as
+    /// a `@ctx {n: @Nat}` field does, so it stands in types too.
+    /// See Note [Dependent fields].
+    pub(super) fn struct_pattern_field_ty(
+        &mut self,
+        info: &StructInfo,
+        subst: &mut HashMap<StrId, Type>,
+        name: Option<StrId>,
+        index: usize,
+        binder: bool,
+    ) -> Option<Type> {
+        let field = match name {
+            Some(name) => info.fields.iter().find(|(n, _)| *n == name),
+            None => info.fields.get(index),
+        };
+        match field.and_then(|(f, _)| subst.get(f).filter(|_| binder && info.own.contains(f))) {
+            Some(&size) => {
+                let head = self.unifier.types.con(StrId::intern(SIZE_OF));
+                Some(self.unifier.types.app(head, size))
+            }
+            None => self.struct_field_ty(info, subst, name, index),
+        }
+    }
+
+    /// Bind each dependent field of the struct `name` in `subst` to a fresh
+    /// size, the one the value at hand holds. With `opaque`, at a pattern or
+    /// a projection, nothing tells what the size is, so it must stay unknown.
+    /// See Note [Dependent fields].
+    // Rule [Frontend-Dependent-Field]
+    pub(super) fn own_sizes(&mut self, name: StrId, info: &StructInfo, subst: &mut HashMap<StrId, Type>, opaque: Option<(Span, OpaqueFrom)>) {
+        for &f in &info.own {
+            let k = self.unifier.fresh_nat();
+            subst.insert(f, k);
+            if let Some((span, from)) = opaque {
+                self.opaque_vars.push(OpaqueVar { name: f, tag: name, span, ty: k, from });
+            }
+        }
+    }
+
+    /// The struct `ty` is, when it has dependent fields.
+    /// See Note [Dependent fields].
+    pub(super) fn dependent_struct(&self, ty: Type) -> Option<StrId> {
+        let name = self.struct_name_of(self.unifier.zonk(ty))?;
+        (!self.structs[&name].own.is_empty()).then_some(name)
     }
 
     /// A fresh variable for each parameter of the type `decl`, a size

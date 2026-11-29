@@ -1,0 +1,47 @@
+$ @mod DEPENDENT_FIELDS
+
+# \file DEPENDENT_FIELDS.ares
+# \info Struct fields that later fields' types depend on (#543). A `@Nat`
+#       field may stand in the types after it, so `Sized a` holds a vector
+#       together with its length. A literal reads the length as a size, and
+#       a pattern names it, so the body can build another `Sized` from it.
+
+$ Vec : (a: @Type) -> @Nat -> @Type = @union
+    Nil: {} -> Vec a 0,
+    Cons: @ctx { n: @Nat } -> { a, Vec a n } -> Vec a (n + 1)
+
+$ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,
+
+$ cons : @ctx { a: @Type, n: @Nat } -> a -> Vec a n -> Vec a (n + 1) = \x xs => Vec.Cons.{ x, xs }
+
+$ map : @ctx { a b: @Type, n: @Nat } -> (a -> b) -> Vec a n -> Vec b n = \f v =>
+    v |> \ | Vec.Nil => Vec.Nil | Vec.Cons.{ h, t } => Vec.Cons.{ f h, map f t }
+
+$ to_list : @ctx { a: @Type, n: @Nat } -> Vec a n -> List a = \v =>
+    v |> \ | Vec.Cons.{ h, t } => h :: to_list t | Vec.Nil => []
+
+# The checker reads `.len = 2` as the size `items` is checked at.
+$ pair : Sized @Int = { .len = 2, .items = cons 1 <| cons 2 Vec.Nil }
+
+# A pattern binds `len` as a size: `map` keeps it, and `len + 1` is the
+# length after `cons`.
+$ smap : @ctx { a b: @Type } -> (a -> b) -> Sized a -> Sized b = \f s =>
+    let { .len, .items } = s in { .len = len, .items = map f items }
+
+$ push : @ctx { a: @Type } -> a -> Sized a -> Sized a = \x s =>
+    s |> \ | Sized.{ n, v } => Sized.{ n + 1, cons x v }
+
+# An update gives the length and the vector together.
+$ clear : @ctx { a: @Type } -> Sized a -> Sized a = \s => { .len = 0, .items = Vec.Nil | s }
+
+# At run time the length is an ordinary field.
+$ count : @ctx { a: @Type } -> Sized a -> @Int = \s => @cast s.len
+
+$ sum : List @Int -> @Int = \l => l |> \ | List.Cons.{ h, t } => h + sum t | _ => 0
+
+$ test : @Int =
+    let s = push 7 <| smap (\x => 10 * x) pair in
+    (if sum (to_list s.items) == 37 => 0 else 1) + (if count s == 3 => 0 else 2)
+        + (if count (clear s) == 0 => 0 else 4)
+
+$ !assert (test == 0) "DEPENDENT_FIELDS: a check failed"

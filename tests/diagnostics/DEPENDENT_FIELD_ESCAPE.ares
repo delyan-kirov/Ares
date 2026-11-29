@@ -1,0 +1,10 @@
+$ @mod DEPENDENT_FIELD_ESCAPE
+
+$ Vec : (a: @Type) -> @Nat -> @Type =
+    @union Nil: {} -> Vec a 0, Cons: @ctx { n: @Nat } -> {a, Vec a n} -> Vec a (n + 1)
+
+$ Sized : (a: @Type) -> @Type = @struct len: @Nat, items: Vec a len,
+
+# A `Sized` holds some length, and its type does not say which.
+$ first : Sized @Int -> Vec @Int 1 = \s =>
+    let { .len, .items } = s in items  #~ error[TYPE_MISMATCH]: needs the `len` of this `Sized` to be `1`
