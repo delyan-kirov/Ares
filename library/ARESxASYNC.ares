@@ -157,7 +157,7 @@ $ schedule : &{ m: @Type, e: @Row, a: @Type } -> Sched m e a -> <e> Opt a = \s =
                 let woken = s.poll (fd_list s.waiting 0 (@vec_new {})) in
                 if @vec_len woken == 0 => s.result else schedule (wake s woken)
 
-$ fd_list : &{ m e a: @Type } -> @Vec (Waiter m e a) -> @Int -> @Vec { @Int, @Int }
+$ fd_list : &{ m: @Type, e: @Row, a: @Type } -> @Vec (Waiter m e a) -> @Int -> @Vec { @Int, @Int }
     -> @Vec { @Int, @Int } = \ws i acc =>
     if i >= @vec_len ws =>
         acc
@@ -166,7 +166,7 @@ $ fd_list : &{ m e a: @Type } -> @Vec (Waiter m e a) -> @Int -> @Vec { @Int, @In
 
 # Requeue the waiters at the `woken` indices (ascending), in order, and keep
 # the rest parked.
-$ wake : &{ m e a: @Type } -> Sched m e a -> @Vec @Int -> Sched m e a = \s woken =>
+$ wake : &{ m: @Type, e: @Row, a: @Type } -> Sched m e a -> @Vec @Int -> Sched m e a = \s woken =>
     let go =
         \i j ready rest =>
             if i >= @vec_len s.waiting =>
@@ -182,7 +182,7 @@ $ wake : &{ m e a: @Type } -> Sched m e a -> @Vec @Int -> Sched m e a = \s woken
 
 # Serve what a task stopped for. An operation that can complete at once resumes
 # the same task right away; one that cannot parks it.
-$ serve : &{ m e a: @Type } -> Step m e a -> Sched m e a -> <e> Opt a = \st s =>
+$ serve : &{ m: @Type, e: @Row, a: @Type } -> Step m e a -> Sched m e a -> <e> Opt a = \st s =>
     st |> \
         | Step.Done.{ r }          =>
             schedule (r |> \ | Opt.Some.{ _ } => Sched.{ .result = r | s } | _ => s)
@@ -204,7 +204,8 @@ $ serve : &{ m e a: @Type } -> Step m e a -> Sched m e a -> <e> Opt a = \st s =>
         | Step.Waits.{ fd, ev, k } => schedule
             Sched.{ .waiting = @vec_push s.waiting Waiter.{ .fd = fd, .events = ev, .k = k } | s }
 
-$ set_chan : &{ m e a: @Type } -> Sched m e a -> @Int -> Mailbox m e a -> Sched m e a = \s c ch =>
+$ set_chan : &{ m: @Type, e: @Row, a: @Type } -> Sched m e a -> @Int -> Mailbox m e a
+    -> Sched m e a = \s c ch =>
     Sched.{ .chans = @vec_set s.chans c ch | s }
 
 # A waiting receiver takes the value directly; otherwise it is buffered if

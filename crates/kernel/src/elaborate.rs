@@ -8,9 +8,9 @@
 //! compiler bug.
 //!
 //! * A `&{..}` field is an explicit binder. At a use, a field the checker
-//!   solves by unification (a type, a size or a row) is what it solved it to
-//!   (Note [Solutions read off the use's type]) or a `_`, and the use is
-//!   ascribed the type the checker inferred for it; an instance field is
+//!   solves by unification (a type, a size or a row) is what it solved it
+//!   to, or a `_`, and the use is ascribed the type the checker inferred for
+//!   it (See Note [Solutions read off the use's type]); an instance field is
 //!   the instance the checker resolved ([`frontend::Resolved::ctx_args`]).
 //!   A `let` or a lambda parameter
 //!   written without a type has the checker's too.
