@@ -75,6 +75,10 @@ pub enum RawKind {
     /// `e.0`, `e.1`.
     Fst(Box<Raw>),
     Snd(Box<Raw>),
+    /// `e.f`, a field of a value of a one-constructor inductive `D`: the
+    /// global `D.f` applied to `D`'s parameters and `e`. The frontend's
+    /// elaboration defines `D.f` for each struct field (#634).
+    Field(Box<Raw>, Name),
     /// `a ~ b`.
     Eq(Box<Raw>, Box<Raw>),
     /// `D.Tag.{ fields }` or `.Tag.{ fields }`: a constructor applied to its

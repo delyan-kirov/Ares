@@ -311,6 +311,7 @@ impl Checker<'_> {
             RawKind::Tuple(a, b) => here(RawKind::Tuple(go(a, shadow)?, go(b, shadow)?)),
             RawKind::Fst(e) => here(RawKind::Fst(go(e, shadow)?)),
             RawKind::Snd(e) => here(RawKind::Snd(go(e, shadow)?)),
+            RawKind::Field(e, f) => here(RawKind::Field(go(e, shadow)?, f.clone())),
             RawKind::Eq(a, b) => here(RawKind::Eq(go(a, shadow)?, go(b, shadow)?)),
             RawKind::Ctor { data, tag, fields } => here(RawKind::Ctor {
                 data: data.clone(),

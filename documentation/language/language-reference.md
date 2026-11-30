@@ -2276,7 +2276,7 @@ is `MAIN.ares` in the current directory (or the sole `.ares` file there).
 | --- | --- |
 | `run` | run a program (needs `$ @main`) on the interpreter; extra args pass to it |
 | `build` | compile a program to a native executable beside the source |
-| `check` | run `@build`, expand metaprograms, run `$ !` checks, print inferred types |
+| `check` | run `@build`, expand metaprograms, run `$ !` checks, check again with the kernel, print inferred types (`--kernel`: and what the kernel checked) |
 | `expand` | print the source after expansion, to inspect what a metaprogram made |
 | `emit-c` | emit standalone C to stdout |
 | `parse` | print the parsed syntax tree |
@@ -2293,6 +2293,7 @@ Flags: `--target=ARCH-OS` cross-compiles (e.g. `x86_64-linux`, `wasm32-wasi`);
 ares run                       # run ./MAIN.ares
 ares run app.ares a b           # run app.ares with args `a b`
 ares check examples/FIB.ares    # a library module: type-check and run its checks
+ares check --kernel examples/FIB.ares   # also: what the kernel re-checked
 ares expand app.ares APP        # the source as the checker saw it, one module
 ares build app.ares
 ares --target=wasm32-wasi build app.ares
@@ -2335,6 +2336,14 @@ the propositions of 3.13); it rejects the rest (`UNSUPPORTED`). What checks them
 project whose `BUILD.ares` sets `@option "check.checker" "kernel"`. There
 `ares check` and the language server hand the module to the kernel, which
 prints each global with its type; such a module is not compiled.
+
+Every other module is checked by the kernel too, after the compiler's checker
+accepts it (#634): each definition is elaborated to the kernel's input with
+what the checker decided made explicit, and checked again. A definition the
+kernel rejects is a compiler bug, reported as an error. `ares check --kernel`
+prints which definitions the kernel checked, and why it did not check the
+others (effects, general recursion, and the other forms it does not read
+yet).
 
 ```ares-fragment
 $ @mod NAT

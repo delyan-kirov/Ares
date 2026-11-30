@@ -311,10 +311,12 @@ matching (Coquand's, with axiom K, which proof irrelevance gives), done by
 the frontend's unifier and so only for the equations it solves. The
 kernel lowers a match to its recursor, where the same refinement is the
 recursor's typing rule, Data-Elim, and the re-checker checks the result
-(`crates/kernel/src/check/matches.rs`). It stays a conjecture while the
-programs the frontend checks are not the kernel's: the two read different
-fragments of Ares (the frontend's `&` implicits and machine sizes, the
-kernel's explicit arguments and unary `Nat`).
+(`crates/kernel/src/check/matches.rs`). Since #634 the kernel checks each
+use of it in what `ares check` accepts, where the elaboration reaches the
+match (`crates/kernel/src/elaborate.rs`; `map` and `eval` in
+`examples/INDEXED_FAMILIES.ares`). That validates each program, not the
+rule, so it stays a conjecture: a match whose scrutinee's indices are not
+variables (`tail` there) is still beyond the kernel's match.
 
 Frontend-Dependent-Field (#543) reads a struct whose later fields mention
 an earlier size field as PLT25's inductive type with one constructor whose

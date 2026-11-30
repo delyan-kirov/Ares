@@ -1,0 +1,1468 @@
+//! The frontend's checked modules, elaborated to kernel items and checked
+//! again by the kernel (#634, option A: the de Bruijn criterion).
+//!
+//! The frontend checker stays the one users meet. After it accepts a module,
+//! each definition is elaborated to the kernel's input with what the checker
+//! decided made explicit, and the kernel checks it. Only the kernel is
+//! trusted: a definition the frontend accepts and the kernel rejects is a
+//! compiler bug.
+//!
+//! * A `&{..}` field is an explicit binder. At a use, a field the checker
+//!   solves by unification (a type or a size) is a `_`, and the use is
+//!   ascribed the type the checker inferred for it, which says what the `_`
+//!   is; an instance field is the instance the checker resolved
+//!   ([`frontend::Resolved::ctx_args`]). A `let` or a lambda parameter
+//!   written without a type has the checker's too.
+//! * A union is an inductive type, with its `&` fields leading each
+//!   constructor's fields. A struct is a one-constructor inductive, `D.@mk`,
+//!   with a global `D.f` per field that projects it, so `e.f` is `D.f ps e`.
+//! * A match is the kernel's match, which it lowers to the recursor.
+//! * An n-tuple is n nested pairs ending in `@Unit`, so `.i` is the first
+//!   component after `i` second ones.
+//! * `@Nat` and `@Int` are the kernel prelude's, sizes included, and so are
+//!   `Bool`, `true`, `false` and `not`. The other machine types (`@Str`,
+//!   `@Float64`, ...) are postulated types, and a string or real literal a
+//!   postulated constant of its type.
+//!
+//! What the kernel cannot yet state is left opaque, with the reason: a
+//! definition whose body it cannot read is an axiom at its type (an extern
+//! too), and one whose type it cannot read is left out, with every
+//! definition that uses it. Each step of #634 shrinks that list. An imported
+//! definition is elaborated the same way, and taken as an axiom when its body
+//! does not go through: its own module's re-check reports why.
+//!
+//! Levels are not yet carried over: a bare `@Type` is `@Type 1`, or `@Type 2`
+//! for a type that stores types.
+//!
+//! Entry point: [`recheck_module`].
+
+use std::collections::HashMap;
+
+use frontend::typing::resolved::CtxVal;
+use frontend::typing::types::VarId;
+use frontend::{
+    Arm, Ast, Checker, Expr, FieldInit, FieldPat, Homes, Item as AstItem, LamParam, Pattern, Payload, Program, Resolved, Ty, Type,
+    TypeNode, UseField,
+};
+use utilities::{Aol, Code, Diagnostic, Span, StrId};
+
+use crate::check::Items;
+use crate::syntax::{Item, ItemBody, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern};
+use crate::term::Name;
+
+/// One parsed file of the compilation and the checker that checked it. A
+/// module in parts has one per part.
+pub struct Unit<'c, 'a> {
+    pub program: &'c Program,
+    pub checker: &'c Checker<'a>,
+}
+
+/// Every module of a compilation, as the frontend checked it.
+pub struct Compilation<'c, 'a> {
+    pub ast: &'a Ast,
+    pub units: Vec<Unit<'c, 'a>>,
+    pub resolved: &'c Resolved,
+}
+
+/// What the kernel made of one module's definitions.
+#[derive(Default)]
+pub struct Report {
+    /// The definitions the kernel checked, bodies included.
+    pub checked: Vec<String>,
+    /// The definitions the kernel could not read in full, with why: an axiom
+    /// at its type when the body was the problem, left out when the type was.
+    pub opaque: Vec<(String, String)>,
+    /// The definitions the kernel rejected. The frontend accepted each, so
+    /// each is a compiler bug.
+    pub rejected: Vec<(String, Diagnostic)>,
+}
+
+/// Elaborate the definitions of the module checked as `units[root]`, with
+/// whatever of the other modules they use, and check them with the kernel.
+/// `src` is that module's source.
+pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
+    let module = comp.units[root].checker.module_name();
+    let mut elab = Elab::new(comp, src, root);
+    let items = comp.ast.slice(comp.units[root].program.items);
+    for item in items {
+        let Some(name) = item_name(item) else { continue };
+        let key = (module, name);
+        let shown = name.to_string();
+        if let AstItem::Effect { .. } = item {
+            elab.report.opaque.push((shown, "an effect: effects are not in the kernel yet (#569)".into()));
+            continue;
+        }
+        match elab.require(key) {
+            Ok(_) => {
+                if let Some(reason) = elab.axioms.get(&key) {
+                    elab.report.opaque.push((shown, reason.clone()));
+                } else if !elab.rejected.contains_key(&key) {
+                    elab.report.checked.push(shown);
+                }
+            }
+            Err(reason) if !elab.rejected.contains_key(&key) => elab.report.opaque.push((shown, reason)),
+            Err(_) => {}
+        }
+    }
+    let mut rejected: Vec<_> = elab.rejected.drain().collect();
+    rejected.sort_by_key(|((_, n), _)| n.as_str());
+    elab.report.rejected = rejected.into_iter().map(|((_, n), d)| (n.to_string(), d)).collect();
+    elab.report
+}
+
+fn item_name(item: &AstItem) -> Option<StrId> {
+    match item {
+        AstItem::Def { name, .. }
+        | AstItem::Alias { name, .. }
+        | AstItem::Struct { name, .. }
+        | AstItem::Union { name, .. }
+        | AstItem::Effect { name, .. } => Some(*name),
+        _ => None,
+    }
+}
+
+/// A definition: its module and name.
+type Key = (StrId, StrId);
+
+/// Why something could not be elaborated, for the report.
+type Out<T> = std::result::Result<T, String>;
+
+/// How a use solves a `&` field.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Solved {
+    /// A type or a size, which the checker solves by unification: a `_`
+    /// at the use, whose type the checker's says.
+    Unified,
+    /// An instance, which the checker resolved at the use.
+    Instance,
+    /// A proposition, which the checker proved and erased.
+    Proof,
+}
+
+enum State {
+    Busy,
+    Ready(Name),
+    Failed(String),
+}
+
+/// A declared type, as the kernel has it.
+struct Data {
+    name: Name,
+    /// Each constructor's tag, how many `&` fields lead it, and its payload
+    /// fields' names.
+    variants: Vec<(StrId, usize, Vec<Option<StrId>>)>,
+    /// The universe it was put in.
+    level: u32,
+    /// Whether it has indices, which a match refines.
+    indexed: bool,
+}
+
+// Note [The checker's types in refining arms]
+//
+// The checker solves the fields a use leaves out, and the elaboration
+// passes its solutions on as ascriptions, `(cons _ _ : @Int -> Vec @Int 2 ->
+// Vec @Int 3)`, which the kernel checks. In an arm of a match on an indexed
+// family the checker reads the indices refined: in `Expr.Both.{ l, r }` the
+// signature's `a` is `{a1, b1}` (Frontend-Index-Refinement), so a type it
+// records there says `a` and means `{a1, b1}`. The kernel lowers the match
+// to the recursor and checks the arm against the motive at the
+// constructor's indices, with `a` unchanged. So no ascription is taken from
+// the checker inside such an arm: the kernel's expected type is the
+// refined one there.
+
+/// The kernel's postulated machine types, with their parameters' sorts:
+/// `true` a type, `false` a size.
+const MACHINE_TYPES: &[(&str, &[bool])] = &[
+    ("@Str", &[]),
+    ("@Char", &[]),
+    ("@Float64", &[]),
+    ("@Float32", &[]),
+    ("@Int8", &[]),
+    ("@Int16", &[]),
+    ("@Int32", &[]),
+    ("@Int64", &[]),
+    ("@Nat8", &[]),
+    ("@Nat16", &[]),
+    ("@Nat32", &[]),
+    ("@Nat64", &[]),
+    ("@Ptr", &[]),
+    ("@Array", &[]),
+    ("@Vec", &[true]),
+    ("@Tensor", &[false, true]),
+];
+
+/// The definitions of CORE that are the kernel prelude's.
+const PRELUDE_NAMES: &[(&str, &str)] = &[("Bool", "Bool"), ("true", "true"), ("false", "false"), ("not", "not")];
+
+/// CORE's instances on `@Nat` that are the kernel prelude's operations, so
+/// sizes compute in types as the frontend's do. The prelude's naturals are
+/// unbounded where `@Nat` wraps (#617); subtraction, which truncates there
+/// and wraps here, is left out.
+const NAT_INSTANCES: &[(&str, &str)] =
+    &[("impl_IAdd_for_nat", "+"), ("impl_IMul_for_nat", "*"), ("impl_IEq_for_nat", "=="), ("impl_IOrd_for_nat", "<")];
+
+const CORE: &str = "CORE";
+const UNIT: &str = "@Unit";
+const UNIT_VALUE: &str = "@Unit.unit";
+const STRUCT_TAG: &str = "@mk";
+
+struct Elab<'c, 'a, 's> {
+    comp: &'c Compilation<'c, 'a>,
+    items: Items<'s>,
+    homes: Vec<Homes>,
+    /// Each definition: the unit that declares it and its item.
+    index: HashMap<Key, (usize, &'a AstItem, Span)>,
+    state: HashMap<Key, State>,
+    /// Each definition's `&` fields, in order, by how a use solves them.
+    profiles: HashMap<Key, Vec<Solved>>,
+    data: HashMap<Key, Data>,
+    /// Definitions of the root module taken as axioms, with why.
+    axioms: HashMap<Key, String>,
+    rejected: HashMap<Key, Diagnostic>,
+    report: Report,
+    /// The unit whose definitions are reported.
+    root: usize,
+}
+
+/// Where a term is elaborated: the unit whose names it uses, the local
+/// variables in scope, and the definition it belongs to, which only it may
+/// mention while it is being elaborated.
+#[derive(Clone)]
+struct Scope {
+    unit: usize,
+    /// The local variables, innermost last: each source name with the
+    /// kernel's name for it. See Note [One namespace].
+    locals: Vec<(StrId, Name)>,
+    owner: Key,
+    /// The names the owner's signature gives the checker's type variables.
+    vars: std::rc::Rc<HashMap<VarId, String>>,
+    /// Inside an arm of a match on an indexed family, where the checker's
+    /// types read the indices refined and the kernel's variables do not.
+    /// See Note [The checker's types in refining arms].
+    refined: bool,
+}
+
+// Note [One namespace]
+//
+// A pattern may bind a name a type variable of the signature has, as in
+// `&{ t: @Type } -> List t -> ...` matching `List.Cons.{ h, t }`: the
+// frontend keeps reading `t` in the checker's types as the type. The
+// kernel has one namespace, so a local that shadows another is bound under
+// a fresh name, `t'2`, and the checker's types, which name the signature's
+// variables, still reach the signature's `t`.
+
+impl Scope {
+    fn is_local(&self, name: StrId) -> bool {
+        self.locals.iter().any(|(n, _)| *n == name)
+    }
+
+    /// The kernel's name for local `name`.
+    fn local(&self, name: StrId) -> Option<&Name> {
+        self.locals.iter().rev().find(|(n, _)| *n == name).map(|(_, k)| k)
+    }
+
+    /// Bind `name` as it is: a binder of a type, which the checker's types
+    /// may name.
+    fn push(&mut self, name: StrId) {
+        if name.as_str() != "_" {
+            self.locals.push((name, name.as_str().into()));
+        }
+    }
+
+    /// Bind a local of a body, under a fresh name when it shadows another,
+    /// and return the kernel's name for it.
+    fn bind(&mut self, name: StrId) -> Name {
+        let kernel: Name = match self.is_local(name) {
+            true => format!("{name}'{}", self.locals.len()).into(),
+            false => name.as_str().into(),
+        };
+        self.locals.push((name, kernel.clone()));
+        kernel
+    }
+
+    fn with(&self, names: impl IntoIterator<Item = StrId>) -> Scope {
+        let mut s = self.clone();
+        for n in names {
+            s.push(n);
+        }
+        s
+    }
+}
+
+fn raw(kind: RawKind, span: Span) -> Raw {
+    Raw { kind, span }
+}
+
+fn var(name: &str, span: Span) -> Raw {
+    raw(RawKind::Var(name.into(), Vec::new()), span)
+}
+
+fn app(f: Raw, a: Raw) -> Raw {
+    let span = Span::new(f.span.start.min(a.span.start), f.span.end.max(a.span.end));
+    raw(RawKind::App(Box::new(f), Box::new(a)), span)
+}
+
+fn hole(span: Span) -> Raw {
+    raw(RawKind::Hole, span)
+}
+
+fn sort(level: u32, span: Span) -> Raw {
+    raw(RawKind::Sort(RawLevel::Num(level)), span)
+}
+
+// Note [Sizes the normaliser equates]
+//
+// The frontend compares sizes by normalising them to polynomials (Z/2^64), so
+// `n + n` is `2 * n` and `m + n` is `n + m`. The kernel's conversion is
+// computation: `+` recurses on its right side, so `n + 0` is `n` but `0 + n`
+// is not, and the ring laws hold only as theorems, proved by induction. A
+// definition whose type does arithmetic on size variables, and which the
+// kernel finds ill-typed, is put down to that difference and named, until
+// the elaboration passes the proofs (#549); it is not reported as a bug.
+
+/// Whether a type does arithmetic on something other than numerals.
+fn has_size_arithmetic(ty: &Raw) -> bool {
+    let mut found = false;
+    walk_raw(ty, &mut |r| {
+        if let RawKind::Operator(_, args) = &r.kind {
+            found |= args.iter().any(|a| !matches!(a.kind, RawKind::Nat(_)));
+        }
+    });
+    found
+}
+
+/// Whether a type is a universe or a function into one: the type of a
+/// type-level definition.
+fn ends_in_sort(ty: &Raw) -> bool {
+    match &ty.kind {
+        RawKind::Sort(_) => true,
+        RawKind::Pi(_, _, cod) => ends_in_sort(cod),
+        _ => false,
+    }
+}
+
+impl<'c, 'a, 's> Elab<'c, 'a, 's> {
+    fn new(comp: &'c Compilation<'c, 'a>, src: &'s str, root: usize) -> Self {
+        let mut index = HashMap::new();
+        for (u, unit) in comp.units.iter().enumerate() {
+            let module = unit.checker.module_name();
+            let items = comp.ast.slice(unit.program.items);
+            let spans = comp.ast.slice(unit.program.spans);
+            for (item, at) in items.iter().zip(spans) {
+                if let Some(name) = item_name(item) {
+                    index.entry((module, name)).or_insert((u, item, at.name.unwrap_or(at.full)));
+                }
+            }
+        }
+        Elab {
+            comp,
+            items: Items::new(src),
+            homes: comp.units.iter().map(|u| u.checker.homes()).collect(),
+            index,
+            state: HashMap::new(),
+            profiles: HashMap::new(),
+            data: HashMap::new(),
+            axioms: HashMap::new(),
+            rejected: HashMap::new(),
+            report: Report::default(),
+            root,
+        }
+    }
+
+    fn ast(&self) -> &'a Ast {
+        self.comp.ast
+    }
+
+    fn expr_span(&self, e: Aol<Expr>) -> Span {
+        self.ast().expr_span(e).unwrap_or(Span::at(0))
+    }
+
+    fn ty_span(&self, t: Aol<Ty>) -> Span {
+        self.ast().ty_span(t).unwrap_or(Span::at(0))
+    }
+
+    /// Add `item` to the kernel's signature.
+    fn emit(&mut self, item: Item) -> Result<(), Diagnostic> {
+        self.items.check(&item)
+    }
+
+    // ## Definitions
+
+    /// The kernel's name for definition `key`, elaborating it (and what it
+    /// uses) first.
+    fn require(&mut self, key: Key) -> Out<Name> {
+        if key.0.as_str() == CORE {
+            if let Some((_, k)) = PRELUDE_NAMES.iter().find(|(n, _)| *n == key.1.as_str()) {
+                self.ensure_bool();
+                return Ok((*k).into());
+            }
+        }
+        match self.state.get(&key) {
+            Some(State::Ready(name)) => return Ok(name.clone()),
+            Some(State::Failed(why)) => return Err(why.clone()),
+            Some(State::Busy) => {
+                return Err(format!("recursion through `{}` with another definition, which the kernel cannot see as structural (#546)", key.1))
+            }
+            None => {}
+        }
+        let Some(&(unit, item, span)) = self.index.get(&key) else {
+            return Err(format!("`{}.{}` is a compiler builtin", key.0, key.1));
+        };
+        self.state.insert(key, State::Busy);
+        let done = self.elaborate(key, unit, item, span);
+        match &done {
+            Ok(name) => self.state.insert(key, State::Ready(name.clone())),
+            Err(why) => self.state.insert(key, State::Failed(why.clone())),
+        };
+        done
+    }
+
+    fn kernel_name(key: Key) -> Name {
+        format!("{}.{}", key.0, key.1).into()
+    }
+
+    fn elaborate(&mut self, key: Key, unit: usize, item: &'a AstItem, span: Span) -> Out<Name> {
+        let name = Self::kernel_name(key);
+        let vars = std::rc::Rc::new(self.comp.units[unit].checker.sig_names(key.1));
+        let scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false };
+        match item {
+            AstItem::Def { sig: None, .. } => Err("no type is written for it".into()),
+            AstItem::Def { sig: Some(sig), body, .. } | AstItem::Alias { sig, body, .. } => {
+                let (ty, ctx_names, profile) = self.signature(*sig, &scope)?;
+                self.profiles.insert(key, profile);
+                let own = unit == self.root;
+                let inner = scope.with(ctx_names.iter().copied());
+                let body_raw = match (item, self.ast().expr(*body)) {
+                    _ if key.0.as_str() == CORE && NAT_INSTANCES.iter().any(|(n, _)| *n == key.1.as_str()) => self.nat_instance(key, span),
+                    (_, Expr::Extern { .. } | Expr::Builtin) => Err("an extern".to_string()),
+                    // A type-level function's body is read as a type.
+                    (AstItem::Alias { params, ty: body_ty, .. }, _) => {
+                        let params = self.ast().slice(*params).to_vec();
+                        self.ty(*body_ty, &inner.with(params.iter().copied())).map(|b| {
+                            params.iter().rev().fold(b, |b, p| raw(RawKind::Lam(p.as_str().into(), None, Box::new(b)), span))
+                        })
+                    }
+                    _ => self.expr(*body, &inner),
+                };
+                let body_raw = body_raw
+                    .map(|b| ctx_names.iter().rev().fold(b, |b, n| raw(RawKind::Lam(n.as_str().into(), None, Box::new(b)), span)));
+                let axiom = |ty: Raw| Item { name: name.clone(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+                let why = match body_raw {
+                    Ok(b) => {
+                        let recursive = self.raw_mentions(&b, &name);
+                        let def = Item { name: name.clone(), span, level_params: Vec::new(), ty: ty.clone(), body: ItemBody::Definition(b) };
+                        let Err(d) = self.emit(def) else { return Ok(name) };
+                        if recursive && Self::is_recursion_error(&d, &name) {
+                            "recursion the kernel does not see as structural (#546)".to_string()
+                        } else if Self::is_kernel_limit(&d) {
+                            format!("the kernel cannot yet: {}", d.root().msg)
+                        } else if d.root().code == Code::TypeMismatch && has_size_arithmetic(&ty) {
+                            // See Note [Sizes the normaliser equates].
+                            format!("{} (the frontend equates sizes by their normal form, #549)", d.root().msg)
+                        } else {
+                            if own {
+                                self.rejected.insert(key, d);
+                            }
+                            String::new()
+                        }
+                    }
+                    Err(why) => why,
+                };
+                self.emit(axiom(ty)).map_err(|d| self.type_rejected(key, d))?;
+                if own && !self.rejected.contains_key(&key) {
+                    self.axioms.insert(key, why);
+                }
+                Ok(name)
+            }
+            AstItem::Struct { sig, fields, splices, abi, c_union, .. } => {
+                if !self.ast().slice(*splices).is_empty() {
+                    return Err("a struct with `!` entries".into());
+                }
+                if *c_union || abi.is_some() {
+                    return Err("a C-layout type".into());
+                }
+                let fields: Vec<(StrId, Aol<Ty>)> = self.ast().slice(*fields).iter().map(|f| (f.name, f.ty)).collect();
+                self.structure(key, span, *sig, &fields, &scope)
+            }
+            AstItem::Union { sig, variants, splices, .. } => {
+                if !self.ast().slice(*splices).is_empty() {
+                    return Err("a union with `!` entries".into());
+                }
+                self.union(key, span, *sig, self.ast().slice(*variants), &scope)
+            }
+            AstItem::Effect { .. } => Err("an effect: effects are not in the kernel yet (#569)".into()),
+            _ => unreachable!("only named items are indexed"),
+        }
+    }
+
+    /// Whether the kernel rejected definition `name` for calling itself other
+    /// than structurally, which the frontend allows: it has general recursion.
+    fn is_recursion_error(d: &Diagnostic, name: &str) -> bool {
+        let msg = &d.root().msg;
+        msg.starts_with(&format!("`{name}` calls itself")) || *msg == format!("unknown name `{name}`")
+    }
+
+    /// Whether the kernel refused a definition for want of something it does
+    /// not do yet (inferring an argument, a match on an index that is not a
+    /// variable), rather than finding it ill-typed.
+    fn is_kernel_limit(d: &Diagnostic) -> bool {
+        matches!(d.root().code, Code::Unsupported | Code::TypeAnnotationRequired)
+    }
+
+    /// CORE's instance `key` on `@Nat`, built from the kernel prelude's
+    /// operation, which computes: `IAdd.@mk (+)`.
+    fn nat_instance(&mut self, key: Key, span: Span) -> Out<Raw> {
+        let (_, op) = NAT_INSTANCES.iter().find(|(n, _)| *n == key.1.as_str()).expect("a mapped instance");
+        let Some(&(_, AstItem::Def { sig: Some(sig), .. }, _)) = self.index.get(&key) else {
+            return Err("an instance CORE no longer declares".into());
+        };
+        let Ty::App(class, _) = self.ast().ty(*sig) else { return Err("an instance of an unexpected type".into()) };
+        let Ty::Con { name: class, .. } = self.ast().ty(*class) else { return Err("an instance of an unexpected type".into()) };
+        let data = self.require((key.0, *class))?;
+        Ok(raw(RawKind::Ctor { data: Some(data), tag: STRUCT_TAG.into(), fields: vec![(None, var(op, span))] }, span))
+    }
+
+    /// A rejected type: the kernel could not state `key` at all.
+    fn type_rejected(&mut self, key: Key, d: Diagnostic) -> String {
+        let why = format!("the kernel rejects its type: {}", d.root().msg.clone());
+        if self.index.get(&key).is_some_and(|(u, ..)| *u == self.root) {
+            self.rejected.insert(key, d);
+        }
+        why
+    }
+
+    /// `Bool` is the prelude's: record its constructors.
+    fn ensure_bool(&mut self) {
+        let key = (StrId::intern(CORE), StrId::intern("Bool"));
+        self.data.entry(key).or_insert_with(|| Data {
+            name: "Bool".into(),
+            variants: vec![(StrId::intern("False"), 0, Vec::new()), (StrId::intern("True"), 0, Vec::new())],
+            level: 1,
+            indexed: false,
+        });
+    }
+
+    /// `@Unit`, the type of `{}`, defined the first time it is needed.
+    fn unit_type(&mut self, span: Span) -> Out<Raw> {
+        if !self.items.defines(UNIT) {
+            let ctor = RawConstructor { name: "unit".into(), span, fields: Vec::new(), result: None };
+            let item = Item { name: UNIT.into(), span, level_params: Vec::new(), ty: sort(1, span), body: ItemBody::Data(vec![ctor]) };
+            self.emit(item).map_err(|d| d.root().msg.clone())?;
+        }
+        Ok(var(UNIT, span))
+    }
+
+    fn unit_value(&mut self, span: Span) -> Out<Raw> {
+        self.unit_type(span)?;
+        Ok(var(UNIT_VALUE, span))
+    }
+
+    /// A postulated constant `name : ty`, declared the first time.
+    fn postulate(&mut self, name: &str, ty: Raw, span: Span) -> Out<Raw> {
+        if !self.items.defines(name) {
+            let item = Item { name: name.into(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+            self.emit(item).map_err(|d| d.root().msg.clone())?;
+        }
+        Ok(var(name, span))
+    }
+
+    /// The postulated machine type `name`, at its parameters' sorts.
+    fn machine_type(&mut self, name: &str, span: Span) -> Out<Raw> {
+        let Some((_, params)) = MACHINE_TYPES.iter().find(|(n, _)| *n == name) else {
+            return Err(format!("the builtin type `{name}`"));
+        };
+        let ty = params.iter().rev().fold(sort(1, span), |cod, is_type| {
+            let dom = if *is_type { sort(1, span) } else { var("@Nat", span) };
+            raw(RawKind::Pi("_".into(), Box::new(dom), Box::new(cod)), span)
+        });
+        self.postulate(name, ty, span)
+    }
+
+    // ## Signatures
+
+    /// A definition's type, its `&` fields first as explicit binders: the
+    /// type, the fields' names, and how a use solves each.
+    fn signature(&mut self, sig: Aol<Ty>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Vec<Solved>)> {
+        if self.ast().level_params.get(sig).is_some() {
+            return Err("level parameters (#538), which are not carried over yet".into());
+        }
+        let fields: Vec<UseField> = self.ast().ctx_params.get(sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
+        if fields.iter().any(|f| f.before != 0) {
+            return Err("a `&` after explicit parameters".into());
+        }
+        let mut inner = scope.clone();
+        let mut binders = Vec::new();
+        let mut profile = Vec::new();
+        for f in &fields {
+            let ty = self.ty(f.ty, &inner)?;
+            profile.push(self.solved(f.ty, &ty, &inner));
+            binders.push((f.name, ty, f.span));
+            inner.push(f.name);
+        }
+        // A signature with a `_` (#535) has the type the checker filled in.
+        let body = match self.written_hole(sig) {
+            false => self.ty(sig, &inner)?,
+            true => {
+                let checker = self.comp.units[scope.unit].checker;
+                let filled = checker.own_values().iter().find(|(n, _)| *n == scope.owner.1).map(|(_, t)| *t);
+                self.frontend_type(filled.ok_or("a signature with `_` the checker left unfilled")?, &inner)?
+            }
+        };
+        let names = binders.iter().map(|(n, ..)| *n).collect();
+        let ty = binders
+            .into_iter()
+            .rev()
+            .fold(body, |cod, (n, dom, span)| raw(RawKind::Pi(n.as_str().into(), Box::new(dom), Box::new(cod)), span));
+        Ok((ty, names, profile))
+    }
+
+    /// Whether a written type has a `_` in it.
+    fn written_hole(&self, ty: Aol<Ty>) -> bool {
+        match self.ast().ty(ty) {
+            Ty::Con { module: None, name } | Ty::Var(name) => name.as_str() == "_",
+            Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => self.written_hole(*a) || self.written_hole(*b),
+            Ty::Arrow { from, to, .. } => self.written_hole(*from) || self.written_hole(*to),
+            Ty::Sized { size, elem } => self.written_hole(*size) || self.written_hole(*elem),
+            Ty::Tuple(items) => self.ast().slice(*items).iter().any(|t| self.written_hole(*t)),
+            Ty::Record { fields, .. } => self.ast().slice(*fields).iter().any(|f| self.written_hole(f.ty)),
+            Ty::Term(e) => matches!(self.ast().expr(*e), Expr::Var { module: None, name } if name.as_str() == "_"),
+            Ty::Con { .. } | Ty::Nat(_) | Ty::Unit | Ty::MetaE(_) => false,
+        }
+    }
+
+    /// How a use solves a `&` field of type `ty` (written `written`).
+    fn solved(&self, written: Aol<Ty>, ty: &Raw, scope: &Scope) -> Solved {
+        if matches!(ty.kind, RawKind::Sort(_)) || matches!(&ty.kind, RawKind::Var(n, _) if &**n == "@Nat") {
+            return Solved::Unified;
+        }
+        if self.is_class(written, scope) {
+            return Solved::Instance;
+        }
+        Solved::Proof
+    }
+
+    /// Whether a written type is an interface applied to its arguments.
+    fn is_class(&self, ty: Aol<Ty>, scope: &Scope) -> bool {
+        let mut head = ty;
+        while let Ty::App(f, _) = self.ast().ty(head) {
+            head = *f;
+        }
+        let Ty::Con { module, name } = self.ast().ty(head) else { return false };
+        let Some(key) = self.type_key(*module, *name, scope) else { return false };
+        let Some(&(_, item, _)) = self.index.get(&key) else { return false };
+        matches!(item, AstItem::Struct { sig, .. } if self.ast().classes.get(*sig).is_some())
+    }
+
+    /// Whether a name in term position names a type: a builtin one, or a
+    /// declared struct or union.
+    fn names_type(&self, module: Option<StrId>, name: StrId, scope: &Scope) -> bool {
+        let text = name.as_str();
+        if module.is_none() && text.starts_with('@') {
+            return matches!(text, "@Type" | "@Class" | "@Nat" | "@Int" | "@Row" | "@Effect") || MACHINE_TYPES.iter().any(|(n, _)| *n == text);
+        }
+        let Some(key) = self.type_key(module, name, scope) else { return false };
+        matches!(self.index.get(&key), Some((_, AstItem::Struct { .. } | AstItem::Union { .. } | AstItem::Effect { .. }, _)))
+    }
+
+    /// The declaration a type name names in `scope`.
+    fn type_key(&self, module: Option<StrId>, name: StrId, scope: &Scope) -> Option<Key> {
+        let homes = &self.homes[scope.unit];
+        let own = self.comp.units[scope.unit].checker.module_name();
+        let module = match module {
+            Some(q) => *homes.modules.get(&q)?,
+            None if self.index.contains_key(&(own, name)) => own,
+            None => *homes.types.get(&name).or_else(|| homes.values.get(&name))?,
+        };
+        Some((module, name))
+    }
+
+    // ## Declared types
+
+    /// A declared type's signature, with a universe to be set by
+    /// [`Self::at_level`], its parameters' names, and the universe it states.
+    fn data_signature(&mut self, sig: Aol<Ty>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Option<u32>)> {
+        if self.ast().level_params.get(sig).is_some() || self.ast().ctx_params.get(sig).is_some() {
+            return Err("a declaration with `&` parameters".into());
+        }
+        let mut cur = sig;
+        let mut params = Vec::new();
+        let mut inner = scope.clone();
+        while let Ty::Arrow { binder, from, effect, to } = self.ast().ty(cur) {
+            let (binder, from, to) = (*binder, *from, *to);
+            if effect.is_some() {
+                return Err("an effectful arrow in a declaration's signature".into());
+            }
+            let dom = self.ty(from, &inner)?;
+            let name = binder.unwrap_or_else(|| StrId::intern("_"));
+            params.push((name, dom, self.ty_span(cur)));
+            inner.locals.extend(binder.map(|b| (b, Name::from(b.as_str()))));
+            cur = to;
+        }
+        let stated = match self.ast().ty(cur) {
+            Ty::Con { module: None, name } if matches!(name.as_str(), "@Type" | "@Class") => None,
+            _ => match self.ty(cur, &inner)?.kind {
+                RawKind::Sort(RawLevel::Num(n)) => Some(n),
+                _ => return Err("a declaration whose universe is not a number".into()),
+            },
+        };
+        let names = params.iter().map(|(n, ..)| *n).collect();
+        let span = self.ty_span(cur);
+        let ty = params
+            .into_iter()
+            .rev()
+            .fold(sort(0, span), |cod, (n, dom, span)| raw(RawKind::Pi(n.as_str().into(), Box::new(dom), Box::new(cod)), span));
+        Ok((ty, names, stated))
+    }
+
+    /// `ty` with its final universe set to `level`.
+    fn at_level(ty: Raw, level: u32) -> Raw {
+        match ty.kind {
+            RawKind::Pi(n, dom, cod) => raw(RawKind::Pi(n, dom, Box::new(Self::at_level(*cod, level))), ty.span),
+            _ => sort(level, ty.span),
+        }
+    }
+
+    /// Whether a field of type `ty` makes its declaration large: it stores
+    /// types, or a value of a large declared type.
+    fn stores_types(&self, ty: &Raw) -> bool {
+        if ends_in_sort(ty) {
+            return true;
+        }
+        let mut head = ty;
+        while let RawKind::App(f, _) = &head.kind {
+            head = f;
+        }
+        matches!(&head.kind, RawKind::Var(n, _) if self.data.values().any(|d| d.name == *n && d.level > 1))
+    }
+
+    fn structure(&mut self, key: Key, span: Span, sig: Aol<Ty>, fields: &[(StrId, Aol<Ty>)], scope: &Scope) -> Out<Name> {
+        let name = Self::kernel_name(key);
+        let (ty, params, stated) = self.data_signature(sig, scope)?;
+        let inner = scope.with(params.iter().copied());
+        let mut raws: Vec<(Name, Raw)> = Vec::new();
+        let mut field_scope = inner.clone();
+        for (f, t) in fields {
+            let r = self.ty(*t, &field_scope)?;
+            raws.push((f.as_str().into(), r));
+            field_scope.push(*f);
+        }
+        let level = stated.unwrap_or_else(|| if raws.iter().any(|(_, r)| self.stores_types(r)) { 2 } else { 1 });
+        let ctor = RawConstructor { name: STRUCT_TAG.into(), span, fields: raws.clone(), result: None };
+        let item = Item { name: name.clone(), span, level_params: Vec::new(), ty: Self::at_level(ty.clone(), level), body: ItemBody::Data(vec![ctor]) };
+        self.emit(item).map_err(|d| self.type_rejected(key, d))?;
+        self.data.insert(key, Data {
+            name: name.clone(),
+            variants: vec![(StrId::intern(STRUCT_TAG), 0, fields.iter().map(|(f, _)| Some(*f)).collect())],
+            level,
+            indexed: false,
+        });
+        // `D.f : (params) -> D params -> F`, by a match, for each field
+        // whose type mentions no earlier field.
+        let field_names: Vec<StrId> = fields.iter().map(|(f, _)| *f).collect();
+        for (j, (f, field_ty)) in raws.iter().enumerate() {
+            if field_names[..j].iter().any(|earlier| self.raw_mentions(field_ty, earlier.as_str())) {
+                continue;
+            }
+            let value: Name = "#s".into();
+            let applied = params.iter().fold(var(&name, span), |acc, p| app(acc, var(p.as_str(), span)));
+            let proj_ty = Self::replace_result(ty.clone(), raw(RawKind::Pi(value.clone(), Box::new(applied), Box::new(field_ty.clone())), span));
+            let binders: Vec<Name> = (0..fields.len()).map(|i| format!("#f{i}").into()).collect();
+            let arm = RawArm {
+                pattern: RawPattern::Ctor { data: Some(name.clone()), tag: STRUCT_TAG.into(), fields: binders.iter().map(|b| (None, b.clone())).collect() },
+                body: var(&binders[j], span),
+                span,
+            };
+            let matched = raw(RawKind::Match(Box::new(var(&value, span)), vec![arm]), span);
+            let body = params
+                .iter()
+                .map(|p| Name::from(p.as_str()))
+                .chain(std::iter::once(value))
+                .rev()
+                .fold(matched, |b, p| raw(RawKind::Lam(p, None, Box::new(b)), span));
+            let proj = Item { name: format!("{name}.{f}").into(), span, level_params: Vec::new(), ty: proj_ty, body: ItemBody::Definition(body) };
+            self.emit(proj).map_err(|d| self.type_rejected(key, d))?;
+        }
+        Ok(name)
+    }
+
+    /// `ty`, a declaration's signature, with its final universe replaced.
+    fn replace_result(ty: Raw, result: Raw) -> Raw {
+        match ty.kind {
+            RawKind::Pi(n, dom, cod) => raw(RawKind::Pi(n, dom, Box::new(Self::replace_result(*cod, result))), ty.span),
+            _ => result,
+        }
+    }
+
+    fn raw_mentions(&self, r: &Raw, name: &str) -> bool {
+        let mut found = false;
+        walk_raw(r, &mut |r| {
+            if let RawKind::Var(n, _) = &r.kind {
+                found |= &**n == name;
+            }
+        });
+        found
+    }
+
+    fn union(&mut self, key: Key, span: Span, sig: Aol<Ty>, variants: &[frontend::VariantDecl], scope: &Scope) -> Out<Name> {
+        let name = Self::kernel_name(key);
+        let (ty, params, stated) = self.data_signature(sig, scope)?;
+        let inner = scope.with(params.iter().copied());
+        let mut ctors = Vec::new();
+        let mut shapes = Vec::new();
+        for v in variants {
+            let mut fields: Vec<(Name, Raw)> = Vec::new();
+            let mut at = inner.clone();
+            for f in self.ast().slice(v.ctx) {
+                fields.push((f.name.as_str().into(), self.ty(f.ty, &at)?));
+                at.push(f.name);
+            }
+            let ctx_count = fields.len();
+            let mut payload = Vec::new();
+            match &v.payload {
+                Payload::None => {}
+                Payload::Bare(t) => {
+                    fields.push(("_".into(), self.ty(*t, &at)?));
+                    payload.push(None);
+                }
+                Payload::Fields(fs) => {
+                    for f in self.ast().slice(*fs) {
+                        fields.push((f.name.map_or("_".into(), |n| n.as_str().into()), self.ty(f.ty, &at)?));
+                        payload.push(f.name);
+                        if let Some(n) = f.name {
+                            at.push(n);
+                        }
+                    }
+                }
+            }
+            let result = v.result.map(|r| self.ty(r, &at)).transpose()?;
+            ctors.push(RawConstructor { name: v.tag.as_str().into(), span: v.tag_span, fields, result });
+            shapes.push((v.tag, ctx_count, payload));
+        }
+        let level = stated.unwrap_or_else(|| {
+            if ctors.iter().flat_map(|c| &c.fields).any(|(_, r)| self.stores_types(r)) {
+                2
+            } else {
+                1
+            }
+        });
+        // Registered first: a constructor's fields may mention the type itself.
+        let indexed = variants.iter().any(|v| v.result.is_some());
+        self.data.insert(key, Data { name: name.clone(), variants: shapes, level, indexed });
+        let item = Item { name: name.clone(), span, level_params: Vec::new(), ty: Self::at_level(ty, level), body: ItemBody::Data(ctors) };
+        if let Err(d) = self.emit(item) {
+            self.data.remove(&key);
+            return Err(self.type_rejected(key, d));
+        }
+        Ok(name)
+    }
+
+    // ## Types
+
+    fn ty(&mut self, ty: Aol<Ty>, scope: &Scope) -> Out<Raw> {
+        let span = self.ty_span(ty);
+        match self.ast().ty(ty) {
+            Ty::Term(e) => self.expr(*e, scope),
+            Ty::Con { module: None, name } | Ty::Var(name) if scope.is_local(*name) => Ok(var(scope.local(*name).expect("a local"), span)),
+            Ty::Con { module, name } => self.type_name(*module, *name, scope, span),
+            Ty::Var(name) => Err(format!("the type variable `{name}`")),
+            Ty::App(f, a) => {
+                if let Ty::Con { module: None, name } = self.ast().ty(*f) {
+                    if name.as_str() == "@Type" {
+                        return match self.ast().ty(*a) {
+                            Ty::Nat(n) => Ok(sort(u32::try_from(*n).map_err(|_| "a universe too large")?, span)),
+                            _ => Err("a universe at a level variable (#538)".into()),
+                        };
+                    }
+                }
+                let f = self.ty(*f, scope)?;
+                let a = self.ty(*a, scope)?;
+                Ok(app(f, a))
+            }
+            Ty::Arrow { binder, from, effect, to } => {
+                if let Some(row) = effect {
+                    if !self.ast().slice(row.entries).is_empty() || row.tail.is_some() {
+                        return Err("an effectful function type: effects are not in the kernel yet (#569)".into());
+                    }
+                }
+                let dom = self.ty(*from, scope)?;
+                let cod = self.ty(*to, &scope.with(*binder))?;
+                let name: Name = binder.map_or("_".into(), |b| b.as_str().into());
+                Ok(raw(RawKind::Pi(name, Box::new(dom), Box::new(cod)), span))
+            }
+            Ty::Unit => self.unit_type(span),
+            Ty::Tuple(items) => {
+                let items: Vec<Raw> = self.ast().slice(*items).iter().map(|t| self.ty(*t, scope)).collect::<Out<_>>()?;
+                let end = self.unit_type(span)?;
+                Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Sigma("_".into(), Box::new(t), Box::new(acc)), span)))
+            }
+            Ty::Nat(n) => Ok(raw(RawKind::Nat(*n), span)),
+            Ty::SizeAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.ty(*a, scope)?, self.ty(*b, scope)?]), span)),
+            Ty::SizeMul(a, b) => Ok(raw(RawKind::Operator("*".into(), vec![self.ty(*a, scope)?, self.ty(*b, scope)?]), span)),
+            Ty::Record { .. } => Err("a record type (rows are not in the kernel yet)".into()),
+            Ty::Sized { size, elem } => {
+                let tensor = self.machine_type("@Tensor", span)?;
+                Ok(app(app(tensor, self.ty(*size, scope)?), self.ty(*elem, scope)?))
+            }
+            Ty::MetaE(_) => Err("a splice".into()),
+        }
+    }
+
+    /// A type named in `scope`.
+    fn type_name(&mut self, module: Option<StrId>, name: StrId, scope: &Scope, span: Span) -> Out<Raw> {
+        let text = name.as_str();
+        if module.is_none() {
+            match text {
+                "@Type" | "@Class" => return Ok(sort(1, span)),
+                "@Nat" | "@Int" => return Ok(var(text, span)),
+                "@Row" | "@Effect" => return Err(format!("`{text}`: effects are not in the kernel yet (#569)")),
+                _ if text.starts_with('@') => return self.machine_type(text, span),
+                _ => {}
+            }
+        }
+        let key = self.type_key(module, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;
+        self.reference(key, scope).map(|n| var(&n, span))
+    }
+
+    /// The kernel's name for `key`, used from `scope`.
+    fn reference(&mut self, key: Key, scope: &Scope) -> Out<Name> {
+        if key == scope.owner {
+            return Ok(Self::kernel_name(key));
+        }
+        self.require(key).map_err(|why| format!("uses `{}`, which the kernel cannot state: {why}", key.1))
+    }
+
+    // ## Terms
+
+    fn expr(&mut self, e: Aol<Expr>, scope: &Scope) -> Out<Raw> {
+        let span = self.expr_span(e);
+        let resolved = self.comp.resolved;
+        match self.ast().expr(e) {
+            Expr::Int(_) if resolved.literal_hooks.contains_key(&e) => Err("a literal built through an interface".into()),
+            Expr::Int(n) => match self.machine_literal_type(e, scope) {
+                Some(ty) => {
+                    let ty_raw = self.machine_type(ty, span)?;
+                    self.postulate(&format!("{ty} {n}"), ty_raw, span)
+                }
+                None if *n < 0 => Ok(raw(RawKind::Operator("neg".into(), vec![raw(RawKind::Nat(n.unsigned_abs()), span)]), span)),
+                None => Ok(raw(RawKind::Nat(n.unsigned_abs()), span)),
+            },
+            Expr::Bool(b) => {
+                self.ensure_bool();
+                Ok(var(if *b { "true" } else { "false" }, span))
+            }
+            Expr::Unit => self.unit_value(span),
+            Expr::Str(s) if !resolved.literal_hooks.contains_key(&e) && !resolved.quotations.contains(&e) => {
+                let ty = self.machine_type("@Str", span)?;
+                self.postulate(&format!("@Str {:?}", s.as_str()), ty, span)
+            }
+            Expr::Real(x) if !resolved.literal_hooks.contains_key(&e) => {
+                let name = self.machine_literal_type(e, scope).unwrap_or("@Float64");
+                let ty = self.machine_type(name, span)?;
+                self.postulate(&format!("{name} {x:?}"), ty, span)
+            }
+            Expr::Type(t) => self.ty(*t, scope),
+            Expr::Var { module: None, name } if scope.is_local(*name) => Ok(var(scope.local(*name).expect("a local"), span)),
+            Expr::Var { module, name } if self.names_type(*module, *name, scope) => self.type_name(*module, *name, scope, span),
+            Expr::Var { module, name } => self.global(e, *module, *name, scope, span),
+            Expr::App(f, a) if matches!(self.ast().expr(*f), Expr::Var { module: None, name } if name.as_str() == "@Type") => {
+                match self.ast().expr(*a) {
+                    Expr::Int(n) => Ok(sort(u32::try_from(*n).map_err(|_| "a universe too large")?, span)),
+                    _ => Err("a universe at a level variable (#538)".into()),
+                }
+            }
+            Expr::App(..) => {
+                let mut args = Vec::new();
+                let mut head = e;
+                while let Expr::App(f, a) = self.ast().expr(head) {
+                    args.push(*a);
+                    head = *f;
+                }
+                args.reverse();
+                let mut acc = self.expr(head, scope)?;
+                for a in args {
+                    // The resolution holds its instances, and the kernel
+                    // infers the types and sizes it gives.
+                    if let Expr::CtxArg(_) = self.ast().expr(a) {
+                        continue;
+                    }
+                    acc = app(acc, self.expr(a, scope)?);
+                }
+                Ok(acc)
+            }
+            Expr::BinOp { op, lhs, rhs } => match op.as_str() {
+                "~" => Ok(raw(RawKind::Eq(Box::new(self.expr(*lhs, scope)?), Box::new(self.expr(*rhs, scope)?)), span)),
+                "|>" => self.apply(*rhs, *lhs, scope, span),
+                "<|" => self.apply(*lhs, *rhs, scope, span),
+                _ => {
+                    let head = self.global(e, None, *op, scope, span)?;
+                    let l = self.expr(*lhs, scope)?;
+                    let r = self.expr(*rhs, scope)?;
+                    Ok(app(app(head, l), r))
+                }
+            },
+            Expr::UnOp { op, operand } => {
+                let head = self.global(e, None, *op, scope, span)?;
+                Ok(app(head, self.expr(*operand, scope)?))
+            }
+            Expr::If { cond, then, alt } => Ok(raw(
+                RawKind::If(Box::new(self.expr(*cond, scope)?), Box::new(self.expr(*then, scope)?), Box::new(self.expr(*alt, scope)?)),
+                span,
+            )),
+            Expr::Lambda { params, body } => self.lambda(e, self.ast().slice(*params), *body, scope, span),
+            Expr::Let { binding, body } => {
+                let name = self.binder(binding.pat)?;
+                let ann = match binding.sig {
+                    Some(t) if !self.written_hole(t) => Some(Box::new(self.ty(t, scope)?)),
+                    _ => self.type_of(binding.value, scope).map(Box::new),
+                };
+                let mut inner = scope.clone();
+                let kernel = inner.bind(name);
+                let value = self.expr(binding.value, &inner)?;
+                if self.raw_mentions(&value, &kernel) {
+                    return Err("a recursive `let` (#546)".into());
+                }
+                let body = self.expr(*body, &inner)?;
+                Ok(raw(RawKind::Let(kernel, ann, Box::new(value), Box::new(body)), span))
+            }
+            Expr::Ascribe { expr, ty } if self.written_hole(*ty) => {
+                let inner = self.expr(*expr, scope)?;
+                Ok(self.annotate(e, inner, scope))
+            }
+            Expr::Ascribe { expr, ty } => Ok(raw(RawKind::Ann(Box::new(self.expr(*expr, scope)?), Box::new(self.ty(*ty, scope)?)), span)),
+            Expr::Tuple(items) => {
+                let items: Vec<Raw> = self.ast().slice(*items).iter().map(|t| self.expr(*t, scope)).collect::<Out<_>>()?;
+                // `{A, B}` where the checker found a type is the type of tuples.
+                if self.is_type_term(e, scope) {
+                    let end = self.unit_type(span)?;
+                    return Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Sigma("_".into(), Box::new(t), Box::new(acc)), span)));
+                }
+                let end = self.unit_value(span)?;
+                Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Tuple(Box::new(t), Box::new(acc)), span)))
+            }
+            Expr::Field { record, name } => {
+                let r = self.expr(*record, scope)?;
+                // A tuple written out is a pair only against a type.
+                let r = if matches!(self.ast().expr(*record), Expr::Tuple(_)) { self.annotate(*record, r, scope) } else { r };
+                match name.as_str().parse::<usize>() {
+                    Ok(i) => {
+                        let rest = (0..i).fold(r, |acc, _| raw(RawKind::Snd(Box::new(acc)), span));
+                        Ok(raw(RawKind::Fst(Box::new(rest)), span))
+                    }
+                    Err(_) => Ok(raw(RawKind::Field(Box::new(r), name.as_str().into()), span)),
+                }
+            }
+            Expr::Variant { module, ty: Some(ty), tag, fields } => {
+                let key = self.type_key(*module, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
+                self.reference(key, scope)?;
+                self.construct(e, key, *tag, self.ast().slice(*fields), scope, span)
+            }
+            Expr::Variant { ty: None, .. } => Err("a constructor whose type is left to the context".into()),
+            Expr::StructLit { ty, fields, spread: None } => {
+                let name = ty.or_else(|| resolved.struct_lit_names.get(&e).copied()).ok_or("a struct literal of no named type")?;
+                let key = self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;
+                self.reference(key, scope)?;
+                self.construct(e, key, StrId::intern(STRUCT_TAG), self.ast().slice(*fields), scope, span)
+            }
+            Expr::Record { fields, extend: None, update: None } => {
+                let name = resolved.struct_lit_names.get(&e).copied().ok_or("a record (rows are not in the kernel yet)")?;
+                let key = self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;
+                self.reference(key, scope)?;
+                self.construct(e, key, StrId::intern(STRUCT_TAG), self.ast().slice(*fields), scope, span)
+            }
+            Expr::Match { .. } => Err("a match on several values".into()),
+            Expr::List(_) | Expr::Range { .. } | Expr::Slice { .. } | Expr::Array { .. } => Err("a sequence literal".into()),
+            Expr::Interp { .. } => Err("an interpolated string".into()),
+            Expr::Str(_) | Expr::Real(_) => Err("a literal built through an interface".into()),
+            Expr::Handle { .. } => Err("a handler: effects are not in the kernel yet (#569)".into()),
+            Expr::Splice(_) => Err("a splice".into()),
+            Expr::StructLit { .. } | Expr::Record { .. } => Err("a record update or spread".into()),
+            Expr::Extern { .. } | Expr::Builtin => Err("an extern".into()),
+            Expr::CtxArg(_) => Err("a `&{..}` argument outside an application".into()),
+        }
+    }
+
+    /// A reference to a definition at `site`, applied to its `&` fields: a
+    /// `_` for each the kernel infers, the resolved instance for the others.
+    fn global(&mut self, site: Aol<Expr>, module: Option<StrId>, name: StrId, scope: &Scope, span: Span) -> Out<Raw> {
+        let resolved = self.comp.resolved;
+        if resolved.blessed_sites.contains_key(&site) || resolved.deferred_sites.contains(&site) {
+            return Err(format!("`{name}` resolved through a blessed interface"));
+        }
+        let key = self.value_key(Some(site), module, name, scope)?;
+        let kname = self.reference(key, scope)?;
+        let profile = self.profiles.get(&key).cloned().unwrap_or_default();
+        let ctx = resolved.ctx_args.get(&site);
+        let applied = self.with_ctx(var(&kname, span), &profile, ctx, scope, span)?;
+        // The checker solved the fields left `_`: its type for the reference
+        // says what to (an operator's type is that of its application).
+        // A call of the definition itself stays bare, for the kernel to see
+        // as structural recursion.
+        if !profile.contains(&Solved::Unified) || !matches!(self.ast().expr(site), Expr::Var { .. }) || key == scope.owner {
+            return Ok(applied);
+        }
+        Ok(self.annotate(site, applied, scope))
+    }
+
+    /// `raw`, which elaborates expression `e`, ascribed the type the checker
+    /// inferred for `e` when the kernel can state it.
+    fn annotate(&mut self, e: Aol<Expr>, raw_term: Raw, scope: &Scope) -> Raw {
+        match self.type_of(e, scope) {
+            Some(ty) => {
+                let span = raw_term.span;
+                raw(RawKind::Ann(Box::new(raw_term), Box::new(ty)), span)
+            }
+            None => raw_term,
+        }
+    }
+
+    /// The machine type the checker gave literal `e`, unless it is the
+    /// kernel's `@Nat` or `@Int`, whose numerals compute.
+    fn machine_literal_type(&self, e: Aol<Expr>, scope: &Scope) -> Option<&'static str> {
+        let checker = self.comp.units[scope.unit].checker;
+        let TypeNode::Con(name) = checker.types().node(checker.expr_ty(e)?) else { return None };
+        MACHINE_TYPES.iter().map(|(n, _)| *n).find(|n| *n == name.as_str())
+    }
+
+    /// Whether the checker found `e` to be a type.
+    fn is_type_term(&self, e: Aol<Expr>, scope: &Scope) -> bool {
+        let checker = self.comp.units[scope.unit].checker;
+        let Some(t) = checker.expr_ty(e) else { return false };
+        let types = checker.types();
+        matches!(types.node(t), TypeNode::App(f, _) if matches!(types.node(f), TypeNode::Con(n) if n.as_str() == "@Type"))
+    }
+
+    /// The type the checker inferred for `e`, as a kernel type.
+    fn type_of(&mut self, e: Aol<Expr>, scope: &Scope) -> Option<Raw> {
+        if scope.refined {
+            return None;
+        }
+        let t = self.comp.units[scope.unit].checker.expr_ty(e)?;
+        self.frontend_type(t, scope).ok()
+    }
+
+    /// The domains of the function type the checker inferred for `e`, the
+    /// first `n` of them.
+    fn domains(&self, e: Aol<Expr>, n: usize, scope: &Scope) -> impl Iterator<Item = Option<Type>> {
+        let checker = self.comp.units[scope.unit].checker;
+        let checker = checker.expr_ty(e).map(|t| (checker, t));
+        let mut out = Vec::new();
+        if let Some((checker, mut t)) = checker {
+            for _ in 0..n {
+                match checker.types().node(t) {
+                    TypeNode::Arrow(dom, cod, _) => {
+                        out.push(Some(dom));
+                        t = cod;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        out.resize(n, None);
+        out.into_iter()
+    }
+
+    /// A type of the checker's, read in `scope`: its variables are the
+    /// signature's, by name.
+    fn frontend_type(&mut self, t: Type, scope: &Scope) -> Out<Raw> {
+        let span = Span::at(0);
+        let types = self.comp.units[scope.unit].checker.types();
+        match types.node(t) {
+            TypeNode::Var(id) => match scope.vars.get(&id) {
+                Some(name) if scope.is_local(StrId::intern(name)) => Ok(var(name, span)),
+                _ => Err("a type the checker left open".into()),
+            },
+            TypeNode::Con(name) if name.as_str() == "{}" => self.unit_type(span),
+            TypeNode::Con(name) => self.type_name(None, name, scope, span),
+            TypeNode::Nat(n) => Ok(raw(RawKind::Nat(n), span)),
+            TypeNode::NatAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.frontend_type(a, scope)?, self.frontend_type(b, scope)?]), span)),
+            TypeNode::NatMul(a, b) => Ok(raw(RawKind::Operator("*".into(), vec![self.frontend_type(a, scope)?, self.frontend_type(b, scope)?]), span)),
+            TypeNode::App(f, a) => {
+                if let (TypeNode::Con(head), TypeNode::Level(n)) = (types.node(f), types.node(a)) {
+                    if head.as_str() == "@Type" {
+                        return Ok(sort(n, span));
+                    }
+                }
+                let f = self.frontend_type(f, scope)?;
+                let a = self.frontend_type(a, scope)?;
+                Ok(app(f, a))
+            }
+            TypeNode::Arrow(a, b, eff) => {
+                if !matches!(types.node(eff), TypeNode::RowEmpty) {
+                    return Err("an effectful function type: effects are not in the kernel yet (#569)".into());
+                }
+                let dom = self.frontend_type(a, scope)?;
+                let cod = self.frontend_type(b, scope)?;
+                Ok(raw(RawKind::Pi("_".into(), Box::new(dom), Box::new(cod)), span))
+            }
+            TypeNode::Tuple(items) => {
+                let items = types.items(items);
+                let end = self.unit_type(span)?;
+                let items: Vec<Raw> = items.into_iter().map(|t| self.frontend_type(t, scope)).collect::<Out<_>>()?;
+                Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Sigma("_".into(), Box::new(t), Box::new(acc)), span)))
+            }
+            _ => Err("a type the kernel cannot state yet".into()),
+        }
+    }
+
+    /// `head` applied to its `&` fields, by `profile`, the instances from `ctx`.
+    fn with_ctx(&mut self, head: Raw, profile: &[Solved], ctx: Option<&CtxVal>, scope: &Scope, span: Span) -> Out<Raw> {
+        let instances = profile.iter().filter(|s| **s != Solved::Unified).count();
+        let parts: Vec<&CtxVal> = match (instances, ctx) {
+            (0, _) => Vec::new(),
+            (_, None) => return Err("an instance the checker left unresolved".into()),
+            (1, Some(v)) => vec![v],
+            (_, Some(CtxVal::Tuple(parts))) if parts.len() == instances => parts.iter().collect(),
+            (_, Some(_)) => return Err("a bundle of instances in an unexpected shape".into()),
+        };
+        let mut parts = parts.into_iter();
+        let mut acc = head;
+        for s in profile {
+            let arg = match s {
+                Solved::Unified => hole(span),
+                Solved::Instance => self.ctx_value(parts.next().expect("one value per instance"), scope, span)?,
+                Solved::Proof => return Err("a proof of a `&` proposition, which the frontend decides (#540)".into()),
+            };
+            acc = app(acc, arg);
+        }
+        Ok(acc)
+    }
+
+    /// The definition a value name at `site` refers to.
+    fn value_key(&self, site: Option<Aol<Expr>>, module: Option<StrId>, name: StrId, scope: &Scope) -> Out<Key> {
+        let homes = &self.homes[scope.unit];
+        let module = match module {
+            Some(q) => homes.modules.get(&q).copied().unwrap_or(q),
+            None => match site.and_then(|s| self.comp.resolved.call_modules.get(&s)).or_else(|| homes.values.get(&name)) {
+                Some(m) => *m,
+                None if name.as_str().starts_with('@') => StrId::intern(CORE),
+                None if self.index.contains_key(&(self.comp.units[scope.unit].checker.module_name(), name)) => {
+                    self.comp.units[scope.unit].checker.module_name()
+                }
+                None => return Err(format!("`{name}`, which no module in scope defines")),
+            },
+        };
+        Ok((module, name))
+    }
+
+    /// A resolved instance as a term.
+    fn ctx_value(&mut self, v: &CtxVal, scope: &Scope, span: Span) -> Out<Raw> {
+        match v {
+            CtxVal::Bare(name) if scope.is_local(*name) => Ok(var(scope.local(*name).expect("a local"), span)),
+            CtxVal::Bare(name) => {
+                let key = self.value_key(None, None, *name, scope)?;
+                self.instance(key, None, scope, span)
+            }
+            CtxVal::Qualified { module, name } => self.instance((*module, *name), None, scope, span),
+            CtxVal::App(f, x) => {
+                let key = match &**f {
+                    CtxVal::Bare(name) => self.value_key(None, None, *name, scope)?,
+                    CtxVal::Qualified { module, name } => (*module, *name),
+                    _ => return Err("an instance applied in an unexpected shape".into()),
+                };
+                self.instance(key, Some(x), scope, span)
+            }
+            CtxVal::Expr(e) => self.expr(*e, scope),
+            CtxVal::Tuple(_) | CtxVal::Proj(..) => Err("a bundle of instances".into()),
+            CtxVal::Nat(_) => Err("a size passed at run time".into()),
+            CtxVal::Proof => Err("a proof of a `&` proposition, which the frontend decides (#540)".into()),
+        }
+    }
+
+    /// Instance `key`, applied to its own `&` fields, the instances among
+    /// them from `own`.
+    fn instance(&mut self, key: Key, own: Option<&CtxVal>, scope: &Scope, span: Span) -> Out<Raw> {
+        let kname = self.reference(key, scope)?;
+        let profile = self.profiles.get(&key).cloned().unwrap_or_default();
+        self.with_ctx(var(&kname, span), &profile, own, scope, span)
+    }
+
+    /// `f x` written with a pipe; `x |> \ | arms` is a match on `x`.
+    fn apply(&mut self, f: Aol<Expr>, x: Aol<Expr>, scope: &Scope, span: Span) -> Out<Raw> {
+        if let Some(arms) = self.match_lambda(f) {
+            let scrut = self.expr(x, scope)?;
+            let arms = self.arms(arms, scope)?;
+            return Ok(raw(RawKind::Match(Box::new(scrut), arms), span));
+        }
+        Ok(app(self.expr(f, scope)?, self.expr(x, scope)?))
+    }
+
+    /// The arms of `\ | arms`: a lambda whose body matches its one parameter.
+    fn match_lambda(&self, f: Aol<Expr>) -> Option<utilities::Slice<Arm>> {
+        let Expr::Lambda { params, body } = self.ast().expr(f) else { return None };
+        let [param] = self.ast().slice(*params) else { return None };
+        let (Pattern::Var(arg), Expr::Match { scrut, arms, .. }) = (self.ast().pat(param.pat), self.ast().expr(*body)) else {
+            return None;
+        };
+        let matches_param = matches!(self.ast().expr(*scrut), Expr::Var { module: None, name } if name == arg);
+        (matches_param && !self.ast().slice(*arms).is_empty()).then_some(*arms)
+    }
+
+    fn arms(&mut self, arms: utilities::Slice<Arm>, scope: &Scope) -> Out<Vec<RawArm>> {
+        let arms = self.ast().slice(arms).to_vec();
+        arms.iter().map(|arm| self.arm(arm, scope)).collect()
+    }
+
+    fn arm(&mut self, arm: &Arm, scope: &Scope) -> Out<RawArm> {
+        if arm.guard.is_some() {
+            return Err("a match arm with a guard".into());
+        }
+        let [pat] = self.ast().slice(arm.patterns) else {
+            return Err("a match arm with several patterns".into());
+        };
+        let at = self.ast().pat_span(*pat).unwrap_or(Span::at(0));
+        let mut refines = false;
+        let mut inner = scope.clone();
+        let pattern = match self.ast().pat(*pat) {
+            Pattern::Wild => RawPattern::Any(None),
+            Pattern::Var(x) => RawPattern::Any(Some(inner.bind(*x))),
+            Pattern::Variant { module, ty: Some(ty), tag, fields } => {
+                let key = self.type_key(*module, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
+                self.reference(key, scope)?;
+                let data = self.data.get(&key).ok_or_else(|| format!("`{ty}` is not a declared type"))?;
+                let (_, ctx_count, payload) = data
+                    .variants
+                    .iter()
+                    .find(|(t, ..)| t == tag)
+                    .cloned()
+                    .ok_or_else(|| format!("`{ty}` has no constructor `{tag}`"))?;
+                let (data_name, indexed) = (data.name.clone(), data.indexed);
+                let mut binders: Vec<Option<StrId>> = vec![None; ctx_count + payload.len()];
+                for (i, f) in self.ast().slice(*fields).iter().enumerate() {
+                    let (slot, pat) = match f {
+                        FieldPat::Positional(p) => (ctx_count + i, *p),
+                        FieldPat::Named { name, pat } => (ctx_count + payload.iter().position(|n| *n == Some(*name)).ok_or("a field the constructor lacks")?, *pat),
+                        FieldPat::Shorthand(name) => {
+                            let slot = ctx_count + payload.iter().position(|n| *n == Some(*name)).ok_or("a field the constructor lacks")?;
+                            binders[slot] = Some(*name);
+                            continue;
+                        }
+                    };
+                    if slot >= binders.len() {
+                        return Err("more fields than the constructor has".into());
+                    }
+                    binders[slot] = match self.ast().pat(pat) {
+                        Pattern::Var(x) => Some(*x),
+                        Pattern::Wild => None,
+                        _ => return Err("a nested pattern".into()),
+                    };
+                }
+                let fields = binders.iter().map(|b| (None, b.map_or("_".into(), |b| inner.bind(b)))).collect();
+                refines |= indexed;
+                RawPattern::Ctor { data: Some(data_name), tag: tag.as_str().into(), fields }
+            }
+            Pattern::Variant { ty: None, .. } => return Err("a constructor pattern whose type is left to the context".into()),
+            _ => return Err("a pattern the kernel's match does not take apart".into()),
+        };
+        inner.refined |= refines;
+        let body = self.expr(arm.body, &inner)?;
+        let end = body.span.end;
+        Ok(RawArm { pattern, body, span: Span::new(at.start, end.max(at.start)) })
+    }
+
+    /// `D.Tag.{ fields }`: the constructor with its `&` fields left to the
+    /// kernel and its payload in order.
+    fn construct(&mut self, site: Aol<Expr>, key: Key, tag: StrId, fields: &[FieldInit], scope: &Scope, span: Span) -> Out<Raw> {
+        let built = self.construct_bare(key, tag, fields, scope, span)?;
+        Ok(self.annotate(site, built, scope))
+    }
+
+    fn construct_bare(&mut self, key: Key, tag: StrId, fields: &[FieldInit], scope: &Scope, span: Span) -> Out<Raw> {
+        let data = self.data.get(&key).ok_or_else(|| format!("`{}` is not a declared type", key.1))?;
+        let (_, ctx_count, payload) =
+            data.variants.iter().find(|(t, ..)| *t == tag).cloned().ok_or_else(|| format!("`{}` has no constructor `{tag}`", key.1))?;
+        let data_name = data.name.clone();
+        let mut slots: Vec<Option<Raw>> = vec![None; payload.len()];
+        for (i, f) in fields.iter().enumerate() {
+            let (slot, value) = match f {
+                FieldInit::Positional(v) => (i, *v),
+                FieldInit::Named { name, value } => (payload.iter().position(|n| *n == Some(*name)).ok_or("a field the constructor lacks")?, *value),
+            };
+            if slot >= slots.len() {
+                return Err("more fields than the constructor has".into());
+            }
+            slots[slot] = Some(self.expr(value, scope)?);
+        }
+        let mut given: Vec<(Option<Name>, Raw)> = (0..ctx_count).map(|_| (None, hole(span))).collect();
+        for s in slots {
+            given.push((None, s.ok_or("a constructor with a field left out")?));
+        }
+        Ok(raw(RawKind::Ctor { data: Some(data_name), tag: tag.as_str().into(), fields: given }, span))
+    }
+
+    fn binder(&self, pat: Aol<Pattern>) -> Out<StrId> {
+        match self.ast().pat(pat) {
+            Pattern::Var(name) => Ok(*name),
+            Pattern::Wild => Ok(StrId::intern("_")),
+            _ => Err("a binder that takes its value apart".into()),
+        }
+    }
+
+    fn lambda(&mut self, site: Aol<Expr>, params: &[LamParam], body: Aol<Expr>, scope: &Scope, span: Span) -> Out<Raw> {
+        let mut names = Vec::new();
+        let mut anns = Vec::new();
+        let mut inner = scope.clone();
+        // The domains the checker inferred, for the parameters written bare.
+        let mut domains = self.domains(site, params.len(), scope);
+        for p in params {
+            let name = self.binder(p.pat)?;
+            let inferred = domains.next().flatten();
+            let ann = match p.sig {
+                Some(t) if !self.written_hole(t) => Some(Box::new(self.ty(t, &inner)?)),
+                _ => inferred.and_then(|t| self.frontend_type(t, &inner).ok()).map(Box::new),
+            };
+            anns.push(ann);
+            names.push(inner.bind(name));
+        }
+        let body = match (self.ast().expr(body), params) {
+            (Expr::Match { scrut, arms, .. }, [p]) if !self.ast().slice(*arms).is_empty() => {
+                let is_param = matches!((self.ast().pat(p.pat), self.ast().expr(*scrut)), (Pattern::Var(a), Expr::Var { module: None, name }) if a == name);
+                if !is_param {
+                    return Err("a match on a value other than the lambda's parameter".into());
+                }
+                let scrut = self.expr(*scrut, &inner)?;
+                let arms = self.arms(*arms, &inner)?;
+                raw(RawKind::Match(Box::new(scrut), arms), span)
+            }
+            (Expr::Match { .. }, _) => return Err("an empty match".into()),
+            _ => self.expr(body, &inner)?,
+        };
+        Ok(names.into_iter().zip(anns).rev().fold(body, |b, (n, ann)| raw(RawKind::Lam(n, ann, Box::new(b)), span)))
+    }
+}
+
+/// Every node of `r`, outermost first.
+fn walk_raw(r: &Raw, f: &mut dyn FnMut(&Raw)) {
+    f(r);
+    match &r.kind {
+        RawKind::Var(..) | RawKind::Sort(_) | RawKind::Hole | RawKind::Nat(_) => {}
+        RawKind::Pi(_, a, b) | RawKind::Sigma(_, a, b) | RawKind::App(a, b) | RawKind::Ann(a, b) | RawKind::Tuple(a, b) | RawKind::Eq(a, b) => {
+            walk_raw(a, f);
+            walk_raw(b, f);
+        }
+        RawKind::Lam(_, ann, b) => {
+            if let Some(a) = ann {
+                walk_raw(a, f);
+            }
+            walk_raw(b, f);
+        }
+        RawKind::Let(_, ann, v, b) => {
+            if let Some(a) = ann {
+                walk_raw(a, f);
+            }
+            walk_raw(v, f);
+            walk_raw(b, f);
+        }
+        RawKind::Fst(e) | RawKind::Snd(e) | RawKind::Field(e, _) => walk_raw(e, f),
+        RawKind::Prim(_, args) | RawKind::Operator(_, args) => args.iter().for_each(|a| walk_raw(a, f)),
+        RawKind::Ctor { fields, .. } => fields.iter().for_each(|(_, a)| walk_raw(a, f)),
+        RawKind::If(c, a, b) => {
+            walk_raw(c, f);
+            walk_raw(a, f);
+            walk_raw(b, f);
+        }
+        RawKind::Match(s, arms) => {
+            walk_raw(s, f);
+            arms.iter().for_each(|a| walk_raw(&a.body, f));
+        }
+    }
+}

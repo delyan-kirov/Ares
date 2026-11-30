@@ -73,7 +73,13 @@ fn main() -> ExitCode {
         }
         Some("lex") => with_root(root_arg(&rest[1..]), driver::cmd_lex),
         Some("parse") => with_root(root_arg(&rest[1..]), driver::cmd_parse),
-        Some("check") => with_root(root_arg(&rest[1..]), driver::cmd_check),
+        Some("check") => {
+            // `check --kernel [file]` also says what the kernel re-check made
+            // of each definition (#634).
+            let kernel = rest.get(1).is_some_and(|a| a == "--kernel");
+            let args = &rest[1 + usize::from(kernel)..];
+            with_root(root_arg(args), |path| driver::cmd_check(path, kernel))
+        }
         Some("expand") => {
             // `expand [file] [MODULE]`: the positional after the root narrows to
             // one module, so `expand MAIN` infers the root and names the module.
@@ -121,6 +127,8 @@ Commands:
   repl     Start an interactive shell (read-eval-print loop).
   build    Compile a program to a native executable next to the source.
   check    Type-check a module, run its compile-time checks, print its types.
+           The kernel checks its definitions again; `check --kernel` prints
+           which it checked and why it did not check the others.
   expand   Print the source after metaprogram expansion (`!` splices, `@build`).
   fix      Apply every fix the compiler is sure of, in place.
   fmt      Format files in place (`fmt --check FILE...` only reports).

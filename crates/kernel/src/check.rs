@@ -58,18 +58,49 @@ fn negates(raw: &Raw) -> bool {
 
 /// Check every global of a script, after the prelude's.
 pub fn check_script(src: &str) -> Result<Signature> {
-    let mut sig = Signature::new();
-    crate::prelude::load(&mut sig, |sig, item| {
-        let mut checker = Checker { src: crate::prelude::SOURCE, sig: std::mem::take(sig) };
-        let checked = checker.check_item(item);
-        *sig = checker.sig;
-        checked
-    });
-    let mut checker = Checker { src, sig };
+    let mut items = Items::new(src);
     for item in parse_script(src)? {
-        checker.check_item(&item)?;
+        items.check(&item)?;
     }
-    Ok(checker.sig)
+    Ok(items.finish())
+}
+
+/// Check items one at a time, after the prelude's: the frontend's modules,
+/// elaborated in memory (#634), where a rejected item does not end the run.
+/// `src` is the text the items' spans point into.
+pub struct Items<'s> {
+    checker: Checker<'s>,
+}
+
+impl<'s> Items<'s> {
+    pub fn new(src: &'s str) -> Items<'s> {
+        let mut sig = Signature::new();
+        crate::prelude::load(&mut sig, |sig, item| {
+            let mut checker = Checker { src: crate::prelude::SOURCE, sig: std::mem::take(sig) };
+            let checked = checker.check_item(item);
+            *sig = checker.sig;
+            checked
+        });
+        Items { checker: Checker { src, sig } }
+    }
+
+    /// Check `item` and add it to the signature.
+    pub fn check(&mut self, item: &Item) -> Result<()> {
+        self.checker.check_item(item)
+    }
+
+    /// Whether a global is named `name`, the prelude's included.
+    pub fn defines(&self, name: &str) -> bool {
+        self.checker.sig.lookup(name).is_some()
+    }
+
+    pub fn signature(&self) -> &Signature {
+        &self.checker.sig
+    }
+
+    pub fn finish(self) -> Signature {
+        self.checker.sig
+    }
 }
 
 struct Checker<'s> {
@@ -894,6 +925,7 @@ impl Checker<'_> {
                     Ok((Term::Snd(t), sigma.cod.apply(&self.sig, first)))
                 }
             }
+            RawKind::Field(e, field) => self.infer_field(ctx, e, field, raw.span),
             RawKind::Lam(name, Some(ann), body) => {
                 let (dom, dom_level) = self.check_type(ctx, ann)?;
                 let dom_val = self.eval(ctx, &dom);
@@ -1267,6 +1299,34 @@ impl Checker<'_> {
         let levels: Rc<[Level]> = levels.into_iter().map(|l| l.expect("every level is given")).collect();
         let ty = global_type(&self.sig, id, levels.clone());
         Ok((Term::Global(id, levels), ty))
+    }
+
+    /// `e.f`: the global `D.f` at `D`'s levels, applied to the parameters
+    /// of `e`'s type `D ps` and to `e`.
+    fn infer_field(&self, ctx: &mut Context, e: &Raw, field: &Name, span: Span) -> Result<(Term, Val)> {
+        let (record, ty) = self.infer(ctx, e)?;
+        let Val::Data(data) = ty.force(&self.sig).clone() else {
+            return Err(self.error(
+                Code::TypeMismatch,
+                e.span,
+                format!("field `{field}` of a value of type `{}`, which is not a struct", self.show(ctx, &ty)),
+            ));
+        };
+        let decl = self.sig.data(data.data);
+        let name = &self.sig.global(decl.global).name;
+        let Some(id) = self.sig.lookup(&format!("{name}.{field}")) else {
+            return Err(self.error(Code::Unsupported, span, format!("`{name}` has no projection `{field}`")));
+        };
+        let mut term = Term::Global(id, data.levels.clone());
+        let mut f_ty = global_type(&self.sig, id, data.levels.clone());
+        for p in &data.params {
+            let Val::Pi(pi) = f_ty.force(&self.sig) else { unreachable!("a projection takes its type's parameters") };
+            term = Term::app(term, quote(&self.sig, ctx.depth(), p));
+            f_ty = pi.cod.apply(&self.sig, p.clone());
+        }
+        let Val::Pi(pi) = f_ty.force(&self.sig) else { unreachable!("a projection takes the value it projects") };
+        let ty = pi.cod.apply(&self.sig, self.eval(ctx, &record));
+        Ok((Term::app(term, record), ty))
     }
 
     /// The levels `&{.u = l}` gives global `id`, by parameter, `None`
