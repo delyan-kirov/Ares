@@ -1,8 +1,9 @@
 # The observational kernel
 
-**Status:** prototype, plan step 1 of issue #406. A separate crate,
-`crates/kernel`, that the frontend does not use yet.
-**Date:** 2026-11-10.
+**Status:** plan step 1 of issue #406, a separate crate, `crates/kernel`.
+Since #634 `ares check` hands it every module the frontend accepts
+(section 7).
+**Date:** 2026-11-10, section 7 2026-11-30.
 **Scope:** what the kernel checks, the Ares it reads, how it
 computes, and where it departs from the published system.
 
@@ -33,6 +34,7 @@ with respectful quotient elimination. It is `crates/kernel/scripts/RATIONALS.are
 | `syntax` | lowering of a module the frontend parsed to the kernel's input |
 | `prelude` | CORE's booleans and naturals, checked before every script |
 | `check` | bidirectional elaboration of scripts into core terms |
+| `elaborate` | the frontend's checked modules as the kernel's input (section 7) |
 
 No external crates; the parser is the frontend's. Values are `Rc`-shared
 because closures capture the terms they evaluate.
@@ -108,3 +110,47 @@ too (#473), which is how the kernel reads Ares; the checker still takes the
 `Ty` view of them and rejects the dependent forms. Step 3 grows the
 frontend's Algorithm W into a bidirectional elaborator with NbE conversion,
 for which this kernel is the reference.
+
+## 7. Checking what the frontend accepts
+
+Kernel scripts are a stage, not where #406 ends: the goal is one language,
+with the kernel as the one trusted checker (#634). The path is the de Bruijn
+criterion, as in Lean, Coq and Agda: the frontend checker stays the one users
+meet, and every definition it accepts is elaborated to the kernel's input and
+checked again by the kernel. A definition the frontend accepts and the kernel
+rejects is a compiler bug, and `ares check` fails with an error that says so.
+
+`kernel::elaborate` reads the frontend's checked tree with what its checker
+decided:
+
+- A `&{..}` field is an explicit binder. At a use, a type or size field is a
+  `_`, and the use is ascribed the type the checker inferred for it, which
+  says what the `_` is: `(cons _ _ : @Int -> Vec @Int 2 -> Vec @Int 3)`. An
+  instance field is the instance the checker resolved.
+- A union is an inductive type, its constructors' `&` fields leading their
+  fields; a struct is a one-constructor inductive with a projection `D.f` per
+  field, so `e.f` is `D.f ps e`. A match is the kernel's match, lowered to the
+  recursor, so the frontend's index refinement (Frontend-Index-Refinement) is
+  checked by the recursor's typing rule in each instance: `map` and `eval` in
+  `examples/INDEXED_FAMILIES.ares` go through it.
+- `@Nat`, `@Int`, `Bool` and CORE's `+`, `*`, `==` and `<` on `@Nat` are the
+  prelude's, so sizes compute; the other machine types are postulated, and
+  so are their literals. Externs are axioms at their types.
+- Levels are not carried over yet: a bare `@Type` is `@Type 1`, or `@Type 2`
+  for a type that stores types.
+
+What the kernel cannot state yet is named, not hidden: `ares check --kernel`
+prints each definition as `checked`, or `not checked` with why (effects,
+#569; general recursion, #546; sequence literals, patterns the kernel's
+match does not take apart, rows). A definition whose body is the problem is
+an axiom at its type, so what uses it is still checked. One departure is
+named rather than reported: the frontend equates sizes by their normal form
+(`n + n` is `2 * n`), and the kernel's conversion only computes, so a
+definition that needs a ring law is put down to that until the elaboration
+passes the proofs (#549). `crates/ares/tests/kernel_recheck.rs` runs the
+re-check over the library and every example.
+
+Over the example corpus the kernel checks about 1100 definitions in full and
+names about 630. Next: levels, then the opaque categories by size, then
+retiring `check.checker` and the scripts (#634).
+

@@ -182,7 +182,9 @@ impl ModuleRun {
         // SAFETY: as above; the kept checkers live in the resident the run holds.
         let kept: &'static [Kept] = unsafe { &*(kept as *const [Kept]) };
         let modules = ModuleSet { ast: tree, programs: &programs, graph: &graph, sources };
-        let setup = Setup { lenient, open_effects: false, record_types: false, probe: false };
+        // Types are recorded for the kernel's re-check (#634), which reads
+        // what the checker solved.
+        let setup = Setup { lenient, open_effects: false, record_types: true, probe: false };
         let over: CheckedOver<'static> = check_modules_over(
             modules,
             &types,

@@ -1581,6 +1581,13 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type inferred for expression `e`, zonked, when types were recorded
+    /// and `e` was checked.
+    pub fn expr_ty(&self, e: Aol<Expr>) -> Option<Type> {
+        let t = *self.expr_types.as_ref()?.get(&e)?;
+        Some(self.unifier.zonk(t))
+    }
+
     pub fn expr_type(&self, e: Aol<Expr>) -> Option<String> {
         let t = *self.expr_types.as_ref()?.get(&e)?;
         Some(self.show(self.unifier.zonk(t)))
@@ -1754,7 +1761,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The names `name`'s signature gives its variables.
-    pub(super) fn sig_names(&self, name: StrId) -> HashMap<VarId, String> {
+    pub fn sig_names(&self, name: StrId) -> HashMap<VarId, String> {
         let mut out = HashMap::new();
         for (t, n) in self.var_names.get(&name).into_iter().flatten() {
             if let TypeNode::Var(id) = self.unifier.types.node(self.unifier.resolve(*t)) {

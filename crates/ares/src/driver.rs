@@ -2289,7 +2289,7 @@ fn cmd_check_kernel(path: &str) -> ExitCode {
     }
 }
 
-pub fn cmd_check(path: &str) -> ExitCode {
+pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
     if kernel_checked(Path::new(path)) {
         return cmd_check_kernel(path);
     }
@@ -2310,13 +2310,51 @@ pub fn cmd_check(path: &str) -> ExitCode {
         }
     };
 
-    utilities::progress::end();
     let root = loaded.index[&loaded.root_name];
+    let report = match kernel_recheck(&run, &loaded, root) {
+        Ok(report) => report,
+        Err(rendered) => {
+            utilities::progress::end();
+            eprint!("{rendered}");
+            return ExitCode::FAILURE;
+        }
+    };
+    utilities::progress::end();
     let checker = run.checker(root);
     for (name, ty) in &run.results[root] {
         println!("{name} : {}", checker.show_decl(*name, *ty));
     }
+    if kernel_report {
+        println!();
+        for name in &report.checked {
+            println!("kernel: checked {name}");
+        }
+        for (name, why) in &report.opaque {
+            println!("kernel: not checked {name}: {why}");
+        }
+    }
     ExitCode::SUCCESS
+}
+
+/// Check the definitions of module `root` again with the kernel (#634): the
+/// frontend accepted them, so a rejection is a compiler bug, rendered.
+fn kernel_recheck(run: &ModuleRun, loaded: &Loaded, root: usize) -> Result<kernel::elaborate::Report, String> {
+    let resolved = frontend::collect_resolved(run.checkers());
+    let units = (0..run.programs.len())
+        .map(|i| kernel::elaborate::Unit { program: &run.programs[i], checker: run.checker(i) })
+        .collect();
+    let comp = kernel::elaborate::Compilation { ast: run.ast(), units, resolved: &resolved };
+    let (_, src_path, src) = &loaded.sources[root];
+    let mut report = kernel::elaborate::recheck_module(&comp, root, src);
+    if report.rejected.is_empty() {
+        return Ok(report);
+    }
+    let mut out = String::new();
+    for (name, d) in std::mem::take(&mut report.rejected) {
+        let d = d.with_note(format!("the frontend accepts `{name}` and the kernel's re-check does not: this is a compiler bug (#634)"));
+        out.push_str(&d.render(src, src_path));
+    }
+    Err(out)
 }
 
 /// Postorder DFS over the dependency graph: a vertex appears after all vertices

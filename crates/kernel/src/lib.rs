@@ -19,11 +19,14 @@
 //!   elaborates it by bidirectional type checking, after [`prelude`]'s
 //!   booleans and naturals.
 //! * [`mod@recheck`] checks an elaborated signature again from its terms alone.
+//! * [`elaborate`] checks the frontend's modules: it elaborates what the
+//!   frontend checker accepted to the kernel's input (#634).
 //!
 //! Entry point: [`check_script`].
 
 pub mod check;
 pub mod conversion;
+pub mod elaborate;
 pub mod inductive;
 pub mod level;
 pub mod nbe;

@@ -1,0 +1,73 @@
+//! The kernel's re-check of what the frontend accepts (#634): `ares check`
+//! elaborates each definition to the kernel's input and the kernel checks it
+//! again. Over every library module and example, the kernel must reject
+//! nothing, and the dependent definitions of `INDEXED_FAMILIES` must be among
+//! those it checks in full.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// `ares check --kernel` on `path`, run from its directory: the exit status
+/// and everything it printed.
+fn check(path: &Path) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_ares"))
+        .args(["check", "--kernel"])
+        .arg(path.file_name().expect("a file"))
+        .current_dir(path.parent().expect("a directory"))
+        .output()
+        .expect("ares runs");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    (out.status.success(), text)
+}
+
+#[test]
+fn the_kernel_rejects_nothing_the_frontend_accepts() {
+    let mut files = Vec::new();
+    for dir in ["library", "examples"] {
+        files.extend(
+            std::fs::read_dir(root().join(dir))
+                .expect("corpus directory")
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "ares")),
+        );
+    }
+    files.sort();
+    assert!(files.len() > 50, "found only {} corpus files", files.len());
+    let chunks: Vec<Vec<PathBuf>> = files.chunks(files.len().div_ceil(8)).map(<[PathBuf]>::to_vec).collect();
+    let failures: Vec<String> = std::thread::scope(|s| {
+        let workers: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter_map(|path| {
+                            let (_, text) = check(path);
+                            text.contains("compiler bug (#634)").then(|| format!("{}:\n{text}", path.display()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().expect("a worker")).collect()
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn the_kernel_checks_indexed_families() {
+    let (ok, text) = check(&root().join("examples/INDEXED_FAMILIES.ares"));
+    assert!(ok, "{text}");
+    // `map` keeps the length by the refinement in each arm, and `eval`
+    // returns the payload at the index its arm refines: the kernel checks
+    // both through the recursor's typing rule.
+    for name in ["Vec", "cons", "three", "map", "Expr", "both", "eval", "size", "sum"] {
+        assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "`{name}` is not checked:\n{text}");
+    }
+    // `tail` matches a vector whose index is not a variable.
+    assert!(text.contains("kernel: not checked tail: the kernel cannot yet"), "{text}");
+}
