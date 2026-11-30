@@ -45,6 +45,7 @@ impl<'a> Checker<'a> {
     pub(super) fn check_def_body(&mut self, def: &Def, decl: Type) -> Result<Option<SigVars>> {
         self.ambient = self.top_level_ambient();
         if let Some(sig) = def.sig {
+            self.check_sig_kinds(sig)?;
             let mut tvars = self.sig_tvars(sig);
             self.unifier.hold_labels(tvars.iter().map(|(n, t)| (*n, *t)));
             self.wildcards.clear();

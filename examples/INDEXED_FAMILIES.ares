@@ -55,7 +55,7 @@ $ eval : &{ a: @Type } -> Expr a -> a =
 
 $ window : Window 2 @Int = { .samples = [4, 5], .label = "w" }
 
-$ twice : &{ e: @Type } -> Step e = Step.{ .run = \x => 2 * x }
+$ twice : &{ e: @Row } -> Step e = Step.{ .run = \x => 2 * x }
 
 $ sum : List @Int -> @Int = \l => l |> \ | List.Cons.{ h, t } => h + sum t | _ => 0
 

@@ -178,7 +178,7 @@ $ impl_IToString_for_Char : IToString Char = .{ .show = \c => utf8_encode c.code
 $ chars : @Str -> @Vec Char = \s => chars_onto s 0 (@vec_new {})
 
 $ impl_IFmap_for_str : IFmap @Str Char @Str Char = .{ .fmap = \f s => fmap_chars f s 0 "" }
-$ impl_IFor_for_str : &{ e: @Type } -> IFor @Str Char e = .{ .each = \s body => for_chars s body 0 }
+$ impl_IFor_for_str : &{ e: @Row } -> IFor @Str Char e = .{ .each = \s body => for_chars s body 0 }
 $ impl_IFoldl_for_str : &{ a: @Type } -> IFoldl @Str a Char =
     .{ .foldl = \f acc s => foldl_chars f acc s 0 }
 

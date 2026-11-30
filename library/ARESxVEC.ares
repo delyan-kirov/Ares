@@ -116,9 +116,9 @@ $ from_c : &{ e: @Row, t: @Type } -> ({ p: @Ptr, i: @Int } -> <e> t) -> @Ptr -> 
 
 # ---- the collection interfaces ----
 
-$ impl_IFor_for_vec : &{ a e: @Type } -> IFor (@Vec a) a e =
+$ impl_IFor_for_vec : &{ a: @Type, e: @Row } -> IFor (@Vec a) a e =
     .{ .each = \xs body => for_go xs body 0 }
-$ impl_IFormap_for_vec : &{ a b e: @Type } -> IFormap (@Vec a) a (@Vec b) b e = .{
+$ impl_IFormap_for_vec : &{ a b: @Type, e: @Row } -> IFormap (@Vec a) a (@Vec b) b e = .{
     .mapping = \xs f => formap_vec xs f 0 (@vec_new {}),
 }
 $ impl_INew_for_vec : &{ t: @Type } -> INew (@Vec t) = .{ .new = \u => @vec_new {} }

@@ -1,8 +1,8 @@
 //! The kernel's re-check of what the frontend accepts (#634): `ares check`
 //! elaborates each definition to the kernel's input and the kernel checks it
 //! again. Over every library module and example, the kernel must reject
-//! nothing, and the dependent definitions of `INDEXED_FAMILIES` must be among
-//! those it checks in full.
+//! nothing, the dependent definitions of `INDEXED_FAMILIES` must be among
+//! those it checks in full, and so must the effects of `EFFECTS`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,4 +70,17 @@ fn the_kernel_checks_indexed_families() {
     }
     // `tail` matches a vector whose index is not a variable.
     assert!(text.contains("kernel: not checked tail: the kernel cannot yet"), "{text}");
+}
+
+#[test]
+fn the_kernel_states_effects() {
+    let (ok, text) = check(&root().join("examples/EFFECTS.ares"));
+    assert!(ok, "{text}");
+    // Each effect is a label, and a pure definition that calls a function
+    // whose type performs one is checked against `@Comp`.
+    for name in ["Exn", "Yield", "State", "r_exn_ok", "r_state", "test"] {
+        assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "`{name}` is not checked:\n{text}");
+    }
+    // A handler runs effects, which the kernel does not.
+    assert!(text.contains("kernel: not checked safeDiv: a handler, which the kernel does not run"), "{text}");
 }

@@ -44,8 +44,8 @@ $ from_vec : &{ t: @Type } -> @Vec t -> List t = \v => from_vec_onto List.Nil v 
 
 # Iteration walks the spine one cons at a time. The tail slot is lazy, so a list
 # the body stops early on is only ever built as far as the body looked.
-$ impl_IFor_for_List : &{ a e: @Type } -> IFor (List a) a e = .{ .each = for_list }
-$ impl_IFormap_for_List : &{ a b e: @Type } -> IFormap (List a) a (List b) b e =
+$ impl_IFor_for_List : &{ a: @Type, e: @Row } -> IFor (List a) a e = .{ .each = for_list }
+$ impl_IFormap_for_List : &{ a b: @Type, e: @Row } -> IFormap (List a) a (List b) b e =
     .{ .mapping = formap_list }
 $ impl_ILen_for_List : &{ t: @Type } -> ILen (List t) = .{ .len = \l => length_onto 0 l }
 $ impl_IEmpty_for_List : &{ t: @Type } -> IEmpty (List t) =
