@@ -27,7 +27,7 @@ $ continue : &{ a: @Type } -> {} -> <Loop> a = Loop.continue {}
 # one under `<>`).
 $ IFor : (s: @Type) -> (a: @Type) -> (e: @Row) -> @Class = @struct
     each: s -> (a -> <Loop | e> {}) -> <e> {},
-$ for : &{ s a e: @Type, d: IFor s a e } -> s -> (a -> <Loop | e> {}) -> <e> {} = \xs body =>
+$ for : &{ s a: @Type, e: @Row, d: IFor s a e } -> s -> (a -> <Loop | e> {}) -> <e> {} = \xs body =>
     d.each xs body
 
 # `formap` TRANSFORMS: it maps `body` over the structure and returns the result (the
@@ -36,7 +36,7 @@ $ for : &{ s a e: @Type, d: IFor s a e } -> s -> (a -> <Loop | e> {}) -> <e> {} 
 # result structure as well, since mapping changes the element type.
 $ IFormap : (s: @Type) -> (a: @Type) -> (t: @Type) -> (b: @Type) -> (e: @Row) -> @Class = @struct
     mapping: s -> (a -> <Loop | e> b) -> <e> t,
-$ formap : &{ s a t b e: @Type, d: IFormap s a t b e } -> s -> (a -> <Loop | e> b)
+$ formap : &{ s a t b: @Type, e: @Row, d: IFormap s a t b e } -> s -> (a -> <Loop | e> b)
     -> <e> t = \xs f =>
     d.mapping xs f
 

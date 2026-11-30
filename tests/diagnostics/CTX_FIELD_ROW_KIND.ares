@@ -1,0 +1,5 @@
+$ @mod CTX_FIELD_ROW_KIND
+
+# A field passed where a declaration takes a row is a `@Row`.
+$ Step : (e: @Row) -> @Type = @struct run: @Int -> <e> @Int,
+$ twice : &{ e: @Type } -> Step e = Step.{ .run = \x => 2 * x }  #~ error[TYPE_MISMATCH]: `e` is a `@Type`, but it stands where a `@Row` is expected

@@ -413,6 +413,61 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    /// A `&` field of sort `@Type` that a definition's signature uses as a
+    /// row, a tail `<E | e>` or the argument of a declaration's `@Row`
+    /// parameter, is refused, as a declaration's parameter is: `&{e: @Type}
+    /// -> Step e` when `Step` takes a `@Row`. (Sizes have their own check.)
+    pub(super) fn check_sig_kinds(&self, sig: Aol<Ty>) -> Result<()> {
+        let Some(fields) = self.ast.ctx_params.get(sig) else { return Ok(()) };
+        let types: Vec<StrId> =
+            self.ast.slice(*fields).iter().filter(|f| self.kind_of_ast(f.ty) == Some(ParamKind::Type)).map(|f| f.name).collect();
+        if types.is_empty() {
+            return Ok(());
+        }
+        let mut stack = vec![sig];
+        while let Some(t) = stack.pop() {
+            let used = match self.ast.ty(t) {
+                Ty::Arrow { from, effect, to, .. } => {
+                    stack.extend([*from, *to]);
+                    effect.as_ref().and_then(|r| r.tail).map(|tail| (tail, t))
+                }
+                Ty::App(..) => {
+                    let mut args = Vec::new();
+                    let mut head = t;
+                    while let Ty::App(f, a) = self.ast.ty(head) {
+                        args.push(*a);
+                        head = *f;
+                    }
+                    args.reverse();
+                    stack.extend(args.iter().copied());
+                    let kinds = match self.ast.ty(head) {
+                        Ty::Con { name, .. } | Ty::Var(name) => self.param_kinds(*name),
+                        _ => None,
+                    };
+                    kinds.and_then(|ks| {
+                        args.iter().zip(ks).find_map(|(a, k)| match (self.ast.ty(*a), k) {
+                            (Ty::Var(v) | Ty::Con { module: None, name: v }, ParamKind::Row) => Some((*v, *a)),
+                            _ => None,
+                        })
+                    })
+                }
+                Ty::Tuple(items) => {
+                    stack.extend(self.ast.slice(*items).iter().copied());
+                    None
+                }
+                _ => None,
+            };
+            if let Some((v, at)) = used.filter(|(v, _)| types.contains(v)) {
+                return Err(diag!(
+                    Code::TypeMismatch, self.ty_span_or_none(at), 0,
+                    "`{v}` is a `@Type`, but it stands where a `@Row` is expected";
+                    help: "declare `{v}` as a `@Row` if that is what it ranges over"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// A row tail `| e` is a `@Row`.
     fn check_tail(&self, tail: StrId, at: Aol<Ty>, env: &mut HashMap<StrId, ParamKind>) -> Result<()> {
         let have = *env.entry(tail).or_insert(ParamKind::Row);

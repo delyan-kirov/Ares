@@ -123,10 +123,12 @@ rejects is a compiler bug, and `ares check` fails with an error that says so.
 `kernel::elaborate` reads the frontend's checked tree with what its checker
 decided:
 
-- A `&{..}` field is an explicit binder. At a use, a type or size field is a
-  `_`, and the use is ascribed the type the checker inferred for it, which
-  says what the `_` is: `(cons _ _ : @Int -> Vec @Int 2 -> Vec @Int 3)`. An
-  instance field is the instance the checker resolved.
+- A `&{..}` field is an explicit binder. At a use, a type, size or row
+  field is what the checker solved it to, read off the use's type against
+  the callee's written signature, else a `_`; the use is ascribed its type
+  too: `(cons @Int 2 : @Int -> Vec @Int 2 -> Vec @Int 3)`. An instance
+  field is the instance the checker resolved, and a blessed interface
+  (`.[i]`, `1.2i`) its field.
 - A union is an inductive type, its constructors' `&` fields leading their
   fields; a struct is a one-constructor inductive with a projection `D.f` per
   field, so `e.f` is `D.f ps e`. A match is the kernel's match, lowered to the
@@ -134,15 +136,24 @@ decided:
   checked by the recursor's typing rule in each instance: `map` and `eval` in
   `examples/INDEXED_FAMILIES.ares` go through it.
 - `@Nat`, `@Int`, `Bool` and CORE's `+`, `*`, `==` and `<` on `@Nat` are the
-  prelude's, so sizes compute; the other machine types are postulated, and
-  so are their literals. Externs are axioms at their types.
+  prelude's, so sizes compute, and so are the operators the checker folds in
+  types. The other machine types are postulated, and so are their literals
+  and each integer cast between two of them. Externs are axioms at their
+  types; `@refl`, `@transp` and `@cast A B e x` are the kernel's primitives.
+- Effects stay outside the kernel (#569). A row is data over postulated
+  labels, one per effect applied to its arguments, sorted by name, and
+  `A -> <r> B` is `A -> @Comp r B`, where `@Comp` is `B` at the empty row
+  and a postulated `@Eff r B` otherwise. A pure arrow stays the plain one,
+  and an effect-polymorphic function used at `<>` has the pure type by
+  computation. A body that runs effects, or pure code the frontend lets
+  stand for an effectful computation, is an axiom at its type.
 - Levels are not carried over yet: a bare `@Type` is `@Type 1`, or `@Type 2`
   for a type that stores types.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
-prints each definition as `checked`, or `not checked` with why (effects,
-#569; general recursion, #546; sequence literals, patterns the kernel's
-match does not take apart, rows). A definition whose body is the problem is
+prints each definition as `checked`, or `not checked` with why (handlers
+and effect operations, #569; general recursion, #546; sequence literals,
+patterns the kernel's match does not take apart, record rows). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
 (`n + n` is `2 * n`), and the kernel's conversion only computes, so a
@@ -150,7 +161,10 @@ definition that needs a ring law is put down to that until the elaboration
 passes the proofs (#549). `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the example corpus the kernel checks about 1100 definitions in full and
-names about 630. Next: levels, then the opaque categories by size, then
-retiring `check.checker` and the scripts (#634).
+Over the examples and the library the kernel checks about 1900 definitions
+in full and names about 980. The re-check has found one frontend gap so
+far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
+the frontend now refuses. Next: effect operations and handlers' types, the
+other opaque categories by size, levels, then retiring `check.checker` and
+the scripts (#634).
 

@@ -25,9 +25,9 @@ $ opt_then : &{ a b: @Type } -> (a -> Opt b) -> Opt a -> Opt b = \f o =>
 
 $ impl_IFmap_for_Opt : &{ a b: @Type } -> IFmap (Opt a) a (Opt b) b =
     .{ .fmap = \f o => o |> \ | Opt.Some.{ x } => Opt.Some.{ f x } | _ => Opt.None }
-$ impl_IFor_for_Opt : &{ a e: @Type } -> IFor (Opt a) a e =
+$ impl_IFor_for_Opt : &{ a: @Type, e: @Row } -> IFor (Opt a) a e =
     .{ .each = \o body => o |> \ | Opt.Some.{ x } => (if loop_body x body => {} else {}) | _ => {} }
-$ impl_IFormap_for_Opt : &{ a b e: @Type } -> IFormap (Opt a) a (Opt b) b e = .{
+$ impl_IFormap_for_Opt : &{ a b: @Type, e: @Row } -> IFormap (Opt a) a (Opt b) b e = .{
     .mapping = \o f =>
         o |> \
             | Opt.Some.{ x } =>
