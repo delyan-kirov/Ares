@@ -24,6 +24,29 @@ $ total : &{ a: @Type } -> ({} -> <Tally> a) -> @Int = \body =>
 $ composed : @Int = total <| \_ => compose count double 5
 $ mapped : @Int = total <| \_ => formap [1, 2, 3] count
 
-$ test : @Int = if composed == 10 && mapped == 6 => 0 else 1
+# A row's tail stands behind the labels written ahead of it: in `count_ticks`
+# `<Tally | e>` at `e = <Beep>` performs `Tally` and then `Beep`.
+$ Beep : @Effect = beep : {} -> {},
+
+$ twice_tally : &{ e: @Row } -> ({} -> <Tally | e> {}) -> <Tally | e> {} = \f => f {}; f {}
+
+$ count_ticks : &{ e: @Row } -> ({} -> <Tally | e> {}) -> <e> @Int = \body =>
+    let h =
+        do body {}
+        is k | tick n => \s => (k {}) (s + n) | _ => \s => s
+    in
+    h 0
+
+$ beeps : ({} -> <Beep> @Int) -> @Int = \body =>
+    let h =
+        do body {}
+        is k | beep u => \s => (k {}) (s + 1) | x => \s => x + s
+    in
+    h 0
+
+# Two ticks of 3 and two beeps.
+$ beeped : @Int = beeps <| \_ => count_ticks <| \_ => twice_tally <| \_ => (beep {}; tick 3)
+
+$ test : @Int = if composed == 10 && mapped == 6 && beeped == 8 => 0 else 1
 
 $ !assert (test == 0) "EFFECT_SUBSUMPTION: a check failed"

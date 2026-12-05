@@ -1211,7 +1211,7 @@ impl<'a> Checker<'a> {
             }
             Expr::Handle { body, handler } => match handler {
                 None => self.infer(*body),
-                Some(handler) => self.infer_handle(*body, handler),
+                Some(handler) => self.infer_handle(e, *body, handler),
             },
             Expr::Extern { .. } => {
                 let v = self.unifier.fresh();
@@ -1286,6 +1286,7 @@ impl<'a> Checker<'a> {
     /// resuming yields the final result).
     pub(super) fn infer_handle(
         &mut self,
+        site: Aol<Expr>,
         body: Aol<Expr>,
         handler: &'a crate::parser::data::Handler,
     ) -> Result<Type> {
@@ -1299,10 +1300,12 @@ impl<'a> Checker<'a> {
         // by every clause and every operation the body performs on it.
         let mut inner = self.ambient;
         let mut instances: HashMap<StrId, Type> = HashMap::new();
+        let mut handled = crate::typing::Handled { effects: Vec::new(), clauses: Vec::new() };
         for clause in self.ast.slice(handler.clauses).iter() {
             let effect = clause.effect;
             let op = clause.op;
             if let Some(eff_name) = self.op_owner(effect, op) {
+                handled.clauses.push(eff_name);
                 if !instances.contains_key(&eff_name) {
                     let n = self.effect_arity.get(&eff_name).copied().unwrap_or(0);
                     let args = if n == 0 {
@@ -1313,8 +1316,12 @@ impl<'a> Checker<'a> {
                     };
                     inner = self.unifier.types.row_extend_args(eff_name, args, inner);
                     instances.insert(eff_name, args);
+                    handled.effects.push((eff_name, args));
                 }
             }
+        }
+        if self.expr_types.is_some() {
+            self.handlers.insert(site, handled);
         }
         let saved = std::mem::replace(&mut self.ambient, inner);
         let body_ty = self.infer(body);

@@ -375,6 +375,7 @@ impl<'a> Checker<'a> {
             if other.private_names.contains(&effect) {
                 continue;
             }
+            self.effect_home.insert(effect, other.module_name);
             if let Some(&n) = other.effect_arity.get(&effect) {
                 self.effect_arity.insert(effect, n);
             }

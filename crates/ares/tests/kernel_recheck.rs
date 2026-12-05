@@ -2,7 +2,8 @@
 //! elaborates each definition to the kernel's input and the kernel checks it
 //! again. Over every library module and example, the kernel must reject
 //! nothing, the dependent definitions of `INDEXED_FAMILIES` must be among
-//! those it checks in full, and so must the effects of `EFFECTS`.
+//! those it checks in full, and so must the effectful code of `EFFECTS` and
+//! the examples of effect subsumption.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -76,11 +77,39 @@ fn the_kernel_checks_indexed_families() {
 fn the_kernel_states_effects() {
     let (ok, text) = check(&root().join("examples/EFFECTS.ares"));
     assert!(ok, "{text}");
-    // Each effect is a label, and a pure definition that calls a function
-    // whose type performs one is checked against `@Comp`.
-    for name in ["Exn", "Yield", "State", "r_exn_ok", "r_state", "test"] {
+    // Each effect is a label, a body that performs effects is a computation
+    // over `@Comp`, an operation a postulate in any row that holds its
+    // effect, and a handler a postulate from its clauses: an exception
+    // (`safeDiv`), a generator (`sumGen`), state passed along (`runState`).
+    let checked = [
+        "Exn", "Yield", "State", "safeDiv", "sumGen", "gen3", "runState", "counter", "r_exn_ok", "r_state", "test",
+    ];
+    for name in checked {
         assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "`{name}` is not checked:\n{text}");
     }
-    // A handler runs effects, which the kernel does not.
-    assert!(text.contains("kernel: not checked safeDiv: a handler, which the kernel does not run"), "{text}");
+}
+
+#[test]
+fn the_kernel_states_effect_subsumption() {
+    // A pure function where an effectful one is allowed, a closed row
+    // inside a larger one (`compose`), effect label variables solved at a
+    // use (`EFFECT_LABELS`), a handler that leaves an operation to an outer
+    // one (`or_else`), curried state (`EFFECT_CURRIED_STATE`), and a row
+    // whose tail is instantiated behind a written label (`beeped`, and `for`
+    // in `LISTS`).
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/EFFECT_SUBSUMPTION.ares", &["count", "total", "composed", "twice_tally", "count_ticks", "beeps", "beeped"]),
+        ("examples/EFFECT_LABELS.ares", &["twice", "with_counter", "counted", "inferred", "named"]),
+        ("examples/EFFECT_CURRIED_STATE.ares", &["two", "told", "result"]),
+        ("library/ARESxSTM.ares", &["or_else"]),
+        ("library/ARESxRESULT.ares", &["try", "try_or", "untry", "expect"]),
+        ("examples/LISTS.ares", &["ck_for", "ck_for_break", "ck_for_continue"]),
+    ];
+    for (file, names) in cases {
+        let (ok, text) = check(&root().join(file));
+        assert!(ok, "{file}:\n{text}");
+        for name in *names {
+            assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "{file}: `{name}` is not checked:\n{text}");
+        }
+    }
 }
