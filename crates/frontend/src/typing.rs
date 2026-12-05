@@ -183,6 +183,16 @@ struct HoleArms {
 /// type)` pair per field, in declaration order.
 type VariantPayload = Vec<(Option<StrId>, Type)>;
 
+/// The effects one handler handles, in the order its clauses first name
+/// them, each with the instance of its parameters the handler fixes (a
+/// [`TypeNode::Tuple`] of them, or [`TypeNode::RowEmpty`] for none), and the
+/// effect each clause handles.
+#[derive(Clone, Debug)]
+pub struct Handled {
+    pub effects: Vec<(StrId, Type)>,
+    pub clauses: Vec<StrId>,
+}
+
 pub struct Checker<'a> {
     ast: &'a Ast,
     unifier: Unifier,
@@ -363,6 +373,8 @@ pub struct Checker<'a> {
     /// The module that declares each type in scope, to name the import a use of
     /// a hidden type is missing.
     type_home: HashMap<StrId, StrId>,
+    /// The module that declares each imported effect in scope.
+    effect_home: HashMap<StrId, StrId>,
     /// Every type node of an imported declaration (struct fields, variant
     /// payloads, alias bodies, context signatures). Elaborating one of these
     /// may name a hidden type.
@@ -506,6 +518,9 @@ pub struct Checker<'a> {
     /// Each expression's inferred type, kept only when an editor asks
     /// ([`Self::set_record_types`]): hover reads it after the check.
     expr_types: Option<HashMap<Aol<Expr>, Type>>,
+    /// What each handler handles, kept with [`Self::expr_types`]: the
+    /// kernel's re-check states a handler by the effects it removes.
+    handlers: HashMap<Aol<Expr>, Handled>,
     /// Each `@extern` node's type variable, zonked after solving to recover the
     /// concrete arrow the declaration constrained it to. Lowering reads the
     /// flattened arg/result marshalling names off this.
@@ -680,6 +695,9 @@ pub struct Homes {
     pub values: HashMap<StrId, StrId>,
     /// Each type name reached bare, to the module that declares it.
     pub types: HashMap<StrId, StrId>,
+    /// Each effect in scope, to the module that declares it: a row's labels
+    /// are effects, whatever types share their names.
+    pub effects: HashMap<StrId, StrId>,
     /// Each qualifier in scope (an imported module's name, an alias), to its module.
     pub modules: HashMap<StrId, StrId>,
     /// Each module reached qualified, to the qualifier that reaches it, its own
@@ -759,6 +777,7 @@ impl<'a> Checker<'a> {
             own_type_names: Vec::new(),
             hidden_types: HashMap::new(),
             type_home: HashMap::new(),
+            effect_home: HashMap::new(),
             foreign_tys: HashSet::new(),
             own_effects: Vec::new(),
             private_names: HashSet::new(),
@@ -802,6 +821,7 @@ impl<'a> Checker<'a> {
             import_anchor: None,
             import_hints: Rc::new(HashMap::new()),
             expr_types: None,
+            handlers: HashMap::new(),
             holes: Vec::new(),
             extern_tys: HashMap::new(),
             extern_specs: HashMap::new(),
@@ -1529,6 +1549,8 @@ impl<'a> Checker<'a> {
             .filter(|(n, _)| !self.hidden_types.contains_key(*n) && !self.alias_types.contains_key(*n))
             .map(|(n, m)| (*n, *m))
             .collect();
+        let mut effects = self.effect_home.clone();
+        effects.extend(self.own_effects.iter().map(|e| (*e, self.module_name)));
         let mut modules: HashMap<StrId, StrId> = HashMap::from([(self.module_name, self.module_name)]);
         let mut qualifiers: HashMap<StrId, StrId> = HashMap::from([(self.module_name, self.module_name)]);
         for &scope in self.qualified.keys() {
@@ -1541,7 +1563,7 @@ impl<'a> Checker<'a> {
         let mut units = self.name_units.clone();
         units.extend(self.own_values.iter().map(|(n, _)| (*n, self.unit_name())));
         units.extend(self.own_type_names.iter().map(|n| (*n, self.unit_name())));
-        Homes { values, types, modules, qualifiers, units }
+        Homes { values, types, effects, modules, qualifiers, units }
     }
 
     /// The members of a qualified module `name` in scope (`C`, an import), with
@@ -1586,6 +1608,14 @@ impl<'a> Checker<'a> {
     pub fn expr_ty(&self, e: Aol<Expr>) -> Option<Type> {
         let t = *self.expr_types.as_ref()?.get(&e)?;
         Some(self.unifier.zonk(t))
+    }
+
+    /// What handler `e` handles, its instances zonked, when types were
+    /// recorded and `e` was checked.
+    pub fn handled(&self, e: Aol<Expr>) -> Option<Handled> {
+        let h = self.handlers.get(&e)?;
+        let effects = h.effects.iter().map(|(n, args)| (*n, self.unifier.zonk(*args))).collect();
+        Some(Handled { effects, clauses: h.clauses.clone() })
     }
 
     pub fn expr_type(&self, e: Aol<Expr>) -> Option<String> {

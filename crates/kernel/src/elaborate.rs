@@ -20,6 +20,9 @@
 //! * A match is the kernel's match, which it lowers to the recursor.
 //! * An effectful arrow `A -> <r> B` is `A -> @Comp r B`, a computation the
 //!   kernel never runs. See Note [Effects as opaque computations].
+//!   An effectful body is elaborated into the monad over `@Comp`, and
+//!   operations and handlers are postulates (`effects`).
+//!   See Note [Effectful code as computations].
 //! * An n-tuple is n nested pairs ending in `@Unit`, so `.i` is the first
 //!   component after `i` second ones.
 //! * `@Nat` and `@Int` are the kernel prelude's, sizes included, and so are
@@ -40,6 +43,10 @@
 //! Entry point: [`recheck_module`].
 
 use std::collections::HashMap;
+
+mod effects;
+
+use effects::RowShape;
 
 use frontend::typing::resolved::CtxVal;
 use frontend::typing::types::VarId;
@@ -183,12 +190,15 @@ struct Data {
 // computation is a value the kernel cannot look into, and an
 // effect-polymorphic function, `&{e: @Row} -> (a -> <e> b) -> ...`, used at
 // `e = <>` has the pure type by computation. Rows are unordered in the
-// frontend; their labels are sorted by name here, so one row is one term.
-// A body that sequences effects does not check against `@Comp`, and
-// neither does pure code where the frontend lets it stand for an effectful
-// computation (a pure lambda passed for `a -> <e> b`), which would need a
-// `pure` coercion the elaboration does not insert yet: either is an axiom at
-// its type, named as such.
+// frontend and ordered here: a row keeps the order it is written in, or the
+// checker's order. That order survives instantiation, where sorting would
+// not: the checker's type for a use of `f : (a -> <Loop | e> b) -> ...` has
+// `Loop` ahead of what `e` stands for, as the kernel's type of `f` applied to
+// that row has. Two orders of one row meet only where a computation or a
+// function passes from one to the other, and a lift relates them there.
+// A body that performs effects is a computation in its row, built with the
+// monad over `@Comp`.
+// See Note [Effectful code as computations].
 
 // Note [Solutions read off the use's type]
 //
@@ -264,6 +274,8 @@ struct Elab<'c, 'a, 's> {
     report: Report,
     /// The unit whose definitions are reported.
     root: usize,
+    /// How many fresh names the elaboration has made.
+    fresh: u32,
 }
 
 /// Where a term is elaborated: the unit whose names it uses, the local
@@ -284,6 +296,10 @@ struct Scope {
     refined: bool,
     /// The locals that are effect labels, `l: @Effect`.
     labels: Vec<StrId>,
+    /// The effects the code being elaborated may perform, when it may
+    /// perform any: it is then a computation in that row. See Note
+    /// [Effectful code as computations].
+    row: Option<std::rc::Rc<RowShape>>,
 }
 
 // Note [One namespace]
@@ -410,6 +426,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             rejected: HashMap::new(),
             report: Report::default(),
             root,
+            fresh: 0,
         }
     }
 
@@ -468,7 +485,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     fn elaborate(&mut self, key: Key, unit: usize, item: &'a AstItem, span: Span) -> Out<Name> {
         let name = Self::kernel_name(key);
         let vars = std::rc::Rc::new(self.comp.units[unit].checker.sig_names(key.1));
-        let scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false, labels: Vec::new() };
+        let scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false, labels: Vec::new(), row: None };
         match item {
             AstItem::Def { sig: None, .. } => Err("no type is written for it".into()),
             AstItem::Def { sig: Some(sig), body, .. } | AstItem::Alias { sig, body, .. } => {
@@ -495,16 +512,12 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 let why = match body_raw {
                     Ok(b) => {
                         let recursive = self.raw_mentions(&b, &name);
-                        let effectful_body = self.raw_mentions(&b, COMP) || self.raw_mentions(&b, "@Row.Extend");
                         let def = Item { name: name.clone(), span, level_params: Vec::new(), ty: ty.clone(), body: ItemBody::Definition(b) };
                         let Err(d) = self.emit(def) else { return Ok(name) };
                         if recursive && Self::is_recursion_error(&d, &name) {
                             "recursion the kernel does not see as structural (#546)".to_string()
                         } else if Self::is_kernel_limit(&d) {
                             format!("the kernel cannot yet: {}", d.root().msg)
-                        } else if d.root().code == Code::TypeMismatch && (self.raw_mentions(&ty, COMP) || effectful_body || d.root().msg.contains(COMP)) {
-                            // See Note [Effects as opaque computations].
-                            "an effectful body, which the kernel does not run (#569)".to_string()
                         } else if d.root().code == Code::TypeMismatch && has_size_arithmetic(&ty) {
                             // See Note [Sizes the normaliser equates].
                             format!("{} (the frontend equates sizes by their normal form, #549)", d.root().msg)
@@ -631,13 +644,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         Ok(app(app(var(COMP, span), row), b))
     }
 
-    /// The row of the labels `entries` (name and kernel term) ahead of
-    /// `tail`, sorted by name.
-    fn row(&mut self, mut entries: Vec<(String, Raw)>, tail: Option<Raw>, span: Span) -> Out<Raw> {
-        self.row_type(span)?;
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        let end = tail.unwrap_or_else(|| var("@Row.Empty", span));
-        Ok(entries.into_iter().rev().fold(end, |rest, (_, l)| app(app(var("@Row.Extend", span), l), rest)))
+    /// The row of the labels `entries` (name and kernel term), in order,
+    /// ahead of `tail`.
+    fn row(&mut self, entries: Vec<(String, Raw)>, tail: Option<Name>, span: Span) -> Out<Raw> {
+        self.shape_raw(&RowShape { entries, tail }, span)
     }
 
     /// Effect `name` as a label, its arguments still to apply.
@@ -651,14 +661,14 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             let l = self.postulate(name.as_str(), var(LABEL, span), span)?;
             return Ok((name.to_string(), l));
         }
-        let key = self.type_key(None, name, scope).ok_or_else(|| format!("the effect `{name}`, which no module in scope declares"))?;
+        let key = self.effect_key(name, scope).ok_or_else(|| format!("the effect `{name}`, which no module in scope declares"))?;
         let k = self.reference(key, scope)?;
         Ok((k.to_string(), var(&k, span)))
     }
 
     /// How many parameters effect `name` takes.
     fn effect_arity(&self, name: StrId, scope: &Scope) -> usize {
-        let Some(key) = self.type_key(None, name, scope) else { return 0 };
+        let Some(key) = self.effect_key(name, scope) else { return 0 };
         let Some(&(_, AstItem::Effect { sig, .. }, _)) = self.index.get(&key) else { return 0 };
         let mut arity = 0;
         let mut cur = *sig;
@@ -692,7 +702,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 entries.push((k.to_string(), var(&k, span)));
                 None
             }
-            Some(t) if scope.is_local(t) => Some(var(scope.local(t).expect("a local"), span)),
+            Some(t) if scope.is_local(t) => Some(scope.local(t).expect("a local").clone()),
             Some(t) => return Err(format!("the row variable `{t}`, which nothing binds")),
             None => None,
         };
@@ -706,8 +716,14 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     /// A row of the checker's without one label of each name in `drop`: the
     /// tail of a written row that names those labels ahead of it.
-    fn frontend_row_without(&mut self, mut t: Type, drop: &[StrId], scope: &Scope) -> Out<Raw> {
-        let span = Span::at(0);
+    fn frontend_row_without(&mut self, t: Type, drop: &[StrId], scope: &Scope) -> Out<Raw> {
+        let shape = self.frontend_shape(t, drop, scope)?;
+        self.shape_raw(&shape, Span::at(0))
+    }
+
+    /// A row of the checker's as entries and tail, in the checker's order,
+    /// without one label of each name in `drop`.
+    fn frontend_shape(&mut self, mut t: Type, drop: &[StrId], scope: &Scope) -> Out<RowShape> {
         let mut drop = drop.to_vec();
         let mut entries = Vec::new();
         let tail = loop {
@@ -721,6 +737,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                         _ => return Err("a label of an unexpected shape".into()),
                     };
                     let args = match types.node(args) {
+                        // A label variable stands for an effect with its arguments.
+                        _ if matches!(types.node(label), TypeNode::Var(_)) || self.effect_arity(name, scope) == 0 => Vec::new(),
                         TypeNode::Tuple(items) => types.items(items),
                         TypeNode::RowEmpty => return Err("an effect whose arguments this module cannot see".into()),
                         _ => vec![args],
@@ -730,20 +748,20 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                         drop.remove(i);
                         continue;
                     }
-                    let (key, mut l) = self.label(name, scope, span)?;
+                    let (key, mut l) = self.label(name, scope, Span::at(0))?;
                     for a in args {
                         l = app(l, self.frontend_type(a, scope)?);
                     }
                     entries.push((key, l));
                 }
                 TypeNode::Var(id) => match scope.vars.get(&id) {
-                    Some(name) if scope.is_local(StrId::intern(name)) => break Some(var(name, span)),
+                    Some(name) if scope.is_local(StrId::intern(name)) => break Some(scope.local(StrId::intern(name)).expect("a local").clone()),
                     _ => return Err("a row the checker left open".into()),
                 },
                 _ => return Err("a row of an unexpected shape".into()),
             }
         };
-        self.row(entries, tail, span)
+        Ok(RowShape { entries, tail })
     }
 
     /// An effect declaration, `$ E : (a: @Type) -> @Effect = ...`: a
@@ -894,6 +912,16 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     /// The declaration a type name names in `scope`.
+    /// The effect `name` names in `scope`: effects have a namespace of their
+    /// own in rows, apart from the types that may share their names.
+    fn effect_key(&self, name: StrId, scope: &Scope) -> Option<Key> {
+        let own = self.comp.units[scope.unit].checker.module_name();
+        match self.index.get(&(own, name)) {
+            Some((_, AstItem::Effect { .. }, _)) => Some((own, name)),
+            _ => self.homes[scope.unit].effects.get(&name).map(|m| (*m, name)).or_else(|| self.type_key(None, name, scope)),
+        }
+    }
+
     fn type_key(&self, module: Option<StrId>, name: StrId, scope: &Scope) -> Option<Key> {
         let homes = &self.homes[scope.unit];
         let own = self.comp.units[scope.unit].checker.module_name();
@@ -1324,7 +1352,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::List(_) | Expr::Range { .. } | Expr::Slice { .. } | Expr::Array { .. } => Err("a sequence literal".into()),
             Expr::Interp { .. } => Err("an interpolated string".into()),
             Expr::Str(_) | Expr::Real(_) => Err("a literal built through an interface".into()),
-            Expr::Handle { .. } => Err("a handler, which the kernel does not run (#569)".into()),
+            Expr::Handle { body, handler: None } => self.expr(*body, scope),
+            Expr::Handle { body, handler: Some(handler) } => self.handle(e, *body, handler, scope),
             Expr::Splice(_) => Err("a splice".into()),
             Expr::StructLit { .. } | Expr::Record { .. } => Err("a record update or spread".into()),
             Expr::Extern { .. } | Expr::Builtin => Err("an extern".into()),
@@ -1345,6 +1374,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             let ctx = resolved.ctx_args.get(&site).ok_or_else(|| format!("`{name}` with no instance resolved"))?;
             let instance = self.ctx_value(ctx, scope, span)?;
             return Ok(raw(RawKind::Field(Box::new(instance), field.as_str().into()), span));
+        }
+        if let Some(op) = self.operation_use(site, module, name, scope, span)? {
+            return Ok(op);
         }
         let key = self.value_key(Some(site), module, name, scope)?;
         let kname = self.reference(key, scope)?;
@@ -1373,16 +1405,71 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let Some(t) = self.comp.units[scope.unit].checker.expr_ty(site) else { return out };
         let wanted: Vec<StrId> = profile.iter().filter(|(_, s)| *s == Solved::Unified).map(|(n, _)| *n).collect();
         let mut found: Vec<(StrId, Type)> = Vec::new();
-        let mut rows: Vec<(StrId, Vec<StrId>, Type)> = Vec::new();
+        let mut rows: Vec<WalkedRow> = Vec::new();
         self.walk_solutions(*sig, t, &wanted, scope, &mut found, &mut rows);
         for (name, t) in found {
             if let (false, Ok(r)) = (out.contains_key(&name), self.frontend_type(t, scope)) {
                 out.insert(name, r);
             }
         }
-        for (name, written, row) in rows {
-            if let (false, Ok(r)) = (out.contains_key(&name), self.frontend_row_without(row, &written, scope)) {
-                out.insert(name, r);
+        // See Note [Label variables read off rows].
+        let fields = self.ast().ctx_params.get(*sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
+        let label_fields: Vec<StrId> = fields
+            .iter()
+            .filter(|f| wanted.contains(&f.name) && matches!(self.ast().ty(f.ty), Ty::Con { module: None, name } if name.as_str() == "@Effect"))
+            .map(|f| f.name)
+            .collect();
+        let is_label = |n: &StrId| label_fields.contains(n);
+        let types = self.comp.units[scope.unit].checker.types();
+        let mut labels: HashMap<StrId, (StrId, Type)> = HashMap::new();
+        loop {
+            let mut progress = false;
+            for (entries, tail, eff) in &rows {
+                let (vars, named): (Vec<StrId>, Vec<StrId>) = entries.iter().chain(tail.iter().filter(|t| is_label(t))).partition(|n| is_label(n));
+                let open = tail.is_some_and(|t| !is_label(&t));
+                let unsolved: Vec<StrId> = vars.iter().copied().filter(|v| !labels.contains_key(v)).collect();
+                let [v] = unsolved[..] else { continue };
+                let mut drop: Vec<StrId> = named.clone();
+                drop.extend(vars.iter().filter_map(|v| labels.get(v).map(|l| l.0)));
+                let left = row_labels(types, *eff, &drop);
+                if let ([(l, args)], false, None) = (&left[..], open, row_tail(types, *eff)) {
+                    labels.insert(v, (*l, *args));
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        for (v, (l, args)) in &labels {
+            let Ok((_, mut term)) = self.label(*l, scope, Span::at(0)) else { continue };
+            let args = match types.node(*args) {
+                TypeNode::Tuple(items) if self.effect_arity(*l, scope) > 0 => types.items(items),
+                _ => Vec::new(),
+            };
+            let args: Out<Vec<Raw>> = args.into_iter().map(|a| self.frontend_type(a, scope)).collect();
+            let Ok(args) = args else { continue };
+            term = args.into_iter().fold(term, app);
+            out.entry(*v).or_insert(term);
+        }
+        for (entries, tail, eff) in rows {
+            let Some(tail) = tail.filter(|t| wanted.contains(t) && !is_label(t)) else { continue };
+            let mut drop: Vec<StrId> = Vec::new();
+            for n in &entries {
+                match labels.get(n) {
+                    Some((l, _)) => drop.push(*l),
+                    None if is_label(n) => {
+                        drop.clear();
+                        break;
+                    }
+                    None => drop.push(*n),
+                }
+            }
+            if drop.len() != entries.len() {
+                continue;
+            }
+            if let (false, Ok(r)) = (out.contains_key(&tail), self.frontend_row_without(eff, &drop, scope)) {
+                out.insert(tail, r);
             }
         }
         out
@@ -1391,7 +1478,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// Walk written type `ty` beside the checker's `t`, recording what each
     /// field of `wanted` stands for, and each row tail with the labels the
     /// written row names ahead of it.
-    fn walk_solutions(&self, ty: Aol<Ty>, t: Type, wanted: &[StrId], scope: &Scope, found: &mut Vec<(StrId, Type)>, rows: &mut Vec<(StrId, Vec<StrId>, Type)>) {
+    fn walk_solutions(&self, ty: Aol<Ty>, t: Type, wanted: &[StrId], scope: &Scope, found: &mut Vec<(StrId, Type)>, rows: &mut Vec<WalkedRow>) {
         let types = self.comp.units[scope.unit].checker.types();
         // A type-level definition: the checker's type holds it glued to its
         // unfolding, so its arguments pair with the written ones only when
@@ -1441,10 +1528,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 self.walk_solutions(*from, a, wanted, scope, found, rows);
                 self.walk_solutions(*to, b, wanted, scope, found, rows);
                 if let Some(row) = effect {
-                    if let Some(tail) = row.tail.filter(|t| wanted.contains(t)) {
-                        let named = self.ast().slice(row.entries).iter().map(|e| e.name).collect();
-                        rows.push((tail, named, eff));
-                    }
+                    let named = self.ast().slice(row.entries).iter().map(|e| e.name).collect();
+                    rows.push((named, row.tail, eff));
                 }
             }
             (Ty::Tuple(items), TypeNode::Tuple(ts)) => {
@@ -1753,7 +1838,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             _ => return Err("a pattern the kernel's match does not take apart".into()),
         };
         inner.refined |= refines;
-        let body = self.expr(arm.body, &inner)?;
+        let body = self.term(arm.body, &inner)?;
         let end = body.span.end;
         Ok(RawArm { pattern, body, span: Span::new(at.start, end.max(at.start)) })
     }
@@ -1761,11 +1846,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// `D.Tag.{ fields }`: the constructor with its `&` fields left to the
     /// kernel and its payload in order.
     fn construct(&mut self, site: Aol<Expr>, key: Key, tag: StrId, fields: &[FieldInit], scope: &Scope, span: Span) -> Out<Raw> {
-        let built = self.construct_bare(key, tag, fields, scope, span)?;
+        let built = self.construct_bare(key, tag, fields, scope, span, None)?;
         Ok(self.annotate(site, built, scope))
     }
 
-    fn construct_bare(&mut self, key: Key, tag: StrId, fields: &[FieldInit], scope: &Scope, span: Span) -> Out<Raw> {
+    /// With `bound`, in a computation: the fields' values, the computations
+    /// they need appended to `bound`.
+    fn construct_bare(&mut self, key: Key, tag: StrId, fields: &[FieldInit], scope: &Scope, span: Span, mut bound: Option<&mut Vec<effects::Bound>>) -> Out<Raw> {
         let data = self.data.get(&key).ok_or_else(|| format!("`{}` is not a declared type", key.1))?;
         let (_, ctx_count, payload) =
             data.variants.iter().find(|(t, ..)| *t == tag).cloned().ok_or_else(|| format!("`{}` has no constructor `{tag}`", key.1))?;
@@ -1779,7 +1866,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             if slot >= slots.len() {
                 return Err("more fields than the constructor has".into());
             }
-            slots[slot] = Some(self.expr(value, scope)?);
+            slots[slot] = Some(match bound.as_deref_mut() {
+                Some(bound) => self.value(value, scope, bound)?,
+                None => self.expr(value, scope)?,
+            });
         }
         let mut given: Vec<(Option<Name>, Raw)> = (0..ctx_count).map(|_| (None, hole(span))).collect();
         for s in slots {
@@ -1812,6 +1902,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             anns.push(ann);
             names.push(inner.bind(name));
         }
+        // See Note [Effectful code as computations].
+        let rows = self.arrow_rows(site, params.len(), &inner)?;
+        inner.row = rows.last().and_then(|(r, _)| (!r.is_empty()).then(|| std::rc::Rc::new(r.clone())));
         let body = match (self.ast().expr(body), params) {
             (Expr::Match { scrut, arms, .. }, [p]) if !self.ast().slice(*arms).is_empty() => {
                 let is_param = matches!((self.ast().pat(p.pat), self.ast().expr(*scrut)), (Pattern::Var(a), Expr::Var { module: None, name }) if a == name);
@@ -1823,9 +1916,66 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 raw(RawKind::Match(Box::new(scrut), arms), span)
             }
             (Expr::Match { .. }, _) => return Err("an empty match".into()),
-            _ => self.expr(body, &inner)?,
+            _ => self.term(body, &inner)?,
         };
-        Ok(names.into_iter().zip(anns).rev().fold(body, |b, (n, ann)| raw(RawKind::Lam(n, ann, Box::new(b)), span)))
+        let mut b = body;
+        for (j, (n, ann)) in names.into_iter().zip(anns).enumerate().rev() {
+            b = raw(RawKind::Lam(n, ann, Box::new(b)), span);
+            // An arrow before the last that performs effects returns the
+            // rest of the lambda as a computation.
+            if let Some((row, cod)) = j.checked_sub(1).and_then(|i| rows.get(i)).filter(|(r, _)| !r.is_empty()) {
+                let cod = self.frontend_type(*cod, &inner)?;
+                b = self.pure_in(row, cod, b, span)?;
+            }
+        }
+        Ok(b)
+    }
+}
+
+/// An effect row met walking a written signature beside the checker's
+/// type: the labels written, the tail written, and the checker's row.
+type WalkedRow = (Vec<StrId>, Option<StrId>, Type);
+
+// Note [Label variables read off rows]
+//
+// A variable `l: @Effect` of the callee's stands for one label (#585), and
+// the checker's type for the use has that label where the signature says
+// `l`. Rows are unordered, so the walk cannot pair them by position: a row
+// the signature writes with exactly one label variable not yet solved and
+// no row tail, `<A, l>`, decides it as the one label of the checker's row
+// that the others do not account for. Solving one variable may decide
+// another row, so this repeats. A row tail `e` is then the checker's row
+// without the labels written ahead of it, the label variables' solutions
+// included; a tail behind a label variable left unsolved is left to the
+// kernel.
+
+/// The labels of row `t`, each with its arguments, without one of each name
+/// in `drop`.
+fn row_labels(types: &frontend::Types, mut t: Type, drop: &[StrId]) -> Vec<(StrId, Type)> {
+    let mut drop = drop.to_vec();
+    let mut out = Vec::new();
+    while let TypeNode::RowExtend(label, args, rest) = types.node(t) {
+        if let TypeNode::Con(name) = types.node(label) {
+            match drop.iter().position(|d| *d == name) {
+                Some(i) => {
+                    drop.remove(i);
+                }
+                None => out.push((name, args)),
+            }
+        }
+        t = rest;
+    }
+    out
+}
+
+/// The variable row `t` ends in, if open.
+fn row_tail(types: &frontend::Types, mut t: Type) -> Option<VarId> {
+    loop {
+        match types.node(t) {
+            TypeNode::RowExtend(_, _, rest) => t = rest,
+            TypeNode::Var(id) => return Some(id),
+            _ => return None,
+        }
     }
 }
 

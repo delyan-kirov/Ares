@@ -140,19 +140,33 @@ decided:
   types. The other machine types are postulated, and so are their literals
   and each integer cast between two of them. Externs are axioms at their
   types; `@refl`, `@transp` and `@cast A B e x` are the kernel's primitives.
-- Effects stay outside the kernel (#569). A row is data over postulated
-  labels, one per effect applied to its arguments, sorted by name, and
-  `A -> <r> B` is `A -> @Comp r B`, where `@Comp` is `B` at the empty row
-  and a postulated `@Eff r B` otherwise. A pure arrow stays the plain one,
-  and an effect-polymorphic function used at `<>` has the pure type by
-  computation. A body that runs effects, or pure code the frontend lets
-  stand for an effectful computation, is an axiom at its type.
+- Effects stay outside the kernel (#569): it types them and never runs
+  them. A row is data over postulated labels, one per effect applied to its
+  arguments, in the order the row is written or the checker has it, which
+  instantiating a row variable keeps; `A -> <r> B` is `A -> @Comp r B`, where
+  `@Comp` is `B` at the empty row and a postulated `@Eff r B` otherwise. A
+  pure arrow stays the plain one, and an effect-polymorphic function used
+  at `<>` has the pure type by computation. A body that performs effects is
+  elaborated call by value into the monad over `@Comp` (`@pure`, `@bind`),
+  each subexpression that performs one bound ahead of its use. A call whose
+  row is smaller than the ambient one is lifted into it (`@lift`) with a
+  proof of `@Sub`, row inclusion by `@Member` in any order, which states
+  the frontend's subrow check; a function passed where more effects are allowed is
+  eta-expanded and lifted, and a pure one made a computation. At the empty
+  row all three are the identity, application and `@pure`, so pure code is
+  unchanged. An operation is a postulate in any row that holds its effect,
+  `E.op : params -> own -> (r: @Row) -> @Member (E params) r -> Arg -> @Comp r Res`,
+  and a handler of effects `E1 .. En` one from the return clause and one
+  method per operation, each resuming with `k : Res -> @Comp r b`, to a
+  map from computations in `<E1 .. En | r>` to ones in `r`. An operation a
+  handler names no clause for is performed again in the handler's row, as
+  an outer handler of the same effect serves it.
 - Levels are not carried over yet: a bare `@Type` is `@Type 1`, or `@Type 2`
   for a type that stores types.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
-prints each definition as `checked`, or `not checked` with why (handlers
-and effect operations, #569; general recursion, #546; sequence literals,
+prints each definition as `checked`, or `not checked` with why (general
+recursion, #546; sequence literals,
 patterns the kernel's match does not take apart, record rows). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
@@ -161,10 +175,9 @@ definition that needs a ring law is put down to that until the elaboration
 passes the proofs (#549). `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 1900 definitions
-in full and names about 980. The re-check has found one frontend gap so
+Over the examples and the library the kernel checks about 2040 definitions
+in full and names about 850. The re-check has found one frontend gap so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
-the frontend now refuses. Next: effect operations and handlers' types, the
-other opaque categories by size, levels, then retiring `check.checker` and
-the scripts (#634).
+the frontend now refuses. Next: the other opaque categories by size,
+levels, then retiring `check.checker` and the scripts (#634).
 
