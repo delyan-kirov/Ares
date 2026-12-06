@@ -2329,6 +2329,9 @@ pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
         for name in &report.checked {
             println!("kernel: checked {name}");
         }
+        for name in &report.assumed {
+            println!("kernel: checked {name}, assuming its recursion terminates (#546)");
+        }
         for (name, why) in &report.opaque {
             println!("kernel: not checked {name}: {why}");
         }
