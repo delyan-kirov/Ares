@@ -161,12 +161,21 @@ decided:
   map from computations in `<E1 .. En | r>` to ones in `r`. An operation a
   handler names no clause for is performed again in the handler's row, as
   an outer handler of the same effect serves it.
+- A literal the checker built through a blessed interface is built
+  through its instance, as the desugarer builds it: `[a, b]` hands the
+  `@Vec` of its elements, `@vec_push` onto `@vec_new`, to the `@ISeqLit`
+  instance's `of_vec`, a range calls its `@IRange` or `@IRangeFrom`
+  instance, a slice its `@ISlice`, and a numeral, string or real expected
+  as another type its `@IIntLit`, `@IStrLit` or `@IRealLit`. The
+  instance's own type fields are read off the type the literal builds,
+  its interface's last parameter. An interpolated string is the reading
+  the checker chose for it.
 - Levels are not carried over yet: a bare `@Type` is `@Type 1`, or `@Type 2`
   for a type that stores types.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (general
-recursion, #546; sequence literals,
+recursion, #546; tensor literals,
 patterns the kernel's match does not take apart, record rows). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
@@ -175,8 +184,8 @@ definition that needs a ring law is put down to that until the elaboration
 passes the proofs (#549). `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2040 definitions
-in full and names about 850. The re-check has found one frontend gap so
+Over the examples and the library the kernel checks about 2160 definitions
+in full and names about 730. The re-check has found one frontend gap so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
 the frontend now refuses. Next: the other opaque categories by size,
 levels, then retiring `check.checker` and the scripts (#634).
