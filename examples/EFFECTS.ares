@@ -44,6 +44,11 @@ $ runState : ({} -> <State> @Int) -> @Int -> @Int = \action s0 =>
 
 $ counter : {} -> <State> @Int = let x = get {} in let _ = put (x + 1) in let y = get {} in x + y
 
+# Operations inside a literal run before it is built, left to right.
+$ Span : @Type = @struct lo hi: @Int,
+$ spans : {} -> <State> @Vec Span = [Span.{ .lo = get {}, .hi = get {} + 2 }, Span.{ 0, get {} }]
+$ widths : {} -> <State> @Int = spans {} |> \ | [a, b] => a.hi - a.lo + b.hi - b.lo | _ => 0
+
 # Value arms are patterns, with guards, over the body's result. A throw skips
 # them: the clause's value is the handler's result.
 $ Found : @Type = @union Hit: @Int, Miss: {},
@@ -62,9 +67,11 @@ $ r_exn_ok : @Int = safeDiv 84 2                                       # 42  (no
 $ r_exn_bad : @Int = safeDiv 10 0                                      # -1  (throw, no resume)
 $ r_gen : @Int = sumGen gen3                                           # 42  (10 + 20 + 12)
 $ r_state : @Int = runState counter 10                                 # 21 (x=10, put 11, y=11)
+$ r_widths : @Int = runState widths 10                                 # 12 (2 + 10)
 $ r_lookup : @Int = lookup 21 + lookup 500 + lookup 0 + lookup (0 - 5) # 42 + 100 - 1 - 2
 
 # Force-evaluate results for the combined test runner (pass = no fault).
-$ test : @Int = r_exn_ok; r_exn_bad; r_gen; r_state; if r_lookup == 139 => 0 else 1
+$ test : @Int =
+    r_exn_ok; r_exn_bad; r_gen; r_state; if r_lookup == 139 && r_widths == 12 => 0 else 1
 
 $ !assert (test == 0) "EFFECTS: a check failed"

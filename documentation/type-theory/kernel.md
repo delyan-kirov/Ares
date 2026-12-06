@@ -192,12 +192,23 @@ decided:
   its projections; and an argument the checker promoted (`f {1, 2}`) the
   record of its components. A binder that takes its value apart, a
   signature's record parameter included, is a case tree of one row.
+- A sized tensor `@Tensor n a` is a postulated machine type, and a literal
+  expected as one is built from two postulates, `@Tensor.nil` at size `0`
+  and `@Tensor.cons` from size `n` to `n + 1`, so the kernel computes its
+  size; a range expected as a tensor is the literal of its elements. An
+  index `t.[i]` is the `@IIndex` instance's field, the instance's own
+  fields solved from the site's type through the interface's one field.
+- A C-layout struct (`@struct @extern "C"`) is an inductive as any other
+  struct is: its layout is the runtime's business. A C union is not.
+- A `let` stays transparent in types, as in the frontend: inside a type,
+  `n` after `let n = 3` is the size `3`, and `b` after `let b = n < 4` the
+  prelude's `3 < 4`, though the `let` binds an `@Int` and a `Bool`.
 - Levels are not carried over yet: a bare `@Type` is `@Type 1`, or `@Type 2`
   for a type that stores types.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (general
-recursion, #546; tensor literals and patterns,
+recursion, #546; tensor patterns and slices,
 string pieces of `++` patterns). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
@@ -208,8 +219,8 @@ convert: a struct the frontend's bridge equates with a record away from an
 argument, and effect rows ordered differently inside a type. `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2340 definitions
-in full and names about 540. The re-check has found one frontend gap so
+Over the examples and the library the kernel checks about 2400 definitions
+in full and names about 490. The re-check has found one frontend gap so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
 the frontend now refuses. Next: the other opaque categories by size,
 levels, then retiring `check.checker` and the scripts (#634).

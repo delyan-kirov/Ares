@@ -765,7 +765,7 @@ impl<'a> Checker<'a> {
     /// each value with the field in declaration order and recording the site so
     /// lowering wraps the value into a name-keyed record.
     /// Record `t` as `e`'s type, when types are recorded.
-    fn record_expr_type(&mut self, e: Aol<Expr>, t: Type) {
+    pub(super) fn record_expr_type(&mut self, e: Aol<Expr>, t: Type) {
         if let Some(map) = self.expr_types.as_mut() {
             map.insert(e, t);
         }

@@ -1164,6 +1164,9 @@ impl<'a> Checker<'a> {
                        CORE declares it as a one-field `@struct`"
             ));
         };
+        // The head's type is the method's, which the kernel's re-check reads
+        // to solve the instance's own fields.
+        self.record_expr_type(head, method);
         if let Some(want) = expected {
             let save = self.unifier.save();
             let mut result = Ok(method);
