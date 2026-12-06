@@ -590,3 +590,80 @@ fn a_match_refuses_what_it_cannot_lower() {
     reject(&format!("{NAT_VEC}$ f : Nat -> Nat = \\ | Nat.Zero => Nat.Zero\n"), "does not cover `Nat.Succ`");
     reject(&format!("{NAT_VEC}$ f : Nat -> Nat = \\ | Nat.Odd => Nat.Zero | _ => Nat.Zero\n"), "has no constructor `Odd`");
 }
+
+// See Note [Mutual inductive types].
+const FOREST: &str = r"
+$ Tree : (a: @Type 1) -> @Type 1 = @union Node: {label: a, kids: Forest a}
+$ Forest : (a: @Type 1) -> @Type 1 = @union Nil: {}, Cons: {t: Tree a, f: Forest a}
+";
+
+#[test]
+fn mutual_blocks_have_a_recursor_per_member() {
+    let sig = accept(&format!("{NAT}{FOREST}"));
+    let elim = sig.lookup("Forest.elim").unwrap();
+    let ty = crate::term::TermDisplay {
+        sig: &sig,
+        names: &[],
+        level_names: &sig.global(elim).level_params,
+        term: &sig.global(elim).ty,
+    }
+    .to_string();
+    assert_eq!(
+        ty,
+        "(a: @Type 1) -> (motive_Tree: Tree a -> @Type m) -> (motive_Forest: Forest a -> @Type m2) \
+         -> ((label: a) -> (kids: Forest a) -> motive_Forest kids -> motive_Tree Tree.Node.{ label, kids }) \
+         -> motive_Forest Forest.Nil \
+         -> ((t: Tree a) -> (f: Forest a) -> motive_Tree t -> motive_Forest f -> motive_Forest Forest.Cons.{ t, f }) \
+         -> (x: Forest a) -> motive_Forest x"
+    );
+}
+
+#[test]
+fn mutual_recursors_compute_through_each_other() {
+    let sig = accept(&format!(
+        r"{NAT}{FOREST}
+$ size : (a: @Type 1) -> Tree a -> Nat = \t =>
+    Tree.elim &{{.m = 1, .m2 = 1}} a (\_ => Nat) (\_ => Nat) (\_ _ n => Nat.Succ.{{ n }}) Nat.Zero (\_ _ m n => add m n) t
+$ leaf : Tree Nat = Tree.Node.{{ Nat.Zero, Forest.Nil }}
+$ three : Nat = size Nat <| Tree.Node.{{ Nat.Zero, Forest.Cons.{{ leaf, Forest.Cons.{{ leaf, Forest.Nil }} }} }}
+$ p : P three = @axiom
+$ q : P (Nat.Succ.{{ two }}) = p
+"
+    ));
+    assert_eq!(normal_form(&sig, "three").unwrap(), "Nat.Succ.{ Nat.Succ.{ Nat.Succ.{ Nat.Zero } } }");
+}
+
+#[test]
+fn a_match_on_one_member_of_a_block() {
+    accept(&format!(
+        r"{NAT}{FOREST}
+$ first : (a: @Type 1) -> a -> Forest a -> a = \d f => f |> \ | Forest.Nil => d | Forest.Cons.{{ t, _ }} => t |> \ | Tree.Node.{{ label, _ }} => label
+$ count : (a: @Type 1) -> Forest a -> Nat = \f => f |> \ | Forest.Nil => Nat.Zero | Forest.Cons.{{ _, rest }} => Nat.Succ.{{ count a rest }}
+"
+    ));
+}
+
+#[test]
+fn mutual_blocks_are_checked_as_one() {
+    reject(
+        r"
+$ A : @Type 1 = @union Mk: {b: B -> A}
+$ B : @Type 1 = @union Mk: {a: A -> B}
+",
+        "may only occur as the result of a field's type",
+    );
+    reject(
+        r"
+$ A : @Type 1 = @union Mk: {b: B}
+$ B : @Type 2 = @union Mk: {a: A}
+",
+        "must live in one universe",
+    );
+    reject(
+        r"
+$ A : (x: @Type 1) -> @Type 1 = @union Mk: {b: B x}
+$ B : (y: @Type 2) -> @Type 1 = @union Mk: {}
+",
+        "must share their parameters",
+    );
+}

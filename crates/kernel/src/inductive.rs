@@ -76,11 +76,6 @@ fn telescope(params: &[Param]) -> Vec<(Name, Term, Level)> {
     params.iter().map(|p| (p.name.clone(), (*p.ty).clone(), p.level.clone())).collect()
 }
 
-/// `D params`, with the parameters at levels `0..params` seen from `depth`.
-fn data_applied(decl: &DataDecl, levels: usize, depth: u32) -> Term {
-    data_applied_from(decl, levels, depth, 0)
-}
-
 /// `D params`, with the parameters at levels `first..first + params`.
 fn data_applied_from(decl: &DataDecl, levels: usize, depth: u32, first: u32) -> Term {
     let params = (0..decl.params.len() as u32).map(|p| var(depth, first + p));
@@ -97,7 +92,7 @@ fn data_applied_from(decl: &DataDecl, levels: usize, depth: u32, first: u32) -> 
 /// index, where `y_i` is the index the constructor states and `x_i` the
 /// index parameter. `recursive` marks the surface fields that are `D`
 /// itself; the equalities are not.
-pub fn ford(decl: &DataDecl, surface: &[Param], recursive: Vec<bool>, indices: &[Rc<Term>]) -> (Vec<Param>, Vec<bool>) {
+pub fn ford(decl: &DataDecl, surface: &[Param], recursive: Vec<Option<usize>>, indices: &[Rc<Term>]) -> (Vec<Param>, Vec<Option<usize>>) {
     let (np, u) = (decl.params.len(), decl.uniform);
     let (ni, nf) = ((np - u) as u32, surface.len() as u32);
     let mut fields: Vec<Param> = surface
@@ -118,7 +113,7 @@ pub fn ford(decl: &DataDecl, surface: &[Param], recursive: Vec<bool>, indices: &
             ty: Rc::new(Term::Eq(index.level.clone(), Rc::new(ty), Rc::new(y), Rc::new(x))),
             level: Level::Zero,
         });
-        recursive.push(false);
+        recursive.push(None);
     }
     (fields, recursive)
 }
@@ -148,7 +143,7 @@ pub fn recursive_shape(ty: &Term) -> (Vec<&Binding>, &Term) {
 
 /// The arguments after the uniform parameters in the type of recursive
 /// field `field`: the indices it is at, under its Pi binders.
-fn recursive_indices(decl: &DataDecl, ctor: &ConstructorDecl, field: usize) -> Vec<Term> {
+fn recursive_indices(uniform: usize, ctor: &ConstructorDecl, field: usize) -> Vec<Term> {
     let mut args = Vec::new();
     let mut t = recursive_shape(&ctor.surface[field].ty).1;
     while let Term::App(f, a) = t {
@@ -156,7 +151,7 @@ fn recursive_indices(decl: &DataDecl, ctor: &ConstructorDecl, field: usize) -> V
         t = f;
     }
     args.reverse();
-    args.split_off(decl.uniform)
+    args.split_off(uniform)
 }
 
 /// Move `t`, a term over the uniform parameters and the first `fields`
@@ -224,78 +219,116 @@ pub fn projection_type(decl: &DataDecl, levels: usize, index: usize, field: usiz
 
 // Algorithm [Recursor generation]
 // Rule [Data-Elim]
+// Rule [Data-Mutual]
 /// The recursor's type; `levels` counts the declaration's own level
-/// parameters, and the motive's sort is parameter `levels`.
+/// parameters, and the motives' sorts are the parameters after them, one per
+/// member of its block.
 ///
 /// ```text
 /// (params) -> (motive: (indices) -> D params indices -> @Type m) -> (methods)
 ///   -> (indices) -> (x: D params indices) -> motive indices x
 /// ```
-pub fn recursor_type(decl: &DataDecl, levels: usize) -> Term {
+///
+/// with a motive per member and the methods of every member's constructors
+/// for a mutual block. See Note [Mutual inductive types].
+pub fn recursor_type(sig: &Signature, data: DataId, levels: usize) -> Term {
+    let decl = sig.data(data);
+    let layout = sig.layout(data);
+    let block: Vec<&DataDecl> = decl.block.iter().map(|d| sig.data(*d)).collect();
+    let n = block.len() as u32;
     let u = decl.uniform as u32;
     let ni = (decl.params.len() - decl.uniform) as u32;
-    let k = decl.constructors.len() as u32;
-    let m = Level::Param(levels as u32);
+    let k = layout.methods as u32;
+    let motive_level = |j: usize| Level::Param((levels + j) as u32);
+    let m = motive_level(layout.position);
     // The major premise, named apart from the parameters and indices so the
     // type prints unambiguously.
     let mut x: Name = "x".into();
-    while decl.params.iter().any(|p| p.name == x) {
+    while block.iter().any(|d| d.params.iter().any(|p| p.name == x)) {
         x = format!("{x}2").into();
     }
     let indices = &decl.params[decl.uniform..];
 
     // `(indices) -> (x: D params indices) -> motive indices x`, under the
-    // parameters, the motive and the methods.
-    let outside = 1 + k;
+    // parameters, the motives and the methods.
+    let outside = n + k;
     let base = u + outside;
     let depth = base + ni + 1;
-    let p_var = |depth: u32| var(depth, u);
     let index_vars = |depth: u32| (0..ni).map(move |i| var(depth, base + i));
-    let applied = apply_all(Term::app(apply_all(p_var(depth), index_vars(depth)), Term::Var(0)), []);
-    let data = apply_all(
+    let applied = Term::app(apply_all(var(depth, u + layout.position as u32), index_vars(depth)), Term::Var(0));
+    let data_ty = apply_all(
         Term::Global(decl.global, own_levels(levels)),
         (0..u).map(|p| var(depth - 1, p)).chain(index_vars(depth - 1)),
     );
-    let mut rest = (pi(&x, data, decl.level.clone(), applied, m.clone()), Level::imax(&decl.level, &m));
+    let mut rest = (pi(&x, data_ty, decl.level.clone(), applied, m.clone()), Level::imax(&decl.level, &m));
     for (i, index) in indices.iter().enumerate().rev() {
         let ty = shift(&index.ty, i as Index, outside);
         let sort = Level::imax(&index.level, &rest.1);
         rest = (pi(&index.name, ty, index.level.clone(), rest.0, rest.1), sort);
     }
 
-    let methods: Vec<(Term, Level)> =
-        (0..decl.constructors.len()).map(|i| method_type(decl, levels, i, &m)).collect();
-    for (i, (method, method_level)) in methods.into_iter().enumerate().rev() {
-        let name: Name = format!("case_{}", decl.constructors[i].name).into();
+    let mut methods: Vec<(Name, Term, Level)> = Vec::new();
+    for (j, member) in block.iter().enumerate() {
+        for c in 0..member.constructors.len() {
+            let (ty, level) = method_type(&block, j, c, methods.len(), levels);
+            let tag = &member.constructors[c].name;
+            let name: Name = match n {
+                1 => format!("case_{tag}").into(),
+                _ => format!("case_{}.{tag}", sig.global(member.global).name).into(),
+            };
+            methods.push((name, ty, level));
+        }
+    }
+    for (name, method, method_level) in methods.into_iter().rev() {
         let sort = Level::imax(&method_level, &rest.1);
         rest = (pi(&name, method, method_level, rest.0, rest.1), sort);
     }
 
-    // `(P: (indices) -> D params indices -> @Type m) -> ...`.
-    let motive_target = pi(&x, data_applied(decl, levels, u + ni), decl.level.clone(), Term::Sort(m.clone()), m.succ());
-    let (motive_ty, motive_level) = pis(&telescope(indices), motive_target, Level::imax(&decl.level, &m.succ()));
-    let sort = Level::imax(&motive_level, &rest.1);
-    let with_motive = (pi(&"motive".into(), motive_ty, motive_level, rest.0, rest.1), sort);
-    pis(&telescope(&decl.params[..decl.uniform]), with_motive.0, with_motive.1).0
+    // `(P: (indices) -> D params indices -> @Type m) -> ...`, one per member.
+    for (j, member) in block.iter().enumerate().rev() {
+        let j32 = j as u32;
+        let mj = motive_level(j);
+        let own: Vec<(Name, Term, Level)> = member.params[member.uniform..]
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.name.clone(), shift(&p.ty, i as Index, j32), p.level.clone()))
+            .collect();
+        let nij = own.len() as u32;
+        let at = u + j32 + nij;
+        let args = (0..u).map(|p| var(at, p)).chain((0..nij).map(|i| var(at, u + j32 + i)));
+        let member_ty = apply_all(Term::Global(member.global, own_levels(levels)), args);
+        let motive_target = pi(&x, member_ty, member.level.clone(), Term::Sort(mj.clone()), mj.succ());
+        let (motive_ty, motive_level) = pis(&own, motive_target, Level::imax(&member.level, &mj.succ()));
+        let name: Name = match n {
+            1 => "motive".into(),
+            _ => format!("motive_{}", sig.global(member.global).name).into(),
+        };
+        let sort = Level::imax(&motive_level, &rest.1);
+        rest = (pi(&name, motive_ty, motive_level, rest.0, rest.1), sort);
+    }
+    pis(&telescope(&decl.params[..decl.uniform]), rest.0, rest.1).0
 }
 
-/// The method for constructor `index`, in the context of the parameters,
-/// the motive and the methods before it:
-/// `(fields) -> (motive ys f for each recursive field f: D params ys) -> motive indices D.Tag.{ fields }`.
-fn method_type(decl: &DataDecl, levels: usize, index: usize, m: &Level) -> (Term, Level) {
+/// The method for constructor `index` of member `member` of `block`, the
+/// `method`th of all, in the context of the parameters, the motives and the
+/// methods before it:
+/// `(fields) -> (motive ys f for each recursive field f: D params ys) -> motive indices D.Tag.{ fields }`,
+/// where each hypothesis is at the motive of the member its field is.
+fn method_type(block: &[&DataDecl], member: usize, index: usize, method: usize, levels: usize) -> (Term, Level) {
+    let decl = block[member];
     let ctor = &decl.constructors[index];
     let u = decl.uniform as u32;
-    let outside = 1 + index as u32;
+    let outside = (block.len() + method) as u32;
     let base = u + outside;
-    let p_level = u;
+    let motive_level = |j: usize| Level::Param((levels + j) as u32);
     let mut binders: Vec<(Name, Term, Level)> = Vec::new();
     for (f, field) in ctor.surface.iter().enumerate() {
         // A field's type was checked over the parameters and earlier fields;
-        // here the motive and earlier methods sit between them.
+        // here the motives and earlier methods sit between them.
         binders.push((field.name.clone(), shift(&field.ty, f as Index, outside), field.level.clone()));
     }
     let nf = ctor.surface.len() as u32;
-    for (f, _) in ctor.recursive.iter().take(ctor.surface.len()).enumerate().filter(|(_, r)| **r) {
+    for (f, p) in ctor.recursive.iter().take(ctor.surface.len()).enumerate().filter_map(|(f, r)| r.map(|p| (f, p))) {
         // `(a: A) -> P ys (f a)`, under the field's own Pi binders `a`.
         let depth = base + binders.len() as u32;
         let branches = recursive_shape(&ctor.surface[f].ty).0;
@@ -305,9 +338,9 @@ fn method_type(decl: &DataDecl, levels: usize, index: usize, m: &Level) -> (Term
             .enumerate()
             .map(|(i, b)| (b.name.clone(), relocate(&b.dom, u, f as u32, base, depth, i as u32), b.dom_level.clone()))
             .collect();
-        let ys = recursive_indices(decl, ctor, f).into_iter().map(|y| relocate(&y, u, f as u32, base, depth, k));
+        let ys = recursive_indices(decl.uniform, ctor, f).into_iter().map(|y| relocate(&y, u, f as u32, base, depth, k));
         let branch = apply_all(var(depth + k, base + f as u32), (0..k).map(|i| Term::Var(k - 1 - i)));
-        let (hypothesis, level) = pis(&doms, Term::app(apply_all(var(depth + k, p_level), ys), branch), m.clone());
+        let (hypothesis, level) = pis(&doms, Term::app(apply_all(var(depth + k, u + p as u32), ys), branch), motive_level(p));
         binders.push((format!("ih_{}", ctor.surface[f].name).into(), hypothesis, level));
     }
     let depth = base + binders.len() as u32;
@@ -315,8 +348,8 @@ fn method_type(decl: &DataDecl, levels: usize, index: usize, m: &Level) -> (Term
     let fields = (0..nf).map(|f| var(depth, base + f));
     let value = apply_all(Term::Global(ctor.global, own_levels(levels)), params.chain(fields));
     let ys = ctor.indices.iter().map(|y| relocate(y, u, nf, base, depth, 0));
-    let result = Term::app(apply_all(var(depth, p_level), ys), value);
-    pis(&binders, result, m.clone())
+    let result = Term::app(apply_all(var(depth, u + member as u32), ys), value);
+    pis(&binders, result, motive_level(member))
 }
 
 // ## Values of the generated globals
@@ -356,7 +389,7 @@ pub struct ConstructorVal {
 }
 
 /// The recursor's arguments before the major premise: the parameters, the
-/// motive and the methods.
+/// motives and the methods, then the indices.
 pub struct RecursorArgs {
     pub data: DataId,
     pub levels: Rc<[Level]>,
@@ -365,13 +398,26 @@ pub struct RecursorArgs {
 
 impl RecursorArgs {
     pub fn motive(&self, sig: &Signature) -> &Val {
-        &self.args[sig.data(self.data).uniform]
+        &self.args[sig.data(self.data).uniform + sig.layout(self.data).position]
+    }
+
+    /// The parameters, the motives and the methods, which every recursor
+    /// of the block takes alike.
+    fn shared<'a>(&'a self, sig: &Signature) -> &'a [Val] {
+        let layout = sig.layout(self.data);
+        &self.args[..sig.data(self.data).uniform + layout.members + layout.methods]
+    }
+
+    /// The method for constructor `index` of the declaration.
+    fn method(&self, sig: &Signature, index: usize) -> &Val {
+        let layout = sig.layout(self.data);
+        &self.args[sig.data(self.data).uniform + layout.members + layout.first_method + index]
     }
 
     /// The indices the major premise is at.
     pub fn indices(&self, sig: &Signature) -> &[Val] {
-        let decl = sig.data(self.data);
-        &self.args[decl.uniform + 1 + decl.constructors.len()..]
+        let layout = sig.layout(self.data);
+        &self.args[sig.data(self.data).uniform + layout.members + layout.methods..]
     }
 
     /// `P indices major`, the type of the recursor's result.
@@ -486,8 +532,15 @@ pub fn canonical(sig: &Signature, data: DataId, index: usize, levels: Rc<[Level]
 pub fn recursor_value(sig: &Signature, data: DataId, levels: Rc<[Level]>) -> Val {
     let decl = sig.data(data);
     let mut names: Vec<Name> = decl.params[..decl.uniform].iter().map(|p| p.name.clone()).collect();
-    names.push("motive".into());
-    names.extend(decl.constructors.iter().map(|c| Name::from(format!("case_{}", c.name))));
+    for member in decl.block.iter() {
+        names.push(match decl.block.len() {
+            1 => "motive".into(),
+            _ => format!("motive_{}", sig.global(sig.data(*member).global).name).into(),
+        });
+    }
+    for member in decl.block.iter() {
+        names.extend(sig.data(*member).constructors.iter().map(|c| Name::from(format!("case_{}", c.name))));
+    }
     names.extend(decl.params[decl.uniform..].iter().map(|p| p.name.clone()));
     names.push("x".into());
     let done = Rc::new(move |sig: &Signature, mut args: Vec<Val>| {
@@ -515,16 +568,21 @@ pub fn iota(sig: &Signature, rec: Rc<RecursorArgs>, major: Val) -> Val {
             let ctor = &decl.constructors[c.index];
             let (u, nf) = (decl.uniform, ctor.surface.len());
             let fields = &c.fields[..nf];
-            let method = rec.args[u + 1 + c.index].clone();
+            let method = rec.method(sig, c.index).clone();
             let applied = fields.iter().fold(method, |f, a| apply(sig, f, a.clone()));
-            let methods = &rec.args[..u + 1 + decl.constructors.len()];
-            let result = (0..nf).filter(|f| ctor.recursive[*f]).fold(applied, |f, r| apply(sig, f, hypothesis(sig, &rec, &c, r)));
+            let result = (0..nf)
+                .filter_map(|f| ctor.recursive[f].map(|p| (f, p)))
+                .fold(applied, |f, (r, p)| apply(sig, f, hypothesis(sig, &rec, &c, r, p)));
             if decl.uniform == decl.params.len() {
                 return result;
             }
             // Rule [Data-Ford]
             let own = canonical(sig, c.data, c.index, c.levels.clone(), c.params[..u].to_vec(), fields.to_vec());
-            let own_rec = RecursorArgs { data: rec.data, levels: rec.levels.clone(), args: methods.iter().cloned().chain(own.params[u..].iter().cloned()).collect() };
+            let own_rec = RecursorArgs {
+                data: rec.data,
+                levels: rec.levels.clone(),
+                args: rec.shared(sig).iter().cloned().chain(own.params[u..].iter().cloned()).collect(),
+            };
             let from = own_rec.result_type(sig, Val::Constructor(Rc::new(own)));
             let to = rec.result_type(sig, Val::Constructor(c.clone()));
             cast(sig, from, to, Val::Irrelevant, result)
@@ -536,30 +594,30 @@ pub fn iota(sig: &Signature, rec: Rc<RecursorArgs>, major: Val) -> Val {
         Val::Nat(n) => {
             let zero = iota(sig, rec.clone(), Val::Constructor(numeral_constructor(sig, 0)));
             let succ = numeral_constructor(sig, 1);
-            let method = &rec.args[sig.data(rec.data).uniform + 1 + succ.index];
+            let method = rec.method(sig, succ.index);
             (0..n).fold(zero, |below, k| apply(sig, apply(sig, method.clone(), Val::Nat(k)), below))
         }
         _ => unreachable!("the recursor's major premise is not a value of its type"),
     }
 }
 
-/// The induction hypothesis for recursive field `field` of `c`: the
-/// recursor on it, or for `f: (a: A) -> D params ys` the function
-/// `\a => D.elim ... ys (f a)`.
-fn hypothesis(sig: &Signature, rec: &Rc<RecursorArgs>, c: &Rc<ConstructorVal>, field: usize) -> Val {
+/// The induction hypothesis for recursive field `field` of `c`, a member
+/// at position `member` of the block: that member's recursor on it, or for
+/// `f: (a: A) -> D params ys` the function `\a => D.elim ... ys (f a)`.
+fn hypothesis(sig: &Signature, rec: &Rc<RecursorArgs>, c: &Rc<ConstructorVal>, field: usize, member: usize) -> Val {
     let decl = sig.data(rec.data);
     let ctor = &decl.constructors[c.index];
     let names: Rc<[Name]> = recursive_shape(&ctor.surface[field].ty).0.iter().map(|b| b.name.clone()).collect();
-    let ys = Rc::new(recursive_indices(decl, ctor, field));
+    let ys = Rc::new(recursive_indices(decl.uniform, ctor, field));
+    let target = decl.block[member];
     let (rec, c) = (rec.clone(), c.clone());
     let done = Rc::new(move |sig: &Signature, branch: Vec<Val>| {
-        let decl = sig.data(rec.data);
-        let u = decl.uniform;
+        let u = sig.data(rec.data).uniform;
         let env = c.params[..u].iter().chain(&c.fields[..field]).chain(&branch);
         let env = env.fold(Env::with_levels(c.levels.clone()), |env, v| env.extend(v.clone()));
-        let mut args = rec.args[..u + 1 + decl.constructors.len()].to_vec();
+        let mut args = rec.shared(sig).to_vec();
         args.extend(ys.iter().map(|y| eval(sig, &env, y)));
-        let inner = RecursorArgs { data: rec.data, levels: rec.levels.clone(), args };
+        let inner = RecursorArgs { data: target, levels: rec.levels.clone(), args };
         let major = branch.into_iter().fold(c.fields[field].clone(), |f, a| apply(sig, f, a));
         iota(sig, Rc::new(inner), major)
     });

@@ -201,6 +201,12 @@ fn the_kernel_states_c_layout_structs() {
     assert_checked(&[("library/ARESxASYNC.ares", &["PollFd", "pollfd", "poll_now"])]);
 }
 
+#[test]
+fn the_kernel_states_types_that_recurse_through_each_other() {
+    // `Wrapped` holds a `Box`, which holds a `Wrapped`: one mutual block.
+    assert_checked(&[("examples/RECORD_UPDATE.ares", &["Wrapped", "Box", "unwrap", "chk_payload_e"])]);
+}
+
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
 fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {

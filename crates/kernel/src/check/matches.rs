@@ -96,7 +96,12 @@ impl Checker<'_> {
         let m = self.sort_of(ctx, expected, span)?;
         let motive = self.motive(ctx, expected, &decl.params[u..].iter().map(|p| p.name.clone()).collect::<Vec<_>>(), &indices, scrut_level);
 
-        let levels: Rc<[crate::level::Level]> = data.levels.iter().cloned().chain(std::iter::once(m)).collect();
+        // See Note [Mutual inductive types]: the other members of the block
+        // get the motive `\is x => @Top` and methods that return `@tt`.
+        let layout = self.sig.layout(data.data);
+        let block = decl.block.clone();
+        let motives = (0..layout.members).map(|j| if j == layout.position { m.clone() } else { crate::level::Level::Zero });
+        let levels: Rc<[crate::level::Level]> = data.levels.iter().cloned().chain(motives).collect();
         let mut ty = crate::nbe::global_type(&self.sig, decl.recursor, levels.clone());
         let mut term = Term::Global(decl.recursor, levels);
         let push = |ty: &mut Val, term: &mut Term, arg: Term, val: Val| {
@@ -107,17 +112,34 @@ impl Checker<'_> {
         for p in &data.params[..u] {
             push(&mut ty, &mut term, quote(&self.sig, depth, p), p.clone());
         }
-        let motive_val = self.eval(ctx, &motive);
-        push(&mut ty, &mut term, motive, motive_val);
+        for (j, &member) in block.iter().enumerate() {
+            let motive = if j == layout.position {
+                motive.clone()
+            } else {
+                let indices = self.sig.data(member).params.len() - u;
+                (0..=indices).fold(Term::Top, |body, _| Term::Lam("_".into(), None, Rc::new(body)))
+            };
+            let motive_val = self.eval(ctx, &motive);
+            push(&mut ty, &mut term, motive, motive_val);
+        }
 
         let params: Vec<Name> = ctx.names.clone();
         let used = self.arms_by_constructor(&name, &decl, arms)?;
-        for (index, ctor) in decl.constructors.iter().enumerate() {
-            let Val::Pi(pi) = ty.force(&self.sig).clone() else { unreachable!("a recursor takes a method per constructor") };
-            let method = self.method(ctx, &name, ctor, &used[index], arms, span, scrut, scrut_level, &indices, &params)?;
-            let method = self.check(ctx, &method, &pi.dom)?;
-            let val = self.eval(ctx, &method);
-            push(&mut ty, &mut term, method, val);
+        for (j, &member) in block.iter().enumerate() {
+            let other = self.sig.data(member).clone();
+            for (index, ctor) in other.constructors.iter().enumerate() {
+                let Val::Pi(pi) = ty.force(&self.sig).clone() else { unreachable!("a recursor takes a method per constructor") };
+                let method = if j == layout.position {
+                    self.method(ctx, &name, ctor, &used[index], arms, span, scrut, scrut_level, &indices, &params, layout.position)?
+                } else {
+                    let binders = ctor.surface.len() + ctor.recursive.iter().filter(|r| r.is_some()).count();
+                    let tt = Raw { kind: RawKind::Prim(crate::syntax::Primitive::Tt, Vec::new()), span };
+                    (0..binders).fold(tt, |b, _| Raw { kind: RawKind::Lam("_".into(), None, Box::new(b)), span })
+                };
+                let method = self.check(ctx, &method, &pi.dom)?;
+                let val = self.eval(ctx, &method);
+                push(&mut ty, &mut term, method, val);
+            }
         }
         for v in &data.params[u..] {
             push(&mut ty, &mut term, quote(&self.sig, depth, v), v.clone());
@@ -200,6 +222,7 @@ impl Checker<'_> {
         scrut_level: Option<Lvl>,
         indices: &[Lvl],
         params: &[Name],
+        position: usize,
     ) -> Result<Raw> {
         let arm = &arms[arm];
         let n = ctor.surface.len();
@@ -230,7 +253,10 @@ impl Checker<'_> {
                 }
             }
         }
-        let recursive: Vec<usize> = (0..n).filter(|&f| ctor.recursive[f]).collect();
+        // A hypothesis on a field of another member of the block is at that
+        // member's motive, `@Top`; only those on the matched type's own are
+        // recursive calls. See Note [Mutual inductive types].
+        let recursive: Vec<usize> = (0..n).filter(|&f| ctor.recursive[f].is_some()).collect();
         let hypotheses: Vec<Name> = recursive.iter().map(|f| format!("#ih{f}").into()).collect();
         let rec = Recursion {
             global: &ctx.item,
@@ -240,7 +266,7 @@ impl Checker<'_> {
             fields: recursive
                 .iter()
                 .zip(&hypotheses)
-                .filter(|(f, _)| &*binders[**f] != "_")
+                .filter(|(f, _)| &*binders[**f] != "_" && ctor.recursive[**f] == Some(position))
                 .map(|(f, h)| (binders[*f].clone(), h.clone()))
                 .collect(),
         };

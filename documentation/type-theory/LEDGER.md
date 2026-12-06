@@ -225,6 +225,7 @@ reported for it (#582, Note [The axiom report is complete] in
 | Data-Ctor | Dyb94, PLT25 | PLT25 Section 4.1; Dyb94 not checked | published | PLT25 Consistency, Lean Consistency | - | yes |
 | Data-Elim | Dyb94 | not checked: not vendored | published | Lean Consistency | - | yes |
 | Data-Iota | Dyb94 | not checked: not vendored | published | Lean Consistency | - | yes |
+| Data-Mutual | Lean4-inductive | inductive.cpp:229-283, the types of a mutual declaration share their parameters and universe; inductive.cpp:619-700, one motive per type and the minor premises of every type's constructors in each recursor; here each motive has its own level | deviation | - | #634 | yes |
 | Positivity-Restricted | Dyb94 | not checked: not vendored; the kernel admits no nested occurrences | deviation | Lean Consistency | #467 | yes |
 | Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency | #467 | yes |
 | Quot-Form | PT22 | Section 4.1, A/(R, Rr, Rs, Rt) | published | PT22 Quotients, Lean Consistency | - | yes |
@@ -267,6 +268,12 @@ How the deviations differ from their sources:
   are that witness too.
 - **Positivity-Restricted.** A restriction of the schema, not an extension:
   no nested occurrences such as `List (D params)`.
+- **Data-Mutual.** Lean's mutual declarations, with one change: each
+  member's motive has a level of its own where Lean's share one, so a match
+  on one member gives the others the motive `\_ => @Top` whatever the
+  match's own type (Note [Mutual inductive types]). The set model takes each
+  motive as an arbitrary family whatever its universe, so the change adds no
+  case to it; the Lean model has no mutual declarations yet.
 
 The Frontend rows are the frontend checker's universe rules, which the
 kernel checks again for what it reads (Note [Declaration levels] in

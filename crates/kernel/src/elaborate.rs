@@ -17,6 +17,8 @@
 //! * A union is an inductive type, with its `&` fields leading each
 //!   constructor's fields. A struct is a one-constructor inductive, `D.@mk`,
 //!   with a global `D.f` per field that projects it, so `e.f` is `D.f ps e`.
+//!   Types that use each other are one mutual block.
+//!   See Note [Types that recurse through each other].
 //! * A match is the kernel's match, which it lowers to the recursor.
 //! * An effectful arrow `A -> <r> B` is `A -> @Comp r B`, a computation the
 //!   kernel never runs. See Note [Effects as opaque computations].
@@ -71,7 +73,7 @@ use frontend::{
 use utilities::{Aol, Code, Diagnostic, Span, StrId};
 
 use crate::check::Items;
-use crate::syntax::{Item, ItemBody, Primitive, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern};
+use crate::syntax::{Item, ItemBody, Primitive, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern, walk_raw};
 use crate::term::Name;
 
 /// One parsed file of the compilation and the checker that checked it. A
@@ -181,6 +183,40 @@ struct Data {
     /// Whether it has indices, which a match refines.
     indexed: bool,
 }
+
+/// A declared type, elaborated but not yet given to the kernel.
+struct Prepared {
+    key: Key,
+    span: Span,
+    /// Its signature, which ends in a universe the declaration sets.
+    ty: Raw,
+    params: Vec<StrId>,
+    ctors: Vec<RawConstructor>,
+    /// The universe its declaration states, or else the least one that holds
+    /// its fields.
+    stated: Option<u32>,
+    least: u32,
+    variants: Vec<(StrId, usize, Vec<Option<StrId>>)>,
+    indexed: bool,
+    /// A struct's fields, for its projections.
+    fields: Option<Vec<StrId>>,
+}
+
+// Note [Types that recurse through each other]
+//
+// Types that mention each other, as `Expr` and `Stmt` do, are one mutual
+// block in the kernel. The frontend declares them apart, so the blocks are found while elaborating, as
+// Tarjan's algorithm finds strongly connected components: `stack` holds the
+// definitions being elaborated, and a type whose fields use a type still on
+// it, with only types between them, records that type's position as its
+// `low`. A type finished with a `low` below its own position is prepared
+// and left `waiting`, its `low` passed to the type below it; the type at
+// that `low` is the block's first, and once its own fields are done it
+// declares itself with every type prepared since it started. A use of a
+// waiting type joins the block too, as a use of a type on the stack does.
+// The members share the least universe that holds all of them; one that
+// states another is not declared. If the block fails, each member does.
+// See Note [Mutual inductive types].
 
 // Note [The checker's types in refining arms]
 //
@@ -296,6 +332,18 @@ struct Elab<'c, 'a, 's> {
     /// See Note [Recursion assumed to terminate].
     assumed: HashMap<Key, bool>,
     rejected: HashMap<Key, Diagnostic>,
+    /// The definitions being elaborated, outermost first.
+    stack: Vec<Key>,
+    /// For a type on `stack`, the lowest position on it of a type it
+    /// reaches through the types it uses, when that is below its own.
+    /// See Note [Types that recurse through each other].
+    low: HashMap<Key, usize>,
+    /// Types prepared to be declared with a type below them on `stack`, in
+    /// the order they were finished.
+    parts: Vec<Prepared>,
+    /// Each type in `parts`, and the position on `stack` of the type it
+    /// recurses through.
+    waiting: HashMap<Key, usize>,
     report: Report,
     /// The unit whose definitions are reported.
     root: usize,
@@ -495,6 +543,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             pending: HashMap::new(),
             assumed: HashMap::new(),
             rejected: HashMap::new(),
+            stack: Vec::new(),
+            low: HashMap::new(),
+            parts: Vec::new(),
+            waiting: HashMap::new(),
             report: Report::default(),
             root,
             fresh: 0,
@@ -529,6 +581,20 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 return Ok((*k).into());
             }
         }
+        // See Note [Types that recurse through each other].
+        let reached = match (self.waiting.get(&key), self.state.get(&key)) {
+            (Some(&p), _) => Some(p),
+            (None, Some(State::Busy)) if self.is_type(key) => self.stack.iter().position(|k| *k == key),
+            _ => None,
+        };
+        if let Some(p) = reached {
+            if self.stack[p..].iter().all(|k| self.is_type(*k)) {
+                let top = *self.stack.last().expect("a use is inside a definition");
+                let low = self.low.entry(top).or_insert(p);
+                *low = (*low).min(p);
+                return Ok(Self::kernel_name(key));
+            }
+        }
         match self.state.get(&key) {
             Some(State::Ready(name)) => return Ok(name.clone()),
             Some(State::Failed(why)) => return Err(why.clone()),
@@ -553,12 +619,20 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             return Err(format!("`{}.{}` is a compiler builtin", key.0, key.1));
         };
         self.state.insert(key, State::Busy);
+        self.stack.push(key);
         let done = self.elaborate(key, unit, item, span);
+        self.stack.pop();
+        self.low.remove(&key);
         match &done {
             Ok(name) => self.state.insert(key, State::Ready(name.clone())),
             Err(why) => self.state.insert(key, State::Failed(why.clone())),
         };
         done
+    }
+
+    /// Whether `key` declares a type: a struct or a union.
+    fn is_type(&self, key: Key) -> bool {
+        matches!(self.index.get(&key), Some((_, AstItem::Struct { .. } | AstItem::Union { .. }, _)))
     }
 
     fn kernel_name(key: Key) -> Name {
@@ -665,13 +739,17 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     return Err("a C union, whose members share their storage".into());
                 }
                 let fields: Vec<(StrId, Aol<Ty>)> = self.ast().slice(*fields).iter().map(|f| (f.name, f.ty)).collect();
-                self.structure(key, span, *sig, &fields, &scope)
+                let mark = self.parts.len();
+                let prepared = self.structure(key, span, *sig, &fields, &scope);
+                self.declare(key, prepared, mark)
             }
             AstItem::Union { sig, variants, splices, .. } => {
                 if !self.ast().slice(*splices).is_empty() {
                     return Err("a union with `!` entries".into());
                 }
-                self.union(key, span, *sig, self.ast().slice(*variants), &scope)
+                let mark = self.parts.len();
+                let prepared = self.union(key, span, *sig, self.ast().slice(*variants), &scope);
+                self.declare(key, prepared, mark)
             }
             AstItem::Effect { sig, .. } => self.effect(key, span, *sig, &scope),
             _ => unreachable!("only named items are indexed"),
@@ -1118,8 +1196,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         matches!(&head.kind, RawKind::Var(n, _) if self.data.values().any(|d| d.name == *n && d.level > 1))
     }
 
-    fn structure(&mut self, key: Key, span: Span, sig: Aol<Ty>, fields: &[(StrId, Aol<Ty>)], scope: &Scope) -> Out<Name> {
-        let name = Self::kernel_name(key);
+    fn structure(&mut self, key: Key, span: Span, sig: Aol<Ty>, fields: &[(StrId, Aol<Ty>)], scope: &Scope) -> Out<Prepared> {
         let (ty, params, stated) = self.data_signature(sig, scope)?;
         let inner = scope.with(params.iter().copied());
         let mut raws: Vec<(Name, Raw)> = Vec::new();
@@ -1129,19 +1206,113 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             raws.push((f.as_str().into(), r));
             field_scope.push(*f);
         }
-        let level = stated.unwrap_or_else(|| if raws.iter().any(|(_, r)| self.stores_types(r)) { 2 } else { 1 });
-        let ctor = RawConstructor { name: STRUCT_TAG.into(), span, fields: raws.clone(), result: None };
-        let item = Item { name: name.clone(), span, level_params: Vec::new(), ty: Self::at_level(ty.clone(), level), body: ItemBody::Data(vec![ctor]) };
-        self.emit(item).map_err(|d| self.type_rejected(key, d))?;
-        self.data.insert(key, Data {
-            name: name.clone(),
+        let least = if raws.iter().any(|(_, r)| self.stores_types(r)) { 2 } else { 1 };
+        Ok(Prepared {
+            key,
+            span,
+            ty,
+            params,
+            ctors: vec![RawConstructor { name: STRUCT_TAG.into(), span, fields: raws, result: None }],
+            stated,
+            least,
             variants: vec![(StrId::intern(STRUCT_TAG), 0, fields.iter().map(|(f, _)| Some(*f)).collect())],
-            level,
             indexed: false,
-        });
-        // `D.f : (params) -> D params -> F`, by a match, for each field
-        // whose type mentions no earlier field.
-        let field_names: Vec<StrId> = fields.iter().map(|(f, _)| *f).collect();
+            fields: Some(fields.iter().map(|(f, _)| *f).collect()),
+        })
+    }
+
+    /// Declare a prepared type, alone or as the first of the mutual block
+    /// of the types prepared since `mark`; or leave it waiting for the type
+    /// it recurses through. See Note [Types that recurse through each other].
+    fn declare(&mut self, key: Key, prepared: Out<Prepared>, mark: usize) -> Out<Name> {
+        let name = Self::kernel_name(key);
+        let prepared = match prepared {
+            Ok(p) => p,
+            Err(why) => {
+                self.abandon(mark, &why);
+                return Err(why);
+            }
+        };
+        let at = self.stack.iter().position(|k| *k == key).expect("a type being declared is on the stack");
+        let low = self.low.remove(&key).unwrap_or(at);
+        if low < at {
+            let below = self.stack[at - 1];
+            let entry = self.low.entry(below).or_insert(low);
+            *entry = (*entry).min(low);
+            self.waiting.insert(key, low);
+            self.parts.push(prepared);
+            return Ok(name);
+        }
+        let mut block = vec![prepared];
+        block.extend(self.parts.drain(mark..));
+        for p in &block {
+            self.waiting.remove(&p.key);
+        }
+        let stated: Vec<u32> = block.iter().filter_map(|p| p.stated).collect();
+        let level = match stated.first() {
+            Some(&l) if stated.iter().any(|s| *s != l) => {
+                let why = "a type of a mutual block whose members state different universes".to_string();
+                self.fail_block(&block, &why);
+                return Err(why);
+            }
+            Some(&l) => l,
+            None => block.iter().map(|p| p.least).max().unwrap_or(1),
+        };
+        for p in &block {
+            self.data.insert(p.key, Data { name: Self::kernel_name(p.key), variants: p.variants.clone(), level, indexed: p.indexed });
+        }
+        let items: Vec<Item> = block
+            .iter()
+            .map(|p| Item {
+                name: Self::kernel_name(p.key),
+                span: p.span,
+                level_params: Vec::new(),
+                ty: Self::at_level(p.ty.clone(), level),
+                body: ItemBody::Data(p.ctors.clone()),
+            })
+            .collect();
+        if let Err(d) = self.items.check_block(&items) {
+            for p in &block {
+                self.data.remove(&p.key);
+            }
+            let why = self.type_rejected(key, d);
+            self.fail_block(&block, &why);
+            return Err(why);
+        }
+        for p in &block[1..] {
+            self.state.insert(p.key, State::Ready(Self::kernel_name(p.key)));
+        }
+        for p in &block {
+            if let Some(fields) = &p.fields {
+                self.projections(p, fields)?;
+            }
+        }
+        Ok(name)
+    }
+
+    /// The types prepared since `mark` are not declared, for `why`.
+    fn abandon(&mut self, mark: usize, why: &str) {
+        let parts: Vec<Prepared> = self.parts.drain(mark.min(self.parts.len())..).collect();
+        for p in &parts {
+            self.waiting.remove(&p.key);
+        }
+        self.fail_block(&parts, why);
+    }
+
+    fn fail_block(&mut self, block: &[Prepared], why: &str) {
+        for p in block {
+            if !self.stack.contains(&p.key) {
+                self.state.insert(p.key, State::Failed(why.to_string()));
+            }
+        }
+    }
+
+    /// `D.f : (params) -> D params -> F`, by a match, for each field of a
+    /// struct whose type mentions no earlier field.
+    fn projections(&mut self, p: &Prepared, field_names: &[StrId]) -> Out<()> {
+        let (key, span, ty, params) = (p.key, p.span, &p.ty, &p.params);
+        let name = Self::kernel_name(key);
+        let raws = &p.ctors[0].fields;
         for (j, (f, field_ty)) in raws.iter().enumerate() {
             if field_names[..j].iter().any(|earlier| self.raw_mentions(field_ty, earlier.as_str())) {
                 continue;
@@ -1149,7 +1320,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             let value: Name = "#s".into();
             let applied = params.iter().fold(var(&name, span), |acc, p| app(acc, var(p.as_str(), span)));
             let proj_ty = Self::replace_result(ty.clone(), raw(RawKind::Pi(value.clone(), Box::new(applied), Box::new(field_ty.clone())), span));
-            let binders: Vec<Name> = (0..fields.len()).map(|i| format!("#f{i}").into()).collect();
+            let binders: Vec<Name> = (0..raws.len()).map(|i| format!("#f{i}").into()).collect();
             let arm = RawArm {
                 pattern: RawPattern::Ctor { data: Some(name.clone()), tag: STRUCT_TAG.into(), fields: binders.iter().map(|b| (None, b.clone())).collect() },
                 body: var(&binders[j], span),
@@ -1165,7 +1336,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             let proj = Item { name: format!("{name}.{f}").into(), span, level_params: Vec::new(), ty: proj_ty, body: ItemBody::Definition(body) };
             self.emit(proj).map_err(|d| self.type_rejected(key, d))?;
         }
-        Ok(name)
+        Ok(())
     }
 
     /// `ty`, a declaration's signature, with its final universe replaced.
@@ -1186,8 +1357,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         found
     }
 
-    fn union(&mut self, key: Key, span: Span, sig: Aol<Ty>, variants: &[frontend::VariantDecl], scope: &Scope) -> Out<Name> {
-        let name = Self::kernel_name(key);
+    fn union(&mut self, key: Key, span: Span, sig: Aol<Ty>, variants: &[frontend::VariantDecl], scope: &Scope) -> Out<Prepared> {
         let (ty, params, stated) = self.data_signature(sig, scope)?;
         let inner = scope.with(params.iter().copied());
         let mut ctors = Vec::new();
@@ -1221,22 +1391,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             ctors.push(RawConstructor { name: v.tag.as_str().into(), span: v.tag_span, fields, result });
             shapes.push((v.tag, ctx_count, payload));
         }
-        let level = stated.unwrap_or_else(|| {
-            if ctors.iter().flat_map(|c| &c.fields).any(|(_, r)| self.stores_types(r)) {
-                2
-            } else {
-                1
-            }
-        });
-        // Registered first: a constructor's fields may mention the type itself.
+        let least = if ctors.iter().flat_map(|c| &c.fields).any(|(_, r)| self.stores_types(r)) { 2 } else { 1 };
         let indexed = variants.iter().any(|v| v.result.is_some());
-        self.data.insert(key, Data { name: name.clone(), variants: shapes, level, indexed });
-        let item = Item { name: name.clone(), span, level_params: Vec::new(), ty: Self::at_level(ty, level), body: ItemBody::Data(ctors) };
-        if let Err(d) = self.emit(item) {
-            self.data.remove(&key);
-            return Err(self.type_rejected(key, d));
-        }
-        Ok(name)
+        Ok(Prepared { key, span, ty, params, ctors, stated, least, variants: shapes, indexed, fields: None })
     }
 
     /// After `let x = value`, bound last in `inner`: remember the value
@@ -2526,39 +2683,3 @@ fn row_tail(types: &frontend::Types, mut t: Type) -> Option<VarId> {
     }
 }
 
-/// Every node of `r`, outermost first.
-fn walk_raw(r: &Raw, f: &mut dyn FnMut(&Raw)) {
-    f(r);
-    match &r.kind {
-        RawKind::Var(..) | RawKind::Sort(_) | RawKind::Hole | RawKind::Nat(_) => {}
-        RawKind::Pi(_, a, b) | RawKind::Sigma(_, a, b) | RawKind::App(a, b) | RawKind::Ann(a, b) | RawKind::Tuple(a, b) | RawKind::Eq(a, b) => {
-            walk_raw(a, f);
-            walk_raw(b, f);
-        }
-        RawKind::Lam(_, ann, b) => {
-            if let Some(a) = ann {
-                walk_raw(a, f);
-            }
-            walk_raw(b, f);
-        }
-        RawKind::Let(_, ann, v, b) => {
-            if let Some(a) = ann {
-                walk_raw(a, f);
-            }
-            walk_raw(v, f);
-            walk_raw(b, f);
-        }
-        RawKind::Fst(e) | RawKind::Snd(e) | RawKind::Field(e, _) => walk_raw(e, f),
-        RawKind::Prim(_, args) | RawKind::Operator(_, args) => args.iter().for_each(|a| walk_raw(a, f)),
-        RawKind::Ctor { fields, .. } => fields.iter().for_each(|(_, a)| walk_raw(a, f)),
-        RawKind::If(c, a, b) => {
-            walk_raw(c, f);
-            walk_raw(a, f);
-            walk_raw(b, f);
-        }
-        RawKind::Match(s, arms) => {
-            walk_raw(s, f);
-            arms.iter().for_each(|a| walk_raw(&a.body, f));
-        }
-    }
-}
