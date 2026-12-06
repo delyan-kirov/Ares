@@ -494,10 +494,16 @@ impl<'a> Checker<'a> {
                 let direct = self
                     .infer_struct_lit(e, name, fields, spread, Some(expected))
                     .and_then(|got| {
-                        self.unifier.unify_expected(got, expected, "against the expected type")
+                        self.unifier.unify_expected(got, expected, "against the expected type").map(|()| got)
                     });
-                let Err(err) = direct else {
-                    return Ok(());
+                // The struct's own type is recorded, not the record it meets
+                // through the bridge: the kernel's re-check converts between them.
+                let err = match direct {
+                    Ok(got) => {
+                        self.record_expr_type(e, got);
+                        return Ok(());
+                    }
+                    Err(err) => err,
                 };
                 // The literal is not that record itself, so try promoting it INTO the
                 // record the way a struct-typed variable already promotes: `diag
@@ -509,6 +515,7 @@ impl<'a> Checker<'a> {
                 }
                 self.unifier.restore(save);
                 let got = self.infer_struct_lit(e, ty, fields, spread, None)?;
+                self.record_expr_type(e, got);
                 self.promote_to_record(e, &[got], expected).map_err(|_| err)
             }
             // A branch does not produce a value of its own, so the expectation
@@ -757,6 +764,13 @@ impl<'a> Checker<'a> {
     /// Promote a scalar or a positional tuple to the expected record type, unifying
     /// each value with the field in declaration order and recording the site so
     /// lowering wraps the value into a name-keyed record.
+    /// Record `t` as `e`'s type, when types are recorded.
+    fn record_expr_type(&mut self, e: Aol<Expr>, t: Type) {
+        if let Some(map) = self.expr_types.as_mut() {
+            map.insert(e, t);
+        }
+    }
+
     pub(super) fn promote_to_record(
         &mut self,
         site: Aol<Expr>,

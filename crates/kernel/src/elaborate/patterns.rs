@@ -9,6 +9,7 @@
 use frontend::{Arm, Expr, FieldPat, Pattern, TypeNode};
 use utilities::{Aol, Span, StrId};
 
+use super::records::{project, RecShape};
 use super::{raw, var, Elab, Key, Out, Scope, STRUCT_TAG};
 use crate::syntax::{Raw, RawArm, RawKind, RawPattern};
 use crate::term::Name;
@@ -60,6 +61,10 @@ enum Pat {
     /// `&` fields first.
     Ctor { key: Key, tag: StrId, fields: Vec<Pat> },
     Tuple(Vec<Pat>),
+    /// A record of `labels` (sorted, open when it has a row variable), a
+    /// pattern for some of its fields by position, and the name `..rest`
+    /// binds the others to, with the record type of what they leave.
+    Record { labels: Vec<StrId>, open: bool, fields: Vec<(usize, Pat)>, rest: Option<(StrId, RecShape)> },
     Test(Test),
     /// `inner` matched against `f` applied to the value: a step of a
     /// sequence view. `id` tells views apart.
@@ -194,7 +199,7 @@ impl<'a> Elab<'_, 'a, '_> {
                 let key = self.type_key(*module, ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
                 self.constructor_pattern(key, *tag, *fields, scope)
             }
-            Pattern::Record { .. } => Err("a record pattern: record rows are not in the kernel yet".into()),
+            Pattern::Record { fields, rest } => self.record_pattern(p, *fields, *rest, scope),
             Pattern::List(_) | Pattern::Concat { .. } if resolved.tensor_patterns.contains_key(&p) => Err("a tensor pattern".into()),
             Pattern::List(_) => self.sequence_piece(p, false, None, scope),
             // `pre ++ mid ++ suf` nests as the desugarer nests it: the back
@@ -213,6 +218,103 @@ impl<'a> Elab<'_, 'a, '_> {
             }
             Pattern::MetaE(_) => Err("a pattern a splice produces".into()),
         }
+    }
+
+    /// Record pattern `p`, `{ .x = q, ..rest }`: a record's fields by
+    /// position, or a struct's when the checker matched a struct with it.
+    fn record_pattern(&mut self, p: Aol<Pattern>, fields: utilities::Slice<FieldPat>, rest: Option<Aol<Pattern>>, scope: &Scope) -> Out<Pat> {
+        let checker = self.comp.units[scope.unit].checker;
+        let t = checker.literal_pattern_ty(p).ok_or("a record pattern the checker did not type")?;
+        let rest_name = match rest.map(|r| self.ast().pat(r)) {
+            None | Some(Pattern::Wild) => None,
+            Some(Pattern::Var(x)) => Some(*x),
+            Some(_) => return Err("a record pattern whose rest is taken apart".into()),
+        };
+        if let Some(key) = self.struct_key_of(t, scope) {
+            if rest_name.is_some() {
+                return Err("the rest of a struct bound as a record".into());
+            }
+            return self.constructor_pattern(key, StrId::intern(STRUCT_TAG), fields, scope);
+        }
+        let shape = self.record_of(t, scope).ok_or("a record pattern on a value that is not a record")??;
+        let labels: Vec<StrId> = shape.fields.iter().map(|(l, _)| *l).collect();
+        let mut taken: Vec<(usize, Pat)> = Vec::new();
+        for f in self.ast().slice(fields).to_vec() {
+            let (name, pat) = match f {
+                FieldPat::Named { name, pat } => (name, self.read_pattern(pat, scope)?),
+                FieldPat::Shorthand(name) => (name, Pat::Any(Some(name))),
+                FieldPat::Positional(_) => return Err("a record pattern with a positional field".into()),
+            };
+            let k = taken.iter().filter(|(i, _)| labels[*i] == name).count();
+            let i = labels.iter().enumerate().filter(|(_, l)| **l == name).nth(k).map(|(i, _)| i).ok_or("a field the record lacks")?;
+            taken.push((i, pat));
+        }
+        let rest = rest_name.map(|x| {
+            let left = shape.fields.iter().enumerate().filter(|(i, _)| !taken.iter().any(|(j, _)| j == i)).map(|(_, f)| f.clone()).collect();
+            (x, RecShape { fields: left, tail: shape.tail.clone() })
+        });
+        Ok(Pat::Record { labels, open: shape.tail.is_some(), fields: taken, rest })
+    }
+
+    /// Column `c`, which some row takes apart as a record, replaced by one
+    /// column per field; `..rest` binds the record of the fields a row does
+    /// not name.
+    fn expand_record(&mut self, occs: &mut Vec<Raw>, rows: &mut [Row], c: usize, span: Span) -> Out<()> {
+        let (labels, open) = rows
+            .iter()
+            .find_map(|r| match &r.pats[c] {
+                Pat::Record { labels, open, .. } => Some((labels.clone(), *open)),
+                _ => None,
+            })
+            .expect("a record column");
+        let n = labels.len();
+        let occ = occs[c].clone();
+        for row in rows.iter_mut() {
+            let mut cols = vec![Pat::Any(None); n];
+            match std::mem::replace(&mut row.pats[c], Pat::Any(None)) {
+                Pat::Record { labels: l, fields, rest, .. } => {
+                    if l != labels {
+                        return Err("record patterns on records of different fields".into());
+                    }
+                    let named: Vec<usize> = fields.iter().map(|(i, _)| *i).collect();
+                    for (i, p) in fields {
+                        cols[i] = p;
+                    }
+                    if let Some((x, shape)) = rest {
+                        let values = (0..n).filter(|i| !named.contains(i)).map(|i| project(occ.clone(), i, span)).collect();
+                        let tail = open.then(|| (0..n).fold(occ.clone(), |acc, _| raw(RawKind::Snd(Box::new(acc)), span)));
+                        let built = self.build_record(&shape, values, tail, span)?;
+                        row.binds.push((x, built));
+                    }
+                }
+                Pat::Any(_) => {}
+                _ => return Err("a record pattern beside a pattern of another kind".into()),
+            }
+            row.pats.splice(c..=c, cols);
+        }
+        occs.splice(c..=c, (0..n).map(|i| project(occ.clone(), i, span)));
+        Ok(())
+    }
+
+    /// The values `scruts` bound by the patterns `pats`, one each, around
+    /// `body`: a binder that takes its value apart.
+    pub(super) fn destructure(&mut self, scruts: Vec<Raw>, pats: Vec<Aol<Pattern>>, body: Aol<Expr>, scope: &Scope, span: Span) -> Out<Raw> {
+        let mut lets = Vec::new();
+        let mut occs = Vec::new();
+        for s in scruts {
+            match &s.kind {
+                RawKind::Var(_, args) if args.is_empty() => occs.push(s),
+                _ => {
+                    let name = self.fresh();
+                    lets.push((name.clone(), s));
+                    occs.push(var(&name, span));
+                }
+            }
+        }
+        let pats = pats.into_iter().map(|p| self.read_pattern(p, scope)).collect::<Out<Vec<_>>>()?;
+        let row = Row { pats, binds: Vec::new(), guard: None, body };
+        let tree = self.case_tree(occs, vec![row], scope, span)?;
+        Ok(lets.into_iter().rev().fold(tree, |b, (n, v)| raw(RawKind::Let(n, None, Box::new(v), Box::new(b)), span)))
     }
 
     /// `key.tag.{ fields }`, a pattern for each field, `_` for the ones
@@ -315,6 +417,10 @@ impl<'a> Elab<'_, 'a, '_> {
                     }
                 }
             }
+            if let Some(c) = rows.iter().find_map(|r| r.pats.iter().position(|p| matches!(p, Pat::Record { .. }))) {
+                self.expand_record(&mut occs, &mut rows, c, span)?;
+                continue;
+            }
             let tuple = rows.iter().find_map(|r| r.pats.iter().enumerate().find_map(|(c, p)| match p {
                 Pat::Tuple(items) => Some((c, items.len())),
                 _ => None,
@@ -350,7 +456,7 @@ impl<'a> Elab<'_, 'a, '_> {
                     let (id, f) = (id.clone(), f.clone());
                     self.split_view(occs, rows, c, id, f, scope, span)
                 }
-                Pat::Any(_) | Pat::Tuple(_) => unreachable!("taken apart above"),
+                Pat::Any(_) | Pat::Tuple(_) | Pat::Record { .. } => unreachable!("taken apart above"),
             },
         }
     }

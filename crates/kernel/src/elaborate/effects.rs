@@ -60,6 +60,20 @@ use crate::term::Name;
 // operations of `r`, `@Eff.lift` as relabelling, a handler as its fold.
 // The kernel does not run any of them.
 
+/// Whether a type mismatch, by its message, sets two types apart that
+/// differ only in the order of an effect row's labels.
+pub(super) fn reordered(msg: &str) -> bool {
+    let Some(rest) = msg.strip_prefix("expected `") else { return false };
+    let Some((expected, found)) = rest.split_once("`, found `") else { return false };
+    let found = found.strip_suffix('`').unwrap_or(found);
+    let tokens = |t: &str| {
+        let mut v: Vec<String> = t.split(|c: char| c.is_whitespace() || "{},()".contains(c)).filter(|s| !s.is_empty()).map(String::from).collect();
+        v.sort();
+        v
+    };
+    expected != found && expected.contains("@Row.Extend") && !expected.contains("@Fields.Extend") && tokens(expected) == tokens(found)
+}
+
 const MEMBER: &str = "@Member";
 const SUB: &str = "@Sub";
 const PURE: &str = "@pure";
@@ -364,6 +378,35 @@ impl<'a> Elab<'_, 'a, '_> {
             return self.expr(e, scope).map(Step::Value);
         }
         let span = self.expr_span(e);
+        if let Some(names) = self.comp.resolved.promotions.get(&e) {
+            let value = self.promoted(e, names, scope, span, &mut |elab, x| match x == e {
+                true => elab.value_unpromoted(x, scope, bound),
+                false => elab.value(x, scope, bound),
+            })?;
+            return Ok(Step::Value(value));
+        }
+        self.step_unpromoted(e, scope, bound)
+    }
+
+    /// The value of `e`, which the checker promoted to a record, before
+    /// the promotion.
+    fn value_unpromoted(&mut self, e: Aol<Expr>, scope: &Scope, bound: &mut Vec<Bound>) -> Out<Raw> {
+        if !self.effectful(e, scope) {
+            return self.expr_unpromoted(e, scope);
+        }
+        match self.step_unpromoted(e, scope, bound)? {
+            Step::Value(v) => Ok(v),
+            Step::Comp(c) => {
+                let ty = self.type_of(e, scope).ok_or("a computation whose type the checker did not record")?;
+                let name = self.fresh();
+                bound.push((name.clone(), c, ty));
+                Ok(var(&name, self.expr_span(e)))
+            }
+        }
+    }
+
+    fn step_unpromoted(&mut self, e: Aol<Expr>, scope: &Scope, bound: &mut Vec<Bound>) -> Out<Step> {
+        let span = self.expr_span(e);
         match self.ast().expr(e) {
             Expr::App(..) => {
                 let (head, args) = self.spine(e);
@@ -376,6 +419,11 @@ impl<'a> Elab<'_, 'a, '_> {
                     return Ok(Step::Comp(self.matching(vec![scrut], arms, scope, span)?));
                 }
                 self.call(f, &[x], scope, bound)
+            }
+            Expr::Let { binding, body } if self.binder(binding.pat).is_err() => {
+                let value = self.value(binding.value, scope, bound)?;
+                let value = self.annotate(binding.value, value, scope);
+                Ok(Step::Comp(self.destructure(vec![value], vec![binding.pat], *body, scope, span)?))
             }
             Expr::Let { binding, body } => {
                 let name = self.binder(binding.pat)?;
@@ -406,7 +454,10 @@ impl<'a> Elab<'_, 'a, '_> {
                 let r = self.value(*record, scope, bound)?;
                 Ok(Step::Value(match name.as_str().parse::<usize>() {
                     Ok(i) => raw(RawKind::Fst(Box::new((0..i).fold(r, |acc, _| raw(RawKind::Snd(Box::new(acc)), span)))), span),
-                    Err(_) => raw(RawKind::Field(Box::new(r), name.as_str().into()), span),
+                    Err(_) => match self.record_field(*record, &r, *name, scope, span) {
+                        Some(projected) => projected?,
+                        None => raw(RawKind::Field(Box::new(r), name.as_str().into()), span),
+                    },
                 }))
             }
             Expr::BinOp { op, lhs, rhs } if op.as_str() != "~" => {
@@ -520,6 +571,7 @@ impl<'a> Elab<'_, 'a, '_> {
         let args: Vec<Aol<Expr>> = args.iter().copied().filter(|a| !matches!(self.ast().expr(*a), Expr::CtxArg(_))).collect();
         for (i, (a, (dom, cod, eff))) in args.iter().zip(arrows).enumerate() {
             let v = self.value(*a, scope, bound)?;
+            let v = self.argument(v, *a, Some(dom), scope)?;
             let found = self.comp.units[scope.unit].checker.expr_ty(*a);
             let v = self.coerce(v, found, dom, scope, span)?;
             acc = app(acc, v);

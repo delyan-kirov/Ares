@@ -179,22 +179,37 @@ decided:
   instance's own type fields are read off the type the literal builds,
   its interface's last parameter. An interpolated string is the reading
   the checker chose for it.
+- A record is the nested pairs its row computes to. A record row is data,
+  `@Fields.Empty` or `@Fields.Extend.{ l, t, r }` with each field name a
+  postulated `@Field`, and `@Rec (Extend l t r)` is `{@Slot l t, @Rec r}`,
+  so records of the same types under other names differ. Fields are
+  sorted by name, the row variable last: a field is a projection at its
+  position, a literal, an update or an extension the pairs in that order,
+  and a record pattern a projection per field, `..rest` the record of the
+  ones it leaves. Instantiating a row variable puts its fields after the
+  written ones, so such a use is eta-expanded with the permutation to the
+  sorted order; a struct passed where a record is expected is the record of
+  its projections; and an argument the checker promoted (`f {1, 2}`) the
+  record of its components. A binder that takes its value apart, a
+  signature's record parameter included, is a case tree of one row.
 - Levels are not carried over yet: a bare `@Type` is `@Type 1`, or `@Type 2`
   for a type that stores types.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (general
 recursion, #546; tensor literals and patterns,
-string pieces of `++` patterns, record rows). A definition whose body is the problem is
+string pieces of `++` patterns). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
 (`n + n` is `2 * n`), and the kernel's conversion only computes, so a
 definition that needs a ring law is put down to that until the elaboration
-passes the proofs (#549). `crates/ares/tests/kernel_recheck.rs` runs the
+passes the proofs (#549). So are two places the elaboration does not yet
+convert: a struct the frontend's bridge equates with a record away from an
+argument, and effect rows ordered differently inside a type. `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2280 definitions
-in full and names about 610. The re-check has found one frontend gap so
+Over the examples and the library the kernel checks about 2340 definitions
+in full and names about 540. The re-check has found one frontend gap so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
 the frontend now refuses. Next: the other opaque categories by size,
 levels, then retiring `check.checker` and the scripts (#634).

@@ -23,7 +23,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn type_pattern_node(&mut self, pat: Aol<Pattern>, expected: Type) -> Result<()> {
-        if matches!(self.pnode(pat), Pattern::Int(_) | Pattern::Real(_) | Pattern::Str(_) | Pattern::Range { .. }) {
+        if matches!(self.pnode(pat), Pattern::Int(_) | Pattern::Real(_) | Pattern::Str(_) | Pattern::Range { .. } | Pattern::Record { .. }) {
             self.literal_pattern_tys.insert(pat, expected);
         }
         if let Pattern::Int(n) = self.pnode(pat) {
