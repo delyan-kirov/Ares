@@ -24,7 +24,9 @@
 //!   operations and handlers are postulates (`effects`).
 //!   See Note [Effectful code as computations].
 //! * An n-tuple is n nested pairs ending in `@Unit`, so `.i` is the first
-//!   component after `i` second ones.
+//!   component after `i` second ones. A record is the nested pairs of its
+//!   fields sorted by name, each under its name (`records`).
+//!   See Note [Records as nested pairs].
 //! * A literal built through a blessed interface (`[a, b]`, a range, a
 //!   slice, a numeral of another type) is its instance's field applied to
 //!   what the desugarer passes it, the `@Vec` of the elements for a
@@ -50,6 +52,7 @@ use std::collections::HashMap;
 
 mod effects;
 mod patterns;
+mod records;
 
 use effects::RowShape;
 
@@ -526,6 +529,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                         } else if d.root().code == Code::TypeMismatch && has_size_arithmetic(&ty) {
                             // See Note [Sizes the normaliser equates].
                             format!("{} (the frontend equates sizes by their normal form, #549)", d.root().msg)
+                        } else if d.root().code == Code::TypeMismatch && effects::reordered(&d.root().msg) {
+                            "effect rows the checker and the signature order differently, inside a type the elaboration does not convert".to_string()
+                        } else if d.root().code == Code::TypeMismatch && records::bridged(&d.root().msg) {
+                            // See Note [Records as nested pairs].
+                            "a struct the frontend equates with a record away from an argument, where the elaboration converts it".to_string()
                         } else {
                             if own {
                                 self.rejected.insert(key, d);
@@ -839,8 +847,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let mut inner = scope.clone();
         let mut binders = Vec::new();
         let mut profile = Vec::new();
+        let record_rows = self.record_rows_of(sig);
         for f in &fields {
-            let ty = self.ty(f.ty, &inner)?;
+            let is_row = matches!(self.ast().ty(f.ty), Ty::Con { module: None, name } if name.as_str() == "@Row");
+            let ty = match is_row && record_rows.contains(&f.name) {
+                true => self.fields_type(f.span)?,
+                false => self.ty(f.ty, &inner)?,
+            };
             profile.push(self.solved(f.ty, &ty, &inner));
             if matches!(&ty.kind, RawKind::Var(n, _) if &**n == LABEL) {
                 inner.labels.push(f.name);
@@ -881,7 +894,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     /// How a use solves a `&` field of type `ty` (written `written`).
     fn solved(&self, written: Aol<Ty>, ty: &Raw, scope: &Scope) -> Solved {
-        if matches!(ty.kind, RawKind::Sort(_)) || matches!(&ty.kind, RawKind::Var(n, _) if matches!(&**n, "@Nat" | ROW | LABEL)) {
+        if matches!(ty.kind, RawKind::Sort(_)) || matches!(&ty.kind, RawKind::Var(n, _) if matches!(&**n, "@Nat" | ROW | LABEL | records::FIELDS)) {
             return Solved::Unified;
         }
         if self.is_class(written, scope) {
@@ -1161,7 +1174,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Ty::Nat(n) => Ok(raw(RawKind::Nat(*n), span)),
             Ty::SizeAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.ty(*a, scope)?, self.ty(*b, scope)?]), span)),
             Ty::SizeMul(a, b) => Ok(raw(RawKind::Operator("*".into(), vec![self.ty(*a, scope)?, self.ty(*b, scope)?]), span)),
-            Ty::Record { .. } => Err("a record type: record rows are not in the kernel yet".into()),
+            Ty::Record { fields, tail } => {
+                let fields = self.ast().slice(*fields).to_vec();
+                self.written_record(&fields, *tail, scope, span)
+            }
             Ty::Sized { size, elem } => {
                 let tensor = self.machine_type("@Tensor", span)?;
                 Ok(app(app(tensor, self.ty(*size, scope)?), self.ty(*elem, scope)?))
@@ -1205,6 +1221,18 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     // ## Terms
 
     fn expr(&mut self, e: Aol<Expr>, scope: &Scope) -> Out<Raw> {
+        // A value the checker promoted to a record, as the desugarer wraps
+        // it. See Note [Records as nested pairs].
+        if let Some(names) = self.comp.resolved.promotions.get(&e) {
+            let span = self.expr_span(e);
+            return self.promoted(e, names, scope, span, &mut |elab, x| elab.expr_unpromoted(x, scope));
+        }
+        self.expr_unpromoted(e, scope)
+    }
+
+    /// Expression `e`, which the checker did not promote, or a part of one
+    /// it did.
+    fn expr_unpromoted(&mut self, e: Aol<Expr>, scope: &Scope) -> Out<Raw> {
         let span = self.expr_span(e);
         let resolved = self.comp.resolved;
         match self.ast().expr(e) {
@@ -1276,13 +1304,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     return Ok(prim);
                 }
                 let mut acc = self.expr(head, scope)?;
-                for a in args {
-                    // The resolution holds its instances, and the kernel
-                    // infers the types and sizes it gives.
-                    if let Expr::CtxArg(_) = self.ast().expr(a) {
-                        continue;
-                    }
-                    acc = app(acc, self.expr(a, scope)?);
+                let explicit: Vec<Aol<Expr>> = args.into_iter().filter(|a| !matches!(self.ast().expr(*a), Expr::CtxArg(_))).collect();
+                let domains: Vec<Option<Type>> = self.domains(head, explicit.len(), scope).collect();
+                // The resolution holds the `&{..}` arguments' instances, and
+                // the kernel infers the types and sizes it gives.
+                for (a, dom) in explicit.into_iter().zip(domains) {
+                    let v = self.expr(a, scope)?;
+                    acc = app(acc, self.argument(v, a, dom, scope)?);
                 }
                 Ok(acc)
             }
@@ -1314,6 +1342,14 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 span,
             )),
             Expr::Lambda { params, body } => self.lambda(e, self.ast().slice(*params), *body, scope, span),
+            Expr::Let { binding, body } if self.binder(binding.pat).is_err() => {
+                let value = self.expr(binding.value, scope)?;
+                let value = match binding.sig {
+                    Some(t) if !self.written_hole(t) => raw(RawKind::Ann(Box::new(value), Box::new(self.ty(t, scope)?)), span),
+                    _ => self.annotate(binding.value, value, scope),
+                };
+                self.destructure(vec![value], vec![binding.pat], *body, scope, span)
+            }
             Expr::Let { binding, body } => {
                 let name = self.binder(binding.pat)?;
                 let ann = match binding.sig {
@@ -1356,7 +1392,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                         let rest = (0..i).fold(r, |acc, _| raw(RawKind::Snd(Box::new(acc)), span));
                         Ok(raw(RawKind::Fst(Box::new(rest)), span))
                     }
-                    Err(_) => Ok(raw(RawKind::Field(Box::new(r), name.as_str().into()), span)),
+                    Err(_) => match self.record_field(*record, &r, *name, scope, span) {
+                        Some(projected) => projected,
+                        None => Ok(raw(RawKind::Field(Box::new(r), name.as_str().into()), span)),
+                    },
                 }
             }
             Expr::Variant { module, ty: Some(ty), tag, fields } => {
@@ -1371,11 +1410,42 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 self.reference(key, scope)?;
                 self.construct(e, key, StrId::intern(STRUCT_TAG), self.ast().slice(*fields), scope, span)
             }
-            Expr::Record { fields, extend: None, update: None } => {
-                let name = resolved.struct_lit_names.get(&e).copied().ok_or("a record: record rows are not in the kernel yet")?;
+            Expr::Record { fields, extend: None, update: None } if resolved.struct_lit_names.contains_key(&e) => {
+                let name = resolved.struct_lit_names[&e];
                 let key = self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;
                 self.reference(key, scope)?;
                 self.construct(e, key, StrId::intern(STRUCT_TAG), self.ast().slice(*fields), scope, span)
+            }
+            Expr::StructLit { ty, fields, spread: Some(base) } => {
+                let checker = self.comp.units[scope.unit].checker;
+                let key = match ty {
+                    Some(name) => self.type_key(None, *name, scope),
+                    None => checker.expr_ty(e).and_then(|t| self.struct_key_of(t, scope)),
+                };
+                let key = key.ok_or("a struct update of no named type")?;
+                self.reference(key, scope)?;
+                let fields = self.ast().slice(*fields).to_vec();
+                self.struct_update(e, key, &fields, *base, scope, span)
+            }
+            Expr::Record { fields, extend, update } => {
+                let fields = self.ast().slice(*fields).to_vec();
+                let base_e = extend.or(*update);
+                // `{ .f = v | s }` on a struct is that struct updated.
+                let struct_key = self.comp.units[scope.unit].checker.expr_ty(e).and_then(|t| self.struct_key_of(t, scope));
+                if let (Some(key), Some(b)) = (struct_key, update) {
+                    self.reference(key, scope)?;
+                    return self.struct_update(e, key, &fields, *b, scope, span);
+                }
+                let mut values = Vec::new();
+                for f in &fields {
+                    let FieldInit::Named { name, value } = f else { return Err("a record literal with a positional field".into()) };
+                    values.push((*name, self.expr(*value, scope)?));
+                }
+                let base = match base_e {
+                    Some(b) => Some((b, self.expr(b, scope)?, update.is_some())),
+                    None => None,
+                };
+                self.record_literal(e, values, base, scope, span)
             }
             Expr::Match { .. } => Err("a match on several values".into()),
             _ if resolved.tensor_exprs.contains(&e) => Err("a tensor literal or range".into()),
@@ -1406,7 +1476,6 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::Handle { body, handler: None } => self.expr(*body, scope),
             Expr::Handle { body, handler: Some(handler) } => self.handle(e, *body, handler, scope),
             Expr::Splice(_) => Err("a splice".into()),
-            Expr::StructLit { .. } | Expr::Record { .. } => Err("a record update or spread".into()),
             Expr::Extern { .. } | Expr::Builtin => Err("an extern".into()),
             Expr::CtxArg(_) => Err("a `&{..}` argument outside an application".into()),
         }
@@ -1529,12 +1598,19 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         // A call of the definition itself stays bare, for the kernel to see
         // as structural recursion.
         let solving = unified && key != scope.owner && matches!(self.ast().expr(site), Expr::Var { .. });
-        let solutions = if solving { self.solutions(key, site, &profile, scope) } else { HashMap::new() };
+        let (solutions, record_rows) = if solving { self.solutions(key, site, &profile, scope) } else { Default::default() };
         let applied = self.with_ctx(var(&kname, span), &profile, &solutions, ctx, scope, span)?;
         // What the walk did not reach, the checker's type for the reference
         // fixes (an operator's type is that of its application).
         if !solving {
             return Ok(applied);
+        }
+        // See Note [Records as nested pairs].
+        if !record_rows.is_empty() {
+            if let (Some(&(_, AstItem::Def { sig: Some(sig), .. }, _)), Some(t)) = (self.index.get(&key), self.comp.units[scope.unit].checker.expr_ty(site)) {
+                let adapted = self.adapt_use(*sig, t, &record_rows, applied, scope, span)?;
+                return Ok(self.annotate(site, adapted, scope));
+            }
         }
         Ok(self.annotate(site, applied, scope))
     }
@@ -1542,10 +1618,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// The type and size fields of `key` the checker solved at `site`, read
     /// off its type for the reference against `key`'s written signature.
     /// See Note [Solutions read off the use's type].
-    fn solutions(&mut self, key: Key, site: Aol<Expr>, profile: &[(StrId, Solved)], scope: &Scope) -> HashMap<StrId, Raw> {
+    /// Also each record row field solved, with the names of the fields it
+    /// stands for.
+    fn solutions(&mut self, key: Key, site: Aol<Expr>, profile: &[(StrId, Solved)], scope: &Scope) -> (HashMap<StrId, Raw>, HashMap<StrId, Vec<StrId>>) {
         let mut out = HashMap::new();
-        let Some(&(_, AstItem::Def { sig: Some(sig), .. } | AstItem::Alias { sig, .. }, _)) = self.index.get(&key) else { return out };
-        let Some(t) = self.comp.units[scope.unit].checker.expr_ty(site) else { return out };
+        let mut record_rows = HashMap::new();
+        let Some(&(_, AstItem::Def { sig: Some(sig), .. } | AstItem::Alias { sig, .. }, _)) = self.index.get(&key) else { return (out, record_rows) };
+        let Some(t) = self.comp.units[scope.unit].checker.expr_ty(site) else { return (out, record_rows) };
         let wanted: Vec<StrId> = profile.iter().filter(|(_, s)| *s == Solved::Unified).map(|(n, _)| *n).collect();
         let mut found: Vec<(StrId, Type)> = Vec::new();
         let mut rows: Vec<WalkedRow> = Vec::new();
@@ -1567,7 +1646,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let mut labels: HashMap<StrId, (StrId, Type)> = HashMap::new();
         loop {
             let mut progress = false;
-            for (entries, tail, eff) in &rows {
+            for (entries, tail, eff) in rows.iter().filter_map(|r| match r {
+                WalkedRow::Effect(e, t, eff) => Some((e, t, eff)),
+                WalkedRow::Record(..) => None,
+            }) {
                 let (vars, named): (Vec<StrId>, Vec<StrId>) = entries.iter().chain(tail.iter().filter(|t| is_label(t))).partition(|n| is_label(n));
                 let open = tail.is_some_and(|t| !is_label(&t));
                 let unsolved: Vec<StrId> = vars.iter().copied().filter(|v| !labels.contains_key(v)).collect();
@@ -1595,7 +1677,22 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             term = args.into_iter().fold(term, app);
             out.entry(*v).or_insert(term);
         }
-        for (entries, tail, eff) in rows {
+        let mut effect_rows = Vec::new();
+        for r in rows {
+            match r {
+                WalkedRow::Effect(e, t, eff) => effect_rows.push((e, t, eff)),
+                WalkedRow::Record(written, tail, row) => {
+                    if out.contains_key(&tail) {
+                        continue;
+                    }
+                    if let Ok((r, labels)) = self.record_row_without(row, &written, scope) {
+                        out.insert(tail, r);
+                        record_rows.insert(tail, labels);
+                    }
+                }
+            }
+        }
+        for (entries, tail, eff) in effect_rows {
             let Some(tail) = tail.filter(|t| wanted.contains(t) && !is_label(t)) else { continue };
             let mut drop: Vec<StrId> = Vec::new();
             for n in &entries {
@@ -1615,7 +1712,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 out.insert(tail, r);
             }
         }
-        out
+        (out, record_rows)
     }
 
     /// Walk written type `ty` beside the checker's `t`, recording what each
@@ -1672,7 +1769,20 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 self.walk_solutions(*to, b, wanted, scope, found, rows);
                 if let Some(row) = effect {
                     let named = self.ast().slice(row.entries).iter().map(|e| e.name).collect();
-                    rows.push((named, row.tail, eff));
+                    rows.push(WalkedRow::Effect(named, row.tail, eff));
+                }
+            }
+            (Ty::Record { fields, tail }, TypeNode::Record(row)) => {
+                let (entries, _) = records::row_entries(types, row);
+                let mut used = vec![false; entries.len()];
+                let fields = self.ast().slice(*fields).to_vec();
+                for f in &fields {
+                    let Some(i) = (0..entries.len()).find(|i| !used[*i] && entries[*i].0 == f.name) else { continue };
+                    used[i] = true;
+                    self.walk_solutions(f.ty, entries[i].1, wanted, scope, found, rows);
+                }
+                if let Some(tail) = tail.filter(|t| wanted.contains(t)) {
+                    rows.push(WalkedRow::Record(fields.iter().map(|f| f.name).collect(), tail, row));
                 }
             }
             (Ty::Tuple(items), TypeNode::Tuple(ts)) => {
@@ -1830,6 +1940,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 Ok(raw(RawKind::Pi("_".into(), Box::new(dom), Box::new(cod)), span))
             }
             TypeNode::RowEmpty | TypeNode::RowExtend(..) => self.frontend_row(t, scope),
+            TypeNode::Record(row) => {
+                let shape = self.checker_record(row, scope)?;
+                self.record_type(&shape, span)
+            }
             TypeNode::Tuple(items) => {
                 let items = types.items(items);
                 let end = self.unit_type(span)?;
@@ -1926,7 +2040,22 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             let scrut = self.expr(x, scope)?;
             return self.matching(vec![scrut], arms, scope, span);
         }
-        Ok(app(self.expr(f, scope)?, self.expr(x, scope)?))
+        let dom = self.domains(f, 1, scope).next().flatten();
+        let head = self.expr(f, scope)?;
+        let v = self.expr(x, scope)?;
+        Ok(app(head, self.argument(v, x, dom, scope)?))
+    }
+
+    /// Argument `a`, elaborated as `v`, where the checker's `dom` is
+    /// expected: a struct where a record is expected is the record of its
+    /// fields. See Note [Records as nested pairs].
+    fn argument(&mut self, v: Raw, a: Aol<Expr>, dom: Option<Type>, scope: &Scope) -> Out<Raw> {
+        if self.comp.resolved.promotions.contains_key(&a) {
+            return Ok(v);
+        }
+        let (Some(dom), Some(found)) = (dom, self.comp.units[scope.unit].checker.expr_ty(a)) else { return Ok(v) };
+        let span = self.expr_span(a);
+        self.struct_as_record(&v, found, dom, scope, span).unwrap_or(Ok(v))
     }
 
     /// The arms of `\ | arms`: a lambda whose body matches its one parameter.
@@ -2066,15 +2195,24 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let mut inner = scope.clone();
         // The domains the checker inferred, for the parameters written bare.
         let mut domains = self.domains(site, params.len(), scope);
+        // The parameters that take their value apart, each bound to a fresh
+        // name first.
+        let mut apart: Vec<(Name, Aol<Pattern>)> = Vec::new();
         for p in params {
-            let name = self.binder(p.pat)?;
             let inferred = domains.next().flatten();
             let ann = match p.sig {
                 Some(t) if !self.written_hole(t) => Some(Box::new(self.ty(t, &inner)?)),
                 _ => inferred.and_then(|t| self.frontend_type(t, &inner).ok()).map(Box::new),
             };
             anns.push(ann);
-            names.push(inner.bind(name));
+            match self.binder(p.pat) {
+                Ok(name) => names.push(inner.bind(name)),
+                Err(_) => {
+                    let name = self.fresh();
+                    apart.push((name.clone(), p.pat));
+                    names.push(name);
+                }
+            }
         }
         // See Note [Effectful code as computations].
         let rows = self.arrow_rows(site, params.len(), &inner)?;
@@ -2086,6 +2224,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 self.matching(scruts, *arms, &inner, span)?
             }
             (Expr::Match { .. }, _) => return Err("an empty match".into()),
+            _ if !apart.is_empty() => {
+                let (occs, pats): (Vec<Raw>, Vec<Aol<Pattern>>) = apart.into_iter().map(|(n, p)| (var(&n, span), p)).unzip();
+                self.destructure(occs, pats, body, &inner, span)?
+            }
             _ => self.term(body, &inner)?,
         };
         let mut b = body;
@@ -2102,9 +2244,15 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 }
 
-/// An effect row met walking a written signature beside the checker's
-/// type: the labels written, the tail written, and the checker's row.
-type WalkedRow = (Vec<StrId>, Option<StrId>, Type);
+/// A row met walking a written signature beside the checker's type.
+enum WalkedRow {
+    /// An effect row: the labels written, the tail written, and the
+    /// checker's row.
+    Effect(Vec<StrId>, Option<StrId>, Type),
+    /// A record's row: the fields written, the row variable written, and
+    /// the checker's record row.
+    Record(Vec<StrId>, StrId, Type),
+}
 
 // Note [Label variables read off rows]
 //

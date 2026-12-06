@@ -156,6 +156,24 @@ fn the_kernel_states_matches_compiled_to_case_trees() {
 }
 
 #[test]
+fn the_kernel_states_records() {
+    // Records are nested pairs over a sorted row of named fields: record
+    // parameters bound by the signature (`add`), arguments promoted to
+    // records (`chk_add`, `chk_inc`), row-polymorphic functions and their
+    // uses at another field order (`area`, `ck_anon`), updates and
+    // extensions (`shift`, `tag`), structs passed where a record is
+    // expected (`ck_point`, `ck_gen`), record patterns (`diag`) and
+    // destructuring binders (`sum`, `x_twice`).
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/RECORD_PARAMS.ares", &["add", "chk_add", "inc", "chk_inc", "pick"]),
+        ("examples/ROW_RECORDS.ares", &["area", "shift", "tag", "ck_point", "ck_anon", "ck_update", "ck_stack", "diag", "ck_gen"]),
+        ("examples/FIELD_SCOPE.ares", &["sum", "x_twice"]),
+        ("examples/RECORD_UPDATE.ares", &["renamed", "shifted"]),
+    ];
+    assert_checked(cases);
+}
+
+#[test]
 fn the_kernel_states_integer_casts() {
     // A cast checked against its target is a postulate from its operand's
     // type to the target: CORE's narrow instances, `count`.

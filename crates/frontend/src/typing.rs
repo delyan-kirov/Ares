@@ -488,10 +488,10 @@ pub struct Checker<'a> {
     variant_pattern_unions: HashMap<Aol<Pattern>, StrId>,
     /// `M.T.{ .. }` patterns with `M` a module, so `T` is a struct (#449).
     qualified_struct_pats: HashSet<Aol<Pattern>>,
-    /// The scrutinee type of each literal, range and sequence pattern piece,
-    /// read once the match is typed: the exhaustiveness check takes an integer
-    /// type's value range from it, and the kernel's re-check the type a literal
-    /// is tested at or a sequence viewed at.
+    /// The scrutinee type of each literal, range, record and sequence pattern
+    /// piece, read once the match is typed: the exhaustiveness check takes an
+    /// integer type's value range from it, and the kernel's re-check the type
+    /// a literal is tested at, a sequence viewed at or a record taken apart.
     literal_pattern_tys: HashMap<Aol<Pattern>, Type>,
     /// Each `@cast` application under 64 bits, mapped to its target's signedness
     /// and width. Lowering wraps the operand into that range.
@@ -1612,8 +1612,8 @@ impl<'a> Checker<'a> {
         Some(self.unifier.zonk(t))
     }
 
-    /// The scrutinee type of literal, range or sequence pattern piece `p`,
-    /// zonked.
+    /// The scrutinee type of literal, range, record or sequence pattern
+    /// piece `p`, zonked.
     pub fn literal_pattern_ty(&self, p: Aol<Pattern>) -> Option<Type> {
         Some(self.unifier.zonk(*self.literal_pattern_tys.get(&p)?))
     }
