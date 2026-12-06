@@ -173,7 +173,11 @@ decided:
   method per operation, each resuming with `k : Res -> @Comp r b`, to a
   map from computations in `<E1 .. En | r>` to ones in `r`. An operation a
   handler names no clause for is performed again in the handler's row, as
-  an outer handler of the same effect serves it.
+  an outer handler of the same effect serves it. A row that names an
+  effect without its arguments, `<Async>`, has the ones the checker
+  inferred: the definition's type is the checker's, and each argument it
+  generalises is one more field after the `&` ones, a type or a row, which
+  a use solves as it solves the written fields.
 - A literal the checker built through a blessed interface is built
   through its instance, as the desugarer builds it: `[a, b]` hands the
   `@Vec` of its elements, `@vec_push` onto `@vec_new`, to the `@ISeqLit`

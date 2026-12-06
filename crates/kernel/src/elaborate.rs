@@ -13,7 +13,9 @@
 //!   it (See Note [Solutions read off the use's type]); an instance field is
 //!   the instance the checker resolved ([`frontend::Resolved::ctx_args`]).
 //!   A `let` or a lambda parameter
-//!   written without a type has the checker's too.
+//!   written without a type has the checker's too. The arguments of an
+//!   effect a row names without them are fields too.
+//!   See Note [Effect arguments left to inference].
 //! * A union is an inductive type, with its `&` fields leading each
 //!   constructor's fields. A struct is a one-constructor inductive, `D.@mk`,
 //!   with a global `D.f` per field that projects it, so `e.f` is `D.f ps e`.
@@ -300,6 +302,24 @@ struct Prepared {
 // ascribed its type, which the kernel matches. A row field must be found:
 // the kernel cannot solve `@Comp ?e B ~ B`.
 
+// Note [Effect arguments left to inference]
+//
+// A row may name an effect without its arguments, `<Async>` for
+// `<Async m e>`. The checker gives each argument a fresh variable, which the
+// body may solve and the definition's type otherwise generalises, so
+// `produce : Chan @Int -> @Int -> <Async> {}` is polymorphic in both. The
+// kernel has no variable it does not bind, so such a definition's type is
+// read off the checker rather than its signature, and each argument
+// variable the type still has is bound as one more field after the `&`
+// ones: a type at the level the checker gives it (a level variable is then
+// a level parameter of the definition), or a row:
+// `(t#0: @Type 1) -> (r#1: @Row) -> Chan @Int -> @Int -> @Comp <Async t#0 r#1> {}`.
+// Its body names them as it names the signature's variables. A use solves
+// them as it solves the written fields: the definition's type in the checker
+// is walked beside the use's type, the rows' entries paired by effect. The
+// arguments a signature does write are walked the same way, so `m` in
+// `run_async`'s `<Async m e | e>` is read off the use's row too.
+
 /// The kernel's postulated machine types, with their parameters' sorts:
 /// `true` a type, `false` a size.
 const MACHINE_TYPES: &[(&str, &[bool])] = &[
@@ -389,6 +409,21 @@ struct Elab<'c, 'a, 's> {
     root: usize,
     /// How many fresh names the elaboration has made.
     fresh: u32,
+    /// Each definition whose signature writes an effect without its
+    /// arguments: the checker's type for it, in its unit, and the binder for
+    /// each argument the checker generalised.
+    /// See Note [Effect arguments left to inference].
+    hidden: HashMap<Key, Hidden>,
+}
+
+/// The checker's type for a definition, `ty` in unit `unit`, and the kernel
+/// binder for each variable it generalises that the signature does not name.
+#[derive(Clone)]
+struct Hidden {
+    unit: usize,
+    ty: Type,
+    /// Each binder, the variable it stands for, and whether it is a row.
+    vars: Vec<(StrId, VarId, bool)>,
 }
 
 /// Where a term is elaborated: the unit whose names it uses, the local
@@ -670,6 +705,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             report: Report::default(),
             root,
             fresh: 0,
+            hidden: HashMap::new(),
         }
     }
 
@@ -764,6 +800,16 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let name = Self::kernel_name(key);
         let vars = std::rc::Rc::new(self.comp.units[unit].checker.sig_names(key.1));
         let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, levels: Default::default(), refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
+        let hidden = match item {
+            AstItem::Def { sig: Some(sig), .. } => self.hidden_args(key, *sig, &scope)?,
+            _ => None,
+        };
+        if let Some(h) = &hidden {
+            let mut vars = (*scope.vars).clone();
+            vars.extend(h.vars.iter().map(|(n, v, _)| (*v, n.to_string())));
+            scope.vars = std::rc::Rc::new(vars);
+            self.hidden.insert(key, h.clone());
+        }
         if let AstItem::Def { sig: Some(sig), .. } | AstItem::Alias { sig, .. } = item {
             scope.levels = std::rc::Rc::new(self.def_levels(key, *sig, &scope)?);
         }
@@ -771,7 +817,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         match item {
             AstItem::Def { sig: None, .. } => Err("no type is written for it".into()),
             AstItem::Def { sig: Some(sig), body, .. } | AstItem::Alias { sig, body, .. } => {
-                let (ty, ctx_names, profile, labels) = self.signature(*sig, &scope)?;
+                let (ty, ctx_names, profile, labels) = self.signature(*sig, hidden.as_ref(), &scope)?;
                 self.profiles.insert(key, ctx_names.iter().copied().zip(profile).collect());
                 if matches!(item, AstItem::Def { .. }) {
                     self.pending.insert(key, ty.clone());
@@ -1189,6 +1235,12 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         for (_, l) in &found {
             level_vars(types, *l, &mut vars);
         }
+        // See Note [Effect arguments left to inference].
+        for (_, v, is_row) in self.hidden.get(&key).map_or(&[][..], |h| &h.vars[..]) {
+            if let (false, Some(l)) = (*is_row, checker.var_level(*v)) {
+                level_vars(types, l, &mut vars);
+            }
+        }
         if vars.is_empty() {
             for (at, l) in found {
                 if let TypeNode::Level(n) = types.node(l) {
@@ -1293,9 +1345,109 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     // ## Signatures
 
+    /// For a signature that writes an effect without its arguments, the
+    /// checker's type for definition `key` and a binder for each of those
+    /// arguments it generalised; `None` for one that writes them all.
+    /// See Note [Effect arguments left to inference].
+    fn hidden_args(&self, key: Key, sig: Aol<Ty>, scope: &Scope) -> Out<Option<Hidden>> {
+        if !self.writes_bare_label(sig, scope) {
+            return Ok(None);
+        }
+        let checker = self.comp.units[scope.unit].checker;
+        let ty = checker.own_values().iter().find(|(n, _)| *n == key.1).map(|(_, t)| checker.zonk(*t));
+        let ty = ty.ok_or("a signature the checker did not record")?;
+        let mut found: Vec<(VarId, bool)> = Vec::new();
+        self.label_arg_vars(ty, None, scope, &mut found);
+        let vars = found
+            .into_iter()
+            .enumerate()
+            .map(|(i, (v, is_row))| (StrId::intern(&format!("{}#{i}", if is_row { "r" } else { "t" })), v, is_row))
+            .collect();
+        Ok(Some(Hidden { unit: scope.unit, ty, vars }))
+    }
+
+    /// Whether written type `ty` has an effect in a row without the
+    /// arguments it takes.
+    fn writes_bare_label(&self, ty: Aol<Ty>, scope: &Scope) -> bool {
+        match self.ast().ty(ty) {
+            Ty::Arrow { from, effect, to, .. } => {
+                let bare = effect.as_ref().is_some_and(|row| {
+                    self.ast().slice(row.entries).iter().any(|e| e.meta.is_none() && self.ast().slice(e.args).len() < self.effect_arity(e.name, scope))
+                });
+                bare || self.writes_bare_label(*from, scope) || self.writes_bare_label(*to, scope)
+            }
+            Ty::App(a, b) => self.writes_bare_label(*a, scope) || self.writes_bare_label(*b, scope),
+            Ty::Tuple(items) => self.ast().slice(*items).iter().any(|t| self.writes_bare_label(*t, scope)),
+            Ty::Record { fields, .. } => self.ast().slice(*fields).iter().any(|f| self.writes_bare_label(f.ty, scope)),
+            _ => false,
+        }
+    }
+
+    /// Whether each parameter of effect `name` is a row.
+    fn effect_param_rows(&self, name: StrId, scope: &Scope) -> Vec<bool> {
+        let Some(key) = self.effect_key(name, scope) else { return Vec::new() };
+        let Some(&(_, AstItem::Effect { sig, .. }, _)) = self.index.get(&key) else { return Vec::new() };
+        let mut rows = Vec::new();
+        let mut cur = *sig;
+        while let Ty::Arrow { from, to, .. } = self.ast().ty(cur) {
+            rows.push(matches!(self.ast().ty(*from), Ty::Con { module: None, name } if name.as_str() == ROW));
+            cur = *to;
+        }
+        rows
+    }
+
+    /// The variables of the checker's type `t` in an effect's arguments that
+    /// `scope` does not name, each once, with whether it is a row. `arg`
+    /// says whether `t` is inside such arguments, and its sort there.
+    fn label_arg_vars(&self, t: Type, arg: Option<bool>, scope: &Scope, out: &mut Vec<(VarId, bool)>) {
+        let types = self.comp.units[scope.unit].checker.types();
+        match types.node(t) {
+            TypeNode::Var(v) => {
+                if let Some(is_row) = arg {
+                    if !scope.vars.contains_key(&v) && !out.iter().any(|(w, _)| *w == v) {
+                        out.push((v, is_row));
+                    }
+                }
+            }
+            TypeNode::RowExtend(label, args, rest) => {
+                let items = match types.node(args) {
+                    TypeNode::Tuple(items) => types.items(items),
+                    TypeNode::RowEmpty => Vec::new(),
+                    _ => vec![args],
+                };
+                if let TypeNode::Con(name) = types.node(label) {
+                    let rows = self.effect_param_rows(name, scope);
+                    for (a, is_row) in items.into_iter().zip(rows) {
+                        self.label_arg_vars(a, Some(is_row), scope, out);
+                    }
+                }
+                self.label_arg_vars(rest, arg.map(|_| true), scope, out);
+            }
+            TypeNode::Arrow(a, b, eff) => {
+                let inner = arg.map(|_| false);
+                self.label_arg_vars(a, inner, scope, out);
+                self.label_arg_vars(b, inner, scope, out);
+                self.label_arg_vars(eff, arg.map(|_| true), scope, out);
+            }
+            TypeNode::App(f, a) => {
+                self.label_arg_vars(f, None, scope, out);
+                self.label_arg_vars(a, arg.map(|_| false), scope, out);
+            }
+            TypeNode::Tuple(items) => types.items(items).into_iter().for_each(|i| self.label_arg_vars(i, arg.map(|_| false), scope, out)),
+            TypeNode::Record(row) => self.label_arg_vars(row, None, scope, out),
+            TypeNode::RowField(_, ty, rest) => {
+                self.label_arg_vars(ty, arg.map(|_| false), scope, out);
+                self.label_arg_vars(rest, None, scope, out);
+            }
+            _ => {}
+        }
+    }
+
     /// A definition's type, its `&` fields first as explicit binders: the
     /// type, the fields' names, how a use solves each, and which are labels.
-    fn signature(&mut self, sig: Aol<Ty>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Vec<Solved>, Vec<StrId>)> {
+    /// The arguments `hidden` binds come after the `&` fields, and the type
+    /// is then the checker's.
+    fn signature(&mut self, sig: Aol<Ty>, hidden: Option<&Hidden>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Vec<Solved>, Vec<StrId>)> {
         let fields: Vec<UseField> = self.ast().ctx_params.get(sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
         if fields.iter().any(|f| f.before != 0) {
             return Err("a `&` after explicit parameters".into());
@@ -1317,10 +1469,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             binders.push((f.name, ty, f.span));
             inner.push(f.name);
         }
-        // A signature with a `_` (#535) has the type the checker filled in.
-        let body = match self.written_hole(sig) {
-            false => self.ty(sig, &inner)?,
-            true => {
+        for (name, v, is_row) in hidden.map_or(&[][..], |h| &h.vars[..]) {
+            let level = self.comp.units[scope.unit].checker.var_level(*v);
+            let ty = match (*is_row, level) {
+                (true, _) => self.row_type(Span::at(0))?,
+                (false, None) => sort(1, Span::at(0)),
+                (false, Some(l)) => raw(RawKind::Sort(self.frontend_level(l, scope).ok_or("an effect argument at a level of an unexpected shape")?), Span::at(0)),
+            };
+            profile.push(Solved::Unified);
+            binders.push((*name, ty, Span::at(0)));
+            inner.push(*name);
+        }
+        // A signature with a `_` (#535) has the type the checker filled in,
+        // and so does one that leaves an effect's arguments to it.
+        let body = match (self.written_hole(sig), hidden) {
+            (_, Some(h)) => self.frontend_type(h.ty, &inner)?,
+            (false, None) => self.ty(sig, &inner)?,
+            (true, None) => {
                 let checker = self.comp.units[scope.unit].checker;
                 let filled = checker.own_values().iter().find(|(n, _)| *n == scope.owner.1).map(|(_, t)| *t);
                 self.frontend_type(filled.ok_or("a signature with `_` the checker left unfilled")?, &inner)?
@@ -2420,6 +2585,16 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 out.insert(name, r);
             }
         }
+        // See Note [Effect arguments left to inference].
+        if let Some(h) = self.hidden.get(&key).cloned() {
+            let mut args = Vec::new();
+            self.walk_hidden(&h, h.ty, t, scope, &mut args);
+            for (name, t) in args {
+                if let (false, Ok(r)) = (out.contains_key(&name), self.frontend_type(t, scope)) {
+                    out.insert(name, r);
+                }
+            }
+        }
         // See Note [Label variables read off rows].
         let fields = self.ast().ctx_params.get(*sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
         let label_fields: Vec<StrId> = fields
@@ -2501,6 +2676,70 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         (out, record_rows)
     }
 
+    /// Walk the checker's type `own` for a definition beside its type `t` at
+    /// a use, recording what each binder of `h` stands for there.
+    fn walk_hidden(&self, h: &Hidden, own: Type, t: Type, scope: &Scope, found: &mut Vec<(StrId, Type)>) {
+        let theirs = self.comp.units[h.unit].checker.types();
+        let ours = self.comp.units[scope.unit].checker.types();
+        match (theirs.node(own), ours.node(t)) {
+            (TypeNode::Var(v), _) => {
+                if let Some((name, ..)) = h.vars.iter().find(|(_, w, _)| *w == v) {
+                    found.push((*name, t));
+                }
+            }
+            (TypeNode::Arrow(a, b, e), TypeNode::Arrow(x, y, f)) => {
+                self.walk_hidden(h, a, x, scope, found);
+                self.walk_hidden(h, b, y, scope, found);
+                self.walk_hidden(h, e, f, scope, found);
+            }
+            (TypeNode::App(f, a), TypeNode::App(g, b)) => {
+                self.walk_hidden(h, f, g, scope, found);
+                self.walk_hidden(h, a, b, scope, found);
+            }
+            (TypeNode::Tuple(xs), TypeNode::Tuple(ys)) => {
+                let (xs, ys) = (theirs.items(xs), ours.items(ys));
+                if xs.len() == ys.len() {
+                    for (x, y) in xs.into_iter().zip(ys) {
+                        self.walk_hidden(h, x, y, scope, found);
+                    }
+                }
+            }
+            (TypeNode::Record(a), TypeNode::Record(b)) => self.walk_hidden(h, a, b, scope, found),
+            (TypeNode::RowField(l, a, r), _) => {
+                let mut cur = t;
+                while let TypeNode::RowField(m, b, rest) = ours.node(cur) {
+                    if m == l {
+                        self.walk_hidden(h, a, b, scope, found);
+                        break;
+                    }
+                    cur = rest;
+                }
+                if !matches!(theirs.node(r), TypeNode::Var(_)) {
+                    self.walk_hidden(h, r, t, scope, found);
+                }
+            }
+            // Rows are unordered: an entry pairs with the use's entry of
+            // the same effect. A row variable in the tail is not an
+            // argument.
+            (TypeNode::RowExtend(label, args, rest), _) => {
+                if let TypeNode::Con(name) = theirs.node(label) {
+                    let mut cur = t;
+                    while let TypeNode::RowExtend(l, b, more) = ours.node(cur) {
+                        if matches!(ours.node(l), TypeNode::Con(n) if n == name) {
+                            self.walk_hidden(h, args, b, scope, found);
+                            break;
+                        }
+                        cur = more;
+                    }
+                }
+                if !matches!(theirs.node(rest), TypeNode::Var(_)) {
+                    self.walk_hidden(h, rest, t, scope, found);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Walk written type `ty` beside the checker's `t`, recording what each
     /// field of `wanted` stands for, and each row tail with the labels the
     /// written row names ahead of it.
@@ -2554,6 +2793,22 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 self.walk_solutions(*from, a, wanted, scope, found, rows);
                 self.walk_solutions(*to, b, wanted, scope, found, rows);
                 if let Some(row) = effect {
+                    // An effect's arguments, written beside the checker's for
+                    // the same effect.
+                    for entry in self.ast().slice(row.entries) {
+                        let Some((_, args)) = row_labels(types, eff, &[]).into_iter().find(|(n, _)| *n == entry.name) else { continue };
+                        let args = match types.node(args) {
+                            TypeNode::Tuple(items) => types.items(items),
+                            TypeNode::RowEmpty => Vec::new(),
+                            _ => vec![args],
+                        };
+                        let written = self.ast().slice(entry.args);
+                        if written.len() == args.len() {
+                            for (w, a) in written.iter().zip(args) {
+                                self.walk_solutions(*w, a, wanted, scope, found, rows);
+                            }
+                        }
+                    }
                     let named = self.ast().slice(row.entries).iter().map(|e| e.name).collect();
                     rows.push(WalkedRow::Effect(named, row.tail, eff));
                 }

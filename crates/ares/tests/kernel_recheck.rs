@@ -260,3 +260,18 @@ fn the_kernel_checks_universe_levels() {
         assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "`{name}` is not checked:\n{text}");
     }
 }
+
+#[test]
+fn the_kernel_states_effects_written_without_their_arguments() {
+    // `<Async>` leaves `Async`'s arguments to the checker: each one a
+    // definition's type generalises is a field of the definition, solved at
+    // a use from the use's row (`ck_pipeline` through `run_async`), and one
+    // the body fixes is what it fixed: `tallied`'s row argument is
+    // `<Tally | r>` over a row it generalises, and `run_io`'s type argument
+    // is at a level variable.
+    assert_checked(&[
+        ("examples/STDLIB_ASYNC.ares", &["pipeline", "ck_pipeline", "fan_in", "ck_fan_in", "worker", "tallied", "ck_tally"]),
+        ("examples/STDLIB_ASYNC_IO.ares", &["both", "ck_pipe"]),
+        ("library/ARESxASYNC.ares", &["run_io"]),
+    ]);
+}
