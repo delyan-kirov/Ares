@@ -193,8 +193,8 @@ definition that needs a ring law is put down to that until the elaboration
 passes the proofs (#549). `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2230 definitions
-in full and names about 660. The re-check has found one frontend gap so
+Over the examples and the library the kernel checks about 2280 definitions
+in full and names about 610. The re-check has found one frontend gap so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
 the frontend now refuses. Next: the other opaque categories by size,
 levels, then retiring `check.checker` and the scripts (#634).

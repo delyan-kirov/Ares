@@ -152,6 +152,18 @@ fn the_kernel_states_matches_compiled_to_case_trees() {
         ("examples/MULTI_ARM_LAMBDA.ares", &["both_zero", "quadrant", "swap_sum"]),
         ("examples/SEQ_SPLIT.ares", &["two", "last", "ends"]),
     ];
+    assert_checked(cases);
+}
+
+#[test]
+fn the_kernel_states_integer_casts() {
+    // A cast checked against its target is a postulate from its operand's
+    // type to the target: CORE's narrow instances, `count`.
+    assert_checked(&[("library/CORE.ares", &["impl_IAdd_for_int8", "impl_IDiv_for_nat16"]), ("examples/DEPENDENT_FIELDS.ares", &["count"])]);
+}
+
+/// Each `(file, names)`: the file checks, and the kernel checks each name.
+fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {
         let (ok, text) = check(&root().join(file));
         assert!(ok, "{file}:\n{text}");

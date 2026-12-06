@@ -1272,7 +1272,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     head = *f;
                 }
                 args.reverse();
-                if let Some(prim) = self.primitive(head, &args, scope, span)? {
+                if let Some(prim) = self.primitive(e, head, &args, scope, span)? {
                     return Ok(prim);
                 }
                 let mut acc = self.expr(head, scope)?;
@@ -1707,10 +1707,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             && PRELUDE_OPERATORS.contains(&op.as_str())
     }
 
-    /// `@refl a`, `@transp t B u t2 e` and `@cast A B e x`, the kernel's
-    /// primitives, and the integer cast `@cast x`, a postulate from the
-    /// checker's type for it to the one it casts to.
-    fn primitive(&mut self, head: Aol<Expr>, args: &[Aol<Expr>], scope: &Scope, span: Span) -> Out<Option<Raw>> {
+    /// `@refl a`, `@transp t B u t2 e` and `@cast A B e x` at `site`, the
+    /// kernel's primitives, and the integer cast `@cast x`, a postulate from
+    /// the checker's type for `x` to the one it casts to.
+    fn primitive(&mut self, site: Aol<Expr>, head: Aol<Expr>, args: &[Aol<Expr>], scope: &Scope, span: Span) -> Out<Option<Raw>> {
         let Expr::Var { module: None, name } = self.ast().expr(head) else { return Ok(None) };
         if scope.is_local(*name) {
             return Ok(None);
@@ -1720,10 +1720,21 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             ("@transp", 5) => Primitive::Transp,
             ("@cast", 4) => Primitive::Cast,
             ("@cast", 1) => {
+                // A cast checked against its target records no type at its
+                // head, only at its operand and at itself.
                 let checker = self.comp.units[scope.unit].checker;
-                let t = checker.expr_ty(head).ok_or("an integer cast the checker did not type")?;
-                let ty = self.frontend_type(t, scope)?;
-                let cast = self.postulate(&format!("@cast {}", checker.show(t)), ty, span)?;
+                let (from, to) = match checker.expr_ty(head).map(|t| checker.types().node(t)) {
+                    Some(TypeNode::Arrow(from, to, _)) => (from, to),
+                    _ => (
+                        checker.expr_ty(args[0]).ok_or("an integer cast whose operand the checker did not type")?,
+                        checker.expr_ty(site).ok_or("an integer cast the checker did not type")?,
+                    ),
+                };
+                if let TypeNode::Var(_) = checker.types().node(from) {
+                    return Err("an integer cast of an operand whose type the checker left open".into());
+                }
+                let ty = raw(RawKind::Pi("_".into(), Box::new(self.frontend_type(from, scope)?), Box::new(self.frontend_type(to, scope)?)), span);
+                let cast = self.postulate(&format!("@cast {} -> {}", checker.show(from), checker.show(to)), ty, span)?;
                 return Ok(Some(app(cast, self.expr(args[0], scope)?)));
             }
             _ => return Ok(None),
