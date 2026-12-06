@@ -214,8 +214,20 @@ decided:
   one used while its body is being elaborated is the constant and the rest
   are ordinary definitions. `ares check --kernel` prints such a definition
   as checked, assuming its recursion terminates.
-- Levels are not carried over yet: a bare `@Type` is `@Type 1`, or `@Type 2`
-  for a type that stores types.
+- Levels are the checker's. A frontend level is 1 or more and a kernel
+  level 0 or more, so a frontend level variable `v` is the kernel's
+  `v + 1` over a level parameter: each level variable a definition's type
+  generalises, a bare `@Type`'s or a named `u: @l`, is a level parameter of
+  the definition, and a use leaves its levels to the kernel's spine, which
+  infers them from the arguments' types, or takes the least where nothing
+  fixes one, as the frontend does. A declared type is at the closed form of
+  its universe over its parameters' levels, so `Box (@Type 1)` is `Box` at
+  level 1; the machine types over types, the effect monad, record slots, an
+  effect's parameters and an operation's own types are level-polymorphic
+  the same way. A type-level function with a parameter at a bare `@Type` is
+  unfolded at each saturated use, as the frontend unfolds it. Constraints
+  between a definition's levels (an `if`, or inferred ones) are not stated
+  by level parameters, so such a definition is named.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (types
@@ -232,8 +244,10 @@ re-check over the library and every example.
 
 Over the examples and the library the kernel checks about 2550 definitions
 in full, about 130 of them assuming their recursion terminates, and names
-about 360. The re-check has found one frontend gap so
-far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
-the frontend now refuses. Next: the other opaque categories by size,
-levels, then retiring `check.checker` and the scripts (#634).
+about 360. The re-check has found two frontend gaps so
+far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
+index of a family at a bare `@Type` that took a type at any level, which
+the frontend now refuses. Next: the constraints between levels, the other
+opaque categories by size, then retiring `check.checker` and the scripts
+(#634).
 

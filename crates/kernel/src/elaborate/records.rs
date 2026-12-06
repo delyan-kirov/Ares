@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use frontend::{Expr, FieldInit, RecField, Ty, Type, TypeNode};
 use utilities::{Aol, Span, StrId};
 
-use super::{app, raw, sort, var, Elab, Out, Scope, STRUCT_TAG};
+use super::{app, level_above, raw, sort, var, Elab, Out, Scope, STRUCT_TAG};
 use crate::syntax::{Item, ItemBody, LevelArg, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern};
 use crate::term::Name;
 
@@ -66,12 +66,13 @@ use crate::term::Name;
 /// that is a struct in its place: the frontend's bridge from a struct to a
 /// record row met where the elaboration does not convert.
 pub(super) fn bridged(msg: &str) -> bool {
-    if msg.starts_with("field `") && msg.contains("of a value of type `@Rec ") {
+    if msg.starts_with("field `") && (msg.contains("of a value of type `@Rec ") || msg.contains("of a value of type `{@Slot ")) {
         return true;
     }
     let Some(rest) = msg.strip_prefix("expected `") else { return false };
     let Some((expected, found)) = rest.split_once("`, found `") else { return false };
-    let records = |t: &str| t.matches("@Rec ").count();
+    // A record shows as its pairs, `{@Slot x A, ..}`, or as `@Rec r` alone.
+    let records = |t: &str| t.matches("{@Slot ").count() + t.matches("@Rec ").count() - t.matches(", @Rec ").count();
     records(expected) != records(found)
 }
 
@@ -199,12 +200,18 @@ impl<'a> Elab<'_, 'a, '_> {
         ];
         emit(self, FIELDS, sort(2, span), ItemBody::Data(ctors))?;
 
+        // A slot holds a value of a type at any level.
+        let leveled = |elab: &mut Self, name: &str, ty: Raw, body: ItemBody| {
+            let item = Item { name: name.into(), span, level_params: vec![("u".into(), span)], ty, body };
+            elab.emit(item).map_err(|d| format!("the kernel refuses `{name}`: {}", d.root().msg))
+        };
+        let any = || raw(RawKind::Sort(level_above("u", span)), span);
         let ctor = RawConstructor { name: "mk".into(), span, fields: vec![("v".into(), v("t"))], result: None };
-        emit(self, SLOT, pi("l", v(FIELD), pi("t", sort(1, span), sort(1, span))), ItemBody::Data(vec![ctor]))?;
+        leveled(self, SLOT, pi("l", v(FIELD), pi("t", any(), any())), ItemBody::Data(vec![ctor]))?;
         let arm = RawArm { pattern: RawPattern::Ctor { data: Some(SLOT.into()), tag: "mk".into(), fields: vec![(None, "x".into())] }, body: v("x"), span };
         let body = lam("l", lam("t", lam("s", raw(RawKind::Match(Box::new(v("s")), vec![arm]), span))));
         let slot_lt = app(app(v(SLOT), v("l")), v("t"));
-        emit(self, "@Slot.v", pi("l", v(FIELD), pi("t", sort(1, span), pi("s", slot_lt.clone(), v("t")))), ItemBody::Definition(body))?;
+        leveled(self, "@Slot.v", pi("l", v(FIELD), pi("t", any(), pi("s", slot_lt.clone(), v("t")))), ItemBody::Definition(body))?;
 
         // `@Fields.elim &{.m = 2} (\_ => @Type 1) @Unit (\l t r ih => {@Slot l t, ih}) r`.
         let level = LevelArg { name: "m".into(), level: RawLevel::Num(2), span };
@@ -238,9 +245,21 @@ impl<'a> Elab<'_, 'a, '_> {
     }
 
     /// The type of the records of `shape`.
+    /// It is the pairs `@Rec` computes to, `{@Slot x A, {@Slot y B, @Rec r}}`,
+    /// so its fields' types may be at any levels; only a row variable's are
+    /// at level 1.
     pub(super) fn record_type(&mut self, shape: &RecShape, span: Span) -> Out<Raw> {
-        let row = self.fields_row(shape, span)?;
-        Ok(app(var(REC, span), row))
+        self.fields_type(span)?;
+        let mut acc = match &shape.tail {
+            Some(t) => app(var(REC, span), var(t, span)),
+            None => self.unit_type(span)?,
+        };
+        for (l, t) in shape.fields.iter().rev() {
+            let name = self.field_name(*l, span)?;
+            let slot = app(app(var(SLOT, span), name), t.clone());
+            acc = raw(RawKind::Sigma("_".into(), Box::new(slot), Box::new(acc)), span);
+        }
+        Ok(acc)
     }
 
     /// A record type as written, `{x: A, y: B | r}`.

@@ -807,6 +807,7 @@ impl<'a> Checker<'a> {
             param_levels.push(level);
             cur = to;
         }
+        let indices = cur;
         let stated = self.stated_universe(cur);
         // A universe at a level parameter, `@Type u`: exact, like a number.
         let named = match (stated, self.ast.ty(cur)) {
@@ -876,6 +877,19 @@ impl<'a> Checker<'a> {
                 },
                 _ => params.push(ParamLevel::Free { at_most: None }),
             }
+        }
+        // An index at a universe takes types at its level, a bare `@Type`
+        // at the least: its constructors' results fix it, as `Expr @Int`.
+        let mut rest = indices;
+        while let Ty::Arrow { from, to, .. } = self.ast.ty(rest) {
+            params.push(match self.ast.ty(*from) {
+                Ty::Con { module: None, name } if name.as_str() == "@Type" => ParamLevel::Stated(1),
+                _ => match self.stated_universe(*from) {
+                    Some(n) => ParamLevel::Stated(n),
+                    None => ParamLevel::Other,
+                },
+            });
+            rest = *to;
         }
         for (v, k, c) in self.unifier.upper_bounds(mark) {
             if let (Some(&i), Some(m)) = (free.get(&v), c.checked_sub(k)) {

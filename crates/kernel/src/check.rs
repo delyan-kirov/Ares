@@ -86,12 +86,20 @@ impl<'s> Items<'s> {
     pub fn new(src: &'s str) -> Items<'s> {
         let mut sig = Signature::new();
         crate::prelude::load(&mut sig, |sig, item| {
-            let mut checker = Checker { src: crate::prelude::SOURCE, sig: std::mem::take(sig) };
+            let mut checker = Checker { src: crate::prelude::SOURCE, sig: std::mem::take(sig), settle_levels: false };
             let checked = checker.check_item(item);
             *sig = checker.sig;
             checked
         });
-        Items { checker: Checker { src, sig } }
+        Items { checker: Checker { src, sig, settle_levels: false } }
+    }
+
+    /// A level a spine leaves free takes its least value, 0, as the
+    /// frontend settles a level nothing fixes; for items the elaborator
+    /// builds from checked source. See Note [Levels from the checker].
+    pub fn settling_free_levels(mut self) -> Items<'s> {
+        self.checker.settle_levels = true;
+        self
     }
 
     /// Check `item` and add it to the signature.
@@ -122,6 +130,8 @@ impl<'s> Items<'s> {
 struct Checker<'s> {
     src: &'s str,
     sig: Signature,
+    /// Whether a level no argument fixes is 0 rather than an error.
+    settle_levels: bool,
 }
 
 /// The variables in scope, outermost first: their names and types, and the

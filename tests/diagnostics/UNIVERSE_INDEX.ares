@@ -1,0 +1,10 @@
+$ @mod UNIVERSE_INDEX
+
+# An index at a bare `@Type` takes types at level 1, which the constructors'
+# results fix, and a function over the family passes that on.
+$ Expr : @Type -> @Type = @union
+    Num: { @Int } -> Expr @Int,
+    Flag: { Bool } -> Expr Bool,
+$ size : &{ a: @Type } -> Expr a -> @Int = \_ => 1
+$ fine : Expr @Int = Expr.Num.{ 1 }
+$ big : Expr (@Type 1) -> @Int = \_ => 0  #~ error[TYPE_MISMATCH]: universe level mismatch

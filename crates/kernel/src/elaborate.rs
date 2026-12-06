@@ -50,8 +50,11 @@
 //! body is checked against that type with the constant in scope.
 //! See Note [Recursion assumed to terminate].
 //!
-//! Levels are not yet carried over: a bare `@Type` is `@Type 1`, or `@Type 2`
-//! for a type that stores types.
+//! Levels are the checker's: each level variable a definition's type
+//! generalises is a level parameter of its own, a declared type is at the
+//! closed form of its universe over its parameters' levels, and a
+//! type-level function is unfolded at each use.
+//! See Note [Levels from the checker].
 //!
 //! Entry point: [`recheck_module`].
 
@@ -66,6 +69,7 @@ use effects::RowShape;
 
 use frontend::typing::resolved::CtxVal;
 use frontend::typing::types::VarId;
+use frontend::typing::unify::levels::ParamLevel;
 use frontend::{
     Arm, Ast, Checker, Expr, FieldInit, FieldPat, Homes, Item as AstItem, LamParam, Pattern, Payload, Program, Resolved, SliceSlot, Ty, Type,
     TypeNode, UseField,
@@ -73,7 +77,7 @@ use frontend::{
 use utilities::{Aol, Code, Diagnostic, Span, StrId};
 
 use crate::check::Items;
-use crate::syntax::{Item, ItemBody, Primitive, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern, walk_raw};
+use crate::syntax::{Item, ItemBody, LevelArg, Primitive, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern, walk_raw};
 use crate::term::Name;
 
 /// One parsed file of the compilation and the checker that checked it. A
@@ -178,10 +182,38 @@ struct Data {
     /// Each constructor's tag, how many `&` fields lead it, and its payload
     /// fields' names.
     variants: Vec<(StrId, usize, Vec<Option<StrId>>)>,
-    /// The universe it was put in.
+    /// The least level of the universe it was put in.
     level: u32,
     /// Whether it has indices, which a match refines.
     indexed: bool,
+}
+
+/// A declared type's universe, `max(c, level(a) + k, ..)` over the levels
+/// of its type parameters.
+#[derive(Clone, Debug)]
+struct Universe {
+    /// `c`, the least level it is at.
+    least: u32,
+    level: RawLevel,
+    /// One level parameter for each type parameter at any level.
+    params: Vec<Name>,
+}
+
+impl Universe {
+    /// Whether two members of a block are at one universe, wherever each
+    /// writes it.
+    fn same(&self, other: &Universe) -> bool {
+        fn level(a: &RawLevel, b: &RawLevel) -> bool {
+            match (a, b) {
+                (RawLevel::Num(x), RawLevel::Num(y)) => x == y,
+                (RawLevel::Name(x, _), RawLevel::Name(y, _)) => x == y,
+                (RawLevel::Plus(x, m), RawLevel::Plus(y, n)) => m == n && level(x, y),
+                (RawLevel::Max(a1, a2), RawLevel::Max(b1, b2)) | (RawLevel::IMax(a1, a2), RawLevel::IMax(b1, b2)) => level(a1, b1) && level(a2, b2),
+                _ => false,
+            }
+        }
+        self.least == other.least && self.params == other.params && level(&self.level, &other.level)
+    }
 }
 
 /// A declared type, elaborated but not yet given to the kernel.
@@ -196,6 +228,9 @@ struct Prepared {
     /// its fields.
     stated: Option<u32>,
     least: u32,
+    /// Its universe as the checker's closed form gives it, over level
+    /// parameters of its own. See Note [Declared types at every level].
+    universe: Option<Universe>,
     variants: Vec<(StrId, usize, Vec<Option<StrId>>)>,
     indexed: bool,
     /// A struct's fields, for its projections.
@@ -327,6 +362,11 @@ struct Elab<'c, 'a, 's> {
     axioms: HashMap<Key, String>,
     /// The type of each definition whose body is being elaborated.
     pending: HashMap<Key, Raw>,
+    /// Each definition's level parameters. See Note [Levels from the checker].
+    level_params: HashMap<Key, Vec<(Name, Span)>>,
+    /// The level of each `@Type` a signature writes, as the checker solved
+    /// it.
+    universes: HashMap<Aol<Ty>, RawLevel>,
     /// The definitions that are constants at their types, their bodies
     /// checked beside them: whether the body went through.
     /// See Note [Recursion assumed to terminate].
@@ -363,6 +403,8 @@ struct Scope {
     owner: Key,
     /// The names the owner's signature gives the checker's type variables.
     vars: std::rc::Rc<HashMap<VarId, String>>,
+    /// The kernel's level parameter for each of the owner's level variables.
+    levels: std::rc::Rc<HashMap<VarId, Name>>,
     /// Inside an arm of a match on an indexed family, where the checker's
     /// types read the indices refined and the kernel's variables do not.
     /// See Note [The checker's types in refining arms].
@@ -461,9 +503,85 @@ fn hole(span: Span) -> Raw {
     raw(RawKind::Hole, span)
 }
 
+/// The level variables of a checker's level, in order, each once.
+fn level_vars(types: &frontend::typing::types::Types, l: Type, out: &mut Vec<VarId>) {
+    match types.node(l) {
+        TypeNode::Var(v) if !out.contains(&v) => out.push(v),
+        TypeNode::LevelAdd(x, _) => level_vars(types, x, out),
+        TypeNode::LevelMax(a, b) => {
+            level_vars(types, a, out);
+            level_vars(types, b, out);
+        }
+        _ => {}
+    }
+}
+
+/// `name + 1`: a frontend level, which is 1 or more, over the kernel's level
+/// parameter `name`, which is 0 or more.
+/// See Note [Declared types at every level].
+fn level_above(name: &str, span: Span) -> RawLevel {
+    RawLevel::Plus(Box::new(RawLevel::Name(name.into(), span)), 1)
+}
+
 fn sort(level: u32, span: Span) -> Raw {
     raw(RawKind::Sort(RawLevel::Num(level)), span)
 }
+
+// Note [Levels from the checker]
+//
+// The frontend's levels start at 1, the kernel's at 0, where its
+// propositions live. A frontend level variable `v` is the kernel's `v + 1`
+// over a level parameter `v`, so a level is never 0 where the frontend's
+// never is: `@Type` in `ident : &{t: @Type} -> t -> t` is `@Type (u.0 + 1)`,
+// and `imax` agrees with the frontend's `max`, as it does on nonzero
+// levels. A constant level `n` is `n`.
+//
+// A definition's level parameters are the level variables of its type as
+// the checker generalised it, named as the signature names them (`u: @l`)
+// or `u.i`. The level of each `@Type` its signature writes is read by
+// walking the written signature beside that type, the level of a
+// `&{t: @Type}` field or a `(t: @Type) ->` binder being the variable `t`'s.
+// The constraints between a definition's levels, inferred or stated with
+// `if`, are not stated by level parameters, so such a definition is named
+// rather than checked.
+//
+// A use leaves its levels out, and the kernel's spine infers them from the
+// arguments' types, a `_`'s solution included. A level nothing fixes, as in
+// `is_empty (new {})`, takes its least value, as the frontend settles a
+// level its type does not mention (`Items::settling_free_levels`). A
+// definition used in its own body is at its own levels.
+
+// Note [Declared types at every level]
+//
+// A declared type's universe is the checker's closed form, `max(c,
+// level(a) + k, ..)` over its parameters: each parameter at a bare `@Type` (or the first at a named
+// level) is a level parameter `u.a` of the type, so `Box : (a: @Type) ->
+// @Type` is `Box : (a: @Type (u.a + 1)) -> @Type (u.a + 1)` and `Box (@Type
+// 1)` is `Box` at level 1. Every part of the closed form is 1 or more, so the
+// universe is written as a successor, `@Type (@max u.a u.b + 1)`, which the
+// spine matches against a type's universe. An index at a bare `@Type` is at
+// level 1, as in the frontend. A parameter whose level the stated universe
+// bounds has no level parameter that states the bound, and is named.
+//
+// The machine types over types, `@Vec a` and the rest, `@Comp r a` and
+// `@Eff r a`, the monad over them, `@Slot l t` of a record, an effect's
+// parameters, an operation's own type fields and a handler's result types
+// are level-polymorphic the same way. A record type is the pairs `@Rec`
+// computes to, built directly, so its fields may be at different levels;
+// only the fields a row variable stands for are at level 1.
+// See Note [Declaration levels].
+
+// Note [Type-level functions unfolded]
+//
+// The frontend unfolds a type-level function at each use, glued to its
+// name, so `Future : @Type -> @Type = \b => @Future b` takes a type at any
+// level and `Future s` is at the level of `s`. Its
+// result's level depends on its body, which a level parameter cannot say
+// without the body, so a saturated use of one whose parameter is a bare
+// `@Type` is unfolded here too: its body, its parameters bound to the
+// arguments as `let`-transparent values are. The definition itself stays,
+// at level 1, for a use that does not apply it to every argument.
+// See Note [Glued aliases].
 
 // Note [Recursion assumed to terminate]
 //
@@ -533,7 +651,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
         Elab {
             comp,
-            items: Items::new(src),
+            items: Items::new(src).settling_free_levels(),
             homes: comp.units.iter().map(|u| u.checker.homes()).collect(),
             index,
             state: HashMap::new(),
@@ -541,6 +659,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             data: HashMap::new(),
             axioms: HashMap::new(),
             pending: HashMap::new(),
+            level_params: HashMap::new(),
+            universes: HashMap::new(),
             assumed: HashMap::new(),
             rejected: HashMap::new(),
             stack: Vec::new(),
@@ -605,7 +725,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 let name = Self::kernel_name(key);
                 let span = self.index[&key].2;
                 let ty = self.pending[&key].clone();
-                let constant = Item { name: name.clone(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+                let level_params = self.level_params.get(&key).cloned().unwrap_or_default();
+                let constant = Item { name: name.clone(), span, level_params, ty, body: ItemBody::Axiom };
                 self.emit(constant).map_err(|d| self.type_rejected(key, d))?;
                 self.assumed.insert(key, false);
                 return Ok(name);
@@ -642,7 +763,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     fn elaborate(&mut self, key: Key, unit: usize, item: &'a AstItem, span: Span) -> Out<Name> {
         let name = Self::kernel_name(key);
         let vars = std::rc::Rc::new(self.comp.units[unit].checker.sig_names(key.1));
-        let scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
+        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, levels: Default::default(), refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
+        if let AstItem::Def { sig: Some(sig), .. } | AstItem::Alias { sig, .. } = item {
+            scope.levels = std::rc::Rc::new(self.def_levels(key, *sig, &scope)?);
+        }
+        let level_params = self.level_params.get(&key).cloned().unwrap_or_default();
         match item {
             AstItem::Def { sig: None, .. } => Err("no type is written for it".into()),
             AstItem::Def { sig: Some(sig), body, .. } | AstItem::Alias { sig, body, .. } => {
@@ -669,10 +794,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 let body_raw = body_raw
                     .map(|b| ctx_names.iter().rev().fold(b, |b, n| raw(RawKind::Lam(n.as_str().into(), None, Box::new(b)), span)));
                 self.pending.remove(&key);
-                let axiom = |ty: Raw| Item { name: name.clone(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+                let axiom = |ty: Raw| Item { name: name.clone(), span, level_params: level_params.clone(), ty, body: ItemBody::Axiom };
                 // See Note [Recursion assumed to terminate].
                 let body_name: Name = format!("{name}#body").into();
-                let body_item = |b: Raw| Item { name: body_name.clone(), span, level_params: Vec::new(), ty: ty.clone(), body: ItemBody::Definition(b) };
+                let body_item = |b: Raw| Item { name: body_name.clone(), span, level_params: level_params.clone(), ty: ty.clone(), body: ItemBody::Definition(b) };
                 let constant = self.assumed.contains_key(&key);
                 let why = match body_raw {
                     Ok(b) => {
@@ -680,7 +805,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                         let checked = if constant {
                             self.emit(body_item(b.clone()))
                         } else {
-                            let def = Item { name: name.clone(), span, level_params: Vec::new(), ty: ty.clone(), body: ItemBody::Definition(b.clone()) };
+                            let def = Item { name: name.clone(), span, level_params: level_params.clone(), ty: ty.clone(), body: ItemBody::Definition(b.clone()) };
                             self.emit(def)
                         };
                         let Err(mut d) = checked else {
@@ -821,7 +946,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             RawConstructor { name: "Extend".into(), span, fields: vec![("l".into(), var(LABEL, span)), ("r".into(), var(ROW, span))], result: None },
         ];
         emit(self, item(ROW, sort(1, span), ItemBody::Data(ctors)))?;
-        emit(self, item(EFF, pi(var(ROW, span), pi(sort(1, span), sort(1, span))), ItemBody::Axiom))?;
+        let u = || raw(RawKind::Sort(level_above("u", span)), span);
+        let leveled = |name: &str, ty: Raw, body: ItemBody| Item { name: name.into(), span, level_params: vec![("u".into(), span)], ty, body };
+        emit(self, leveled(EFF, pi(var(ROW, span), pi(u(), u())), ItemBody::Axiom))?;
         let arm = |tag: &str, fields: Vec<(Option<Name>, Name)>, body: Raw| RawArm {
             pattern: RawPattern::Ctor { data: Some(ROW.into()), tag: tag.into(), fields },
             body,
@@ -833,7 +960,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         ];
         let matched = raw(RawKind::Match(Box::new(var("r", span)), arms), span);
         let body = raw(RawKind::Lam("r".into(), None, Box::new(raw(RawKind::Lam("b".into(), None, Box::new(matched)), span))), span);
-        emit(self, item(COMP, pi(var(ROW, span), pi(sort(1, span), sort(1, span))), ItemBody::Definition(body)))?;
+        emit(self, leveled(COMP, pi(var(ROW, span), pi(u(), u())), ItemBody::Definition(body)))?;
         Ok(var(ROW, span))
     }
 
@@ -971,13 +1098,20 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let mut cur = sig;
         let mut params = Vec::new();
         let mut inner = scope.clone();
+        let (types, levels) = self.effect_param_levels(key, sig, "", span)?;
+        let mut types = types.into_iter();
         while let Ty::Arrow { binder, from, effect: None, to } = self.ast().ty(cur) {
-            params.push((binder.map_or("_".into(), |b| Name::from(b.as_str())), self.ty(*from, &inner)?));
+            let dom = match types.next().flatten() {
+                Some(t) => t,
+                None => self.ty(*from, &inner)?,
+            };
+            params.push((binder.map_or("_".into(), |b| Name::from(b.as_str())), dom));
             inner.locals.extend(binder.map(|b| (b, Name::from(b.as_str()))));
             cur = *to;
         }
         let ty = params.into_iter().rev().fold(var(LABEL, span), |cod, (n, dom)| raw(RawKind::Pi(n, Box::new(dom), Box::new(cod)), span));
-        let item = Item { name: name.clone(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+        let level_params = levels.into_iter().map(|l| (l, span)).collect();
+        let item = Item { name: name.clone(), span, level_params, ty, body: ItemBody::Axiom };
         self.emit(item).map_err(|d| self.type_rejected(key, d))?;
         Ok(name)
     }
@@ -1011,11 +1145,150 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let Some((_, params)) = MACHINE_TYPES.iter().find(|(n, _)| *n == name) else {
             return Err(format!("the builtin type `{name}`"));
         };
-        let ty = params.iter().rev().fold(sort(1, span), |cod, is_type| {
-            let dom = if *is_type { sort(1, span) } else { var("@Nat", span) };
+        // A type over types is at their level, `@Vec a` at the level of `a`.
+        // See Note [Declared types at every level].
+        let generic = params.iter().any(|is_type| *is_type);
+        let universe = || if generic { raw(RawKind::Sort(level_above("u", span)), span) } else { sort(1, span) };
+        let ty = params.iter().rev().fold(universe(), |cod, is_type| {
+            let dom = if *is_type { universe() } else { var("@Nat", span) };
             raw(RawKind::Pi("_".into(), Box::new(dom), Box::new(cod)), span)
         });
-        self.postulate(name, ty, span)
+        if !generic {
+            return self.postulate(name, ty, span);
+        }
+        if !self.items.defines(name) {
+            let item = Item { name: name.into(), span, level_params: vec![("u".into(), span)], ty, body: ItemBody::Axiom };
+            self.emit(item).map_err(|d| d.root().msg.clone())?;
+        }
+        Ok(var(name, span))
+    }
+
+    // ## Levels
+
+    /// The level parameters of definition `key`, one for each level
+    /// variable its type generalises, by the checker's variable; and the
+    /// level of each `@Type` its signature writes, in `universes`.
+    /// See Note [Levels from the checker].
+    fn def_levels(&mut self, key: Key, sig: Aol<Ty>, scope: &Scope) -> Out<HashMap<VarId, Name>> {
+        let checker = self.comp.units[scope.unit].checker;
+        let Some(t) = checker.own_values().iter().find(|(n, _)| *n == key.1).map(|(_, t)| checker.zonk(*t)) else { return Ok(HashMap::new()) };
+        let mut found: Vec<(Aol<Ty>, Type)> = Vec::new();
+        let by_name: HashMap<&str, VarId> = scope.vars.iter().map(|(id, n)| (n.as_str(), *id)).collect();
+        let fields: Vec<UseField> = self.ast().ctx_params.get(sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
+        for f in &fields {
+            if !self.is_universe(f.ty) {
+                continue;
+            }
+            if let Some(l) = by_name.get(f.name.as_str()).and_then(|id| checker.var_level(*id)) {
+                found.push((f.ty, l));
+            }
+        }
+        self.walk_levels(sig, t, scope.unit, &mut found);
+        let types = checker.types();
+        let mut vars: Vec<VarId> = Vec::new();
+        for (_, l) in &found {
+            level_vars(types, *l, &mut vars);
+        }
+        if vars.is_empty() {
+            for (at, l) in found {
+                if let TypeNode::Level(n) = types.node(l) {
+                    self.universes.insert(at, RawLevel::Num(n));
+                }
+            }
+            return Ok(HashMap::new());
+        }
+        let set: std::collections::HashSet<VarId> = vars.iter().copied().collect();
+        if !checker.level_constraints_over(&set).is_empty() {
+            return Err("constraints between its levels, which the kernel's level parameters do not state".into());
+        }
+        let span = self.index.get(&key).map_or(Span::at(0), |e| e.2);
+        let mut names: HashMap<VarId, Name> = HashMap::new();
+        let mut params = Vec::new();
+        for (i, v) in vars.iter().enumerate() {
+            let name: Name = match scope.vars.get(v) {
+                Some(n) => n.as_str().into(),
+                None => format!("u.{i}").into(),
+            };
+            params.push((name.clone(), span));
+            names.insert(*v, name);
+        }
+        let inner = Scope { levels: std::rc::Rc::new(names.clone()), ..scope.clone() };
+        for (at, l) in found {
+            let level = self.frontend_level(l, &inner).ok_or("a level of an unexpected shape")?;
+            self.universes.insert(at, level);
+        }
+        self.level_params.insert(key, params);
+        Ok(names)
+    }
+
+    /// Whether a written type is a universe, `@Type` or `@Type l`.
+    fn is_universe(&self, ty: Aol<Ty>) -> bool {
+        match self.ast().ty(ty) {
+            Ty::Con { module: None, name } => name.as_str() == "@Type",
+            Ty::App(f, _) => matches!(self.ast().ty(*f), Ty::Con { module: None, name } if name.as_str() == "@Type"),
+            Ty::Term(e) => match self.ast().expr(*e) {
+                Expr::App(f, _) => matches!(self.ast().expr(*f), Expr::Var { module: None, name } if name.as_str() == "@Type"),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Each universe written in `written` with its level in `t`, the
+    /// checker's type for it.
+    fn walk_levels(&self, written: Aol<Ty>, t: Type, unit: usize, out: &mut Vec<(Aol<Ty>, Type)>) {
+        let checker = self.comp.units[unit].checker;
+        let types = checker.types();
+        match (self.ast().ty(written), types.node(t)) {
+            _ if self.is_universe(written) => {
+                if let Some(l) = types.universe_level(t) {
+                    out.push((written, l));
+                }
+                // A `(t: @Type) ->` binder's type is `@TypeOf t`, and its
+                // level is `t`'s.
+                if let TypeNode::App(head, arg) = types.node(t) {
+                    if let (TypeNode::Con(c), TypeNode::Var(v)) = (types.node(head), types.node(arg)) {
+                        if let (true, Some(l)) = (c.as_str() == frontend::typing::types::TYPE_OF, checker.var_level(v)) {
+                            out.push((written, l));
+                        }
+                    }
+                }
+            }
+            (Ty::Arrow { from, to, .. }, TypeNode::Arrow(a, b, _)) => {
+                let (from, to) = (*from, *to);
+                self.walk_levels(from, a, unit, out);
+                self.walk_levels(to, b, unit, out);
+            }
+            (Ty::App(f, a), TypeNode::App(g, b)) => {
+                let (f, a) = (*f, *a);
+                self.walk_levels(f, g, unit, out);
+                self.walk_levels(a, b, unit, out);
+            }
+            (Ty::Tuple(items), TypeNode::Tuple(ts)) => {
+                let items = self.ast().slice(*items).to_vec();
+                let ts = types.items(ts);
+                if items.len() == ts.len() {
+                    for (w, t) in items.into_iter().zip(ts) {
+                        self.walk_levels(w, t, unit, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A level of the checker's, over the owner's level parameters: a
+    /// level variable `v` is the kernel's `v + 1`. `None` for one the owner
+    /// does not generalise. See Note [Levels from the checker].
+    fn frontend_level(&self, l: Type, scope: &Scope) -> Option<RawLevel> {
+        let types = self.comp.units[scope.unit].checker.types();
+        Some(match types.node(l) {
+            TypeNode::Level(n) => RawLevel::Num(n),
+            TypeNode::Var(v) => level_above(scope.levels.get(&v)?, Span::at(0)),
+            TypeNode::LevelAdd(x, n) => RawLevel::Plus(Box::new(self.frontend_level(x, scope)?), n),
+            TypeNode::LevelMax(a, b) => RawLevel::Max(Box::new(self.frontend_level(a, scope)?), Box::new(self.frontend_level(b, scope)?)),
+            _ => return None,
+        })
     }
 
     // ## Signatures
@@ -1023,9 +1296,6 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// A definition's type, its `&` fields first as explicit binders: the
     /// type, the fields' names, how a use solves each, and which are labels.
     fn signature(&mut self, sig: Aol<Ty>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Vec<Solved>, Vec<StrId>)> {
-        if self.ast().level_params.get(sig).is_some() {
-            return Err("level parameters (#538), which are not carried over yet".into());
-        }
         let fields: Vec<UseField> = self.ast().ctx_params.get(sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
         if fields.iter().any(|f| f.before != 0) {
             return Err("a `&` after explicit parameters".into());
@@ -1140,31 +1410,83 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     // ## Declared types
 
     /// A declared type's signature, with a universe to be set by
-    /// [`Self::at_level`], its parameters' names, and the universe it states.
-    fn data_signature(&mut self, sig: Aol<Ty>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Option<u32>)> {
-        if self.ast().level_params.get(sig).is_some() || self.ast().ctx_params.get(sig).is_some() {
+    /// [`Self::at_level`], its parameters' names, the universe it states,
+    /// and its universe by its parameters' levels, from the checker's closed
+    /// form. See Note [Declared types at every level].
+    fn data_signature(&mut self, key: Key, sig: Aol<Ty>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Option<u32>, Option<Universe>)> {
+        if self.ast().ctx_params.get(sig).is_some() {
             return Err("a declaration with `&` parameters".into());
         }
+        let closed = self.comp.units[scope.unit].checker.declared_level(key.1).cloned();
         let mut cur = sig;
         let mut params = Vec::new();
         let mut inner = scope.clone();
+        let mut levels: Vec<Name> = Vec::new();
+        let mut param_levels: Vec<Option<RawLevel>> = Vec::new();
         while let Ty::Arrow { binder, from, effect, to } = self.ast().ty(cur) {
             let (binder, from, to) = (*binder, *from, *to);
             if effect.is_some() {
                 return Err("an effectful arrow in a declaration's signature".into());
             }
-            let dom = self.ty(from, &inner)?;
+            let i = params.len();
             let name = binder.unwrap_or_else(|| StrId::intern("_"));
+            let level = match closed.as_ref().and_then(|c| c.params.get(i)) {
+                Some(ParamLevel::Stated(n)) => Some(RawLevel::Num(*n)),
+                Some(ParamLevel::Free { at_most: None }) => {
+                    let l: Name = format!("u.{}", if name.as_str() == "_" { i.to_string() } else { name.to_string() }).into();
+                    levels.push(l.clone());
+                    Some(level_above(&l, self.ty_span(from)))
+                }
+                Some(ParamLevel::Free { at_most: Some(_) }) => return Err("a parameter whose level the declaration's stated universe bounds".into()),
+                Some(ParamLevel::Like(j)) => param_levels.get(*j).cloned().flatten(),
+                Some(ParamLevel::Other) | None => None,
+            };
+            let dom = match &level {
+                Some(l) => raw(RawKind::Sort(l.clone()), self.ty_span(from)),
+                None => self.ty(from, &inner)?,
+            };
+            param_levels.push(level);
             params.push((name, dom, self.ty_span(cur)));
             inner.locals.extend(binder.map(|b| (b, Name::from(b.as_str()))));
             cur = to;
         }
+        if closed.is_none() && self.ast().level_params.get(sig).is_some() {
+            return Err("a declaration with level parameters the checker gave no universe".into());
+        }
         let stated = match self.ast().ty(cur) {
             Ty::Con { module: None, name } if matches!(name.as_str(), "@Type" | "@Class") => None,
+            _ if closed.is_some() => None,
             _ => match self.ty(cur, &inner)?.kind {
                 RawKind::Sort(RawLevel::Num(n)) => Some(n),
                 _ => return Err("a declaration whose universe is not a number".into()),
             },
+        };
+        let universe = match closed {
+            Some(c) => {
+                // Each part is a level of 1 or more, written one below, so the
+                // universe is a successor, `@Type (@max a b + 1)`, as the
+                // universe of a type at those levels is.
+                let mut below: Vec<RawLevel> = Vec::new();
+                // The least any part is, which `c` need not exceed.
+                let mut floor = 0;
+                for (i, k) in &c.terms {
+                    let Some(Some(p)) = param_levels.get(*i) else { continue };
+                    let (part, least) = match p {
+                        RawLevel::Num(n) => (RawLevel::Num(n - 1 + k), n + k),
+                        RawLevel::Plus(inner, 1) if *k == 0 => ((**inner).clone(), 1),
+                        RawLevel::Plus(inner, 1) => (RawLevel::Plus(inner.clone(), *k), 1 + k),
+                        _ => return Err("a parameter level of an unexpected shape".into()),
+                    };
+                    floor = floor.max(least);
+                    below.push(part);
+                }
+                if c.konst > floor {
+                    below.insert(0, RawLevel::Num(c.konst - 1));
+                }
+                let level = below.into_iter().reduce(|a, b| RawLevel::Max(Box::new(a), Box::new(b))).expect("a universe has a part");
+                Some(Universe { least: c.konst, level: RawLevel::Plus(Box::new(level), 1), params: levels })
+            }
+            None => None,
         };
         let names = params.iter().map(|(n, ..)| *n).collect();
         let span = self.ty_span(cur);
@@ -1172,14 +1494,14 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             .into_iter()
             .rev()
             .fold(sort(0, span), |cod, (n, dom, span)| raw(RawKind::Pi(n.as_str().into(), Box::new(dom), Box::new(cod)), span));
-        Ok((ty, names, stated))
+        Ok((ty, names, stated, universe))
     }
 
     /// `ty` with its final universe set to `level`.
-    fn at_level(ty: Raw, level: u32) -> Raw {
+    fn at_level(ty: Raw, level: RawLevel) -> Raw {
         match ty.kind {
             RawKind::Pi(n, dom, cod) => raw(RawKind::Pi(n, dom, Box::new(Self::at_level(*cod, level))), ty.span),
-            _ => sort(level, ty.span),
+            _ => raw(RawKind::Sort(level), ty.span),
         }
     }
 
@@ -1197,7 +1519,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     fn structure(&mut self, key: Key, span: Span, sig: Aol<Ty>, fields: &[(StrId, Aol<Ty>)], scope: &Scope) -> Out<Prepared> {
-        let (ty, params, stated) = self.data_signature(sig, scope)?;
+        let (ty, params, stated, universe) = self.data_signature(key, sig, scope)?;
         let inner = scope.with(params.iter().copied());
         let mut raws: Vec<(Name, Raw)> = Vec::new();
         let mut field_scope = inner.clone();
@@ -1215,6 +1537,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             ctors: vec![RawConstructor { name: STRUCT_TAG.into(), span, fields: raws, result: None }],
             stated,
             least,
+            universe,
             variants: vec![(StrId::intern(STRUCT_TAG), 0, fields.iter().map(|(f, _)| Some(*f)).collect())],
             indexed: false,
             fields: Some(fields.iter().map(|(f, _)| *f).collect()),
@@ -1248,26 +1571,38 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         for p in &block {
             self.waiting.remove(&p.key);
         }
-        let stated: Vec<u32> = block.iter().filter_map(|p| p.stated).collect();
-        let level = match stated.first() {
-            Some(&l) if stated.iter().any(|s| *s != l) => {
-                let why = "a type of a mutual block whose members state different universes".to_string();
+        // See Note [Declared types at every level].
+        let (level, least, level_params) = match block[0].universe.clone() {
+            Some(u) if block.iter().all(|p| p.universe.as_ref().is_some_and(|o| o.same(&u))) => (u.level, u.least, u.params),
+            Some(_) => {
+                let why = "a type of a mutual block whose members' universes differ".to_string();
                 self.fail_block(&block, &why);
                 return Err(why);
             }
-            Some(&l) => l,
-            None => block.iter().map(|p| p.least).max().unwrap_or(1),
+            None => {
+                let stated: Vec<u32> = block.iter().filter_map(|p| p.stated).collect();
+                let level = match stated.first() {
+                    Some(&l) if stated.iter().any(|s| *s != l) => {
+                        let why = "a type of a mutual block whose members state different universes".to_string();
+                        self.fail_block(&block, &why);
+                        return Err(why);
+                    }
+                    Some(&l) => l,
+                    None => block.iter().map(|p| p.least).max().unwrap_or(1),
+                };
+                (RawLevel::Num(level), level, Vec::new())
+            }
         };
         for p in &block {
-            self.data.insert(p.key, Data { name: Self::kernel_name(p.key), variants: p.variants.clone(), level, indexed: p.indexed });
+            self.data.insert(p.key, Data { name: Self::kernel_name(p.key), variants: p.variants.clone(), level: least, indexed: p.indexed });
         }
         let items: Vec<Item> = block
             .iter()
             .map(|p| Item {
                 name: Self::kernel_name(p.key),
                 span: p.span,
-                level_params: Vec::new(),
-                ty: Self::at_level(p.ty.clone(), level),
+                level_params: level_params.iter().map(|l| (l.clone(), p.span)).collect(),
+                ty: Self::at_level(p.ty.clone(), level.clone()),
                 body: ItemBody::Data(p.ctors.clone()),
             })
             .collect();
@@ -1333,7 +1668,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 .chain(std::iter::once(value))
                 .rev()
                 .fold(matched, |b, p| raw(RawKind::Lam(p, None, Box::new(b)), span));
-            let proj = Item { name: format!("{name}.{f}").into(), span, level_params: Vec::new(), ty: proj_ty, body: ItemBody::Definition(body) };
+            let level_params = p.universe.as_ref().map_or_else(Vec::new, |u| u.params.iter().map(|l| (l.clone(), span)).collect());
+            let proj = Item { name: format!("{name}.{f}").into(), span, level_params, ty: proj_ty, body: ItemBody::Definition(body) };
             self.emit(proj).map_err(|d| self.type_rejected(key, d))?;
         }
         Ok(())
@@ -1358,7 +1694,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     fn union(&mut self, key: Key, span: Span, sig: Aol<Ty>, variants: &[frontend::VariantDecl], scope: &Scope) -> Out<Prepared> {
-        let (ty, params, stated) = self.data_signature(sig, scope)?;
+        let (ty, params, stated, universe) = self.data_signature(key, sig, scope)?;
         let inner = scope.with(params.iter().copied());
         let mut ctors = Vec::new();
         let mut shapes = Vec::new();
@@ -1393,7 +1729,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
         let least = if ctors.iter().flat_map(|c| &c.fields).any(|(_, r)| self.stores_types(r)) { 2 } else { 1 };
         let indexed = variants.iter().any(|v| v.result.is_some());
-        Ok(Prepared { key, span, ty, params, ctors, stated, least, variants: shapes, indexed, fields: None })
+        Ok(Prepared { key, span, ty, params, ctors, stated, least, universe, variants: shapes, indexed, fields: None })
     }
 
     /// After `let x = value`, bound last in `inner`: remember the value
@@ -1429,6 +1765,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     fn ty(&mut self, ty: Aol<Ty>, scope: &Scope) -> Out<Raw> {
         let span = self.ty_span(ty);
+        if let Some(level) = self.universes.get(&ty) {
+            return Ok(raw(RawKind::Sort(level.clone()), span));
+        }
         match self.ast().ty(ty) {
             Ty::Term(e) => match self.ast().expr(*e) {
                 Expr::Var { module: None, name } if scope.let_static(*name).is_some() => Ok(scope.let_static(*name).expect("a value").clone()),
@@ -1438,6 +1777,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Ty::Con { module: None, name } | Ty::Var(name) if scope.is_local(*name) => Ok(var(scope.local(*name).expect("a local"), span)),
             Ty::Con { module, name } => self.type_name(*module, *name, scope, span),
             Ty::Var(name) => Err(format!("the type variable `{name}`")),
+            Ty::App(..) if self.alias_use(ty, scope).is_some() => {
+                let (key, args) = self.alias_use(ty, scope).expect("an alias use");
+                self.unfold_alias(key, &args, scope)
+            }
             Ty::App(f, a) => {
                 if let Ty::Con { module: None, name } = self.ast().ty(*f) {
                     if name.as_str() == "@Type" {
@@ -1482,6 +1825,64 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             }
             Ty::MetaE(_) => Err("a splice".into()),
         }
+    }
+
+    /// A saturated use of a type-level function with a parameter at any
+    /// level, `Future s`: its definition and arguments.
+    /// See Note [Type-level functions unfolded].
+    fn alias_use(&self, ty: Aol<Ty>, scope: &Scope) -> Option<(Key, Vec<Aol<Ty>>)> {
+        let mut args = Vec::new();
+        let mut head = ty;
+        while let Ty::App(f, a) = self.ast().ty(head) {
+            args.push(*a);
+            head = *f;
+        }
+        args.reverse();
+        let Ty::Con { module, name } = self.ast().ty(head) else { return None };
+        if module.is_none() && scope.is_local(*name) {
+            return None;
+        }
+        let key = self.type_key(*module, *name, scope)?;
+        let &(_, AstItem::Alias { params, sig, .. }, _) = self.index.get(&key)? else { return None };
+        if self.ast().slice(*params).len() != args.len() || !self.has_free_universe(*sig) {
+            return None;
+        }
+        Some((key, args))
+    }
+
+    /// Whether a type-level function's signature takes a type at any level.
+    fn has_free_universe(&self, sig: Aol<Ty>) -> bool {
+        let mut cur = sig;
+        while let Ty::Arrow { from, to, .. } = self.ast().ty(cur) {
+            if matches!(self.ast().ty(*from), Ty::Con { module: None, name } if name.as_str() == "@Type") {
+                return true;
+            }
+            cur = *to;
+        }
+        false
+    }
+
+    /// The body of type-level function `key` with `args` for its parameters.
+    fn unfold_alias(&mut self, key: Key, args: &[Aol<Ty>], scope: &Scope) -> Out<Raw> {
+        let &(unit, AstItem::Alias { params, ty: body, .. }, _) = &self.index[&key] else { unreachable!("an alias") };
+        let params = self.ast().slice(*params).to_vec();
+        let mut inner = Scope {
+            unit,
+            locals: Vec::new(),
+            owner: scope.owner,
+            vars: Default::default(),
+            levels: Default::default(),
+            refined: false,
+            labels: Vec::new(),
+            row: None,
+            statics: Vec::new(),
+        };
+        for (p, a) in params.iter().zip(args) {
+            let value = self.ty(*a, scope)?;
+            inner.push(*p);
+            inner.statics.push((inner.locals.len() - 1, value));
+        }
+        self.ty(*body, &inner)
     }
 
     /// A type named in `scope`.
@@ -1971,12 +2372,20 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let kname = self.reference(key, scope)?;
         let profile = self.profiles.get(&key).cloned().unwrap_or_default();
         let ctx = resolved.ctx_args.get(&site);
+        // A definition used in its own body is at its own levels.
+        let head = match self.level_params.get(&key) {
+            Some(levels) if key == scope.owner && !levels.is_empty() => {
+                let args = levels.iter().map(|(l, _)| LevelArg { name: l.clone(), level: RawLevel::Name(l.clone(), span), span }).collect();
+                raw(RawKind::Var(kname.clone(), args), span)
+            }
+            _ => var(&kname, span),
+        };
         let unified = profile.iter().any(|(_, s)| *s == Solved::Unified);
         // A call of the definition itself stays bare, for the kernel to see
         // as structural recursion.
         let solving = unified && key != scope.owner && matches!(self.ast().expr(site), Expr::Var { .. });
         let (solutions, record_rows) = if solving { self.solutions(key, site, &profile, scope) } else { Default::default() };
-        let applied = self.with_ctx(var(&kname, span), &profile, &solutions, ctx, scope, span)?;
+        let applied = self.with_ctx(head, &profile, &solutions, ctx, scope, span)?;
         // What the walk did not reach, the checker's type for the reference
         // fixes (an operator's type is that of its application).
         if !solving {
@@ -2307,10 +2716,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             TypeNode::NatAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.frontend_type(a, scope)?, self.frontend_type(b, scope)?]), span)),
             TypeNode::NatMul(a, b) => Ok(raw(RawKind::Operator("*".into(), vec![self.frontend_type(a, scope)?, self.frontend_type(b, scope)?]), span)),
             TypeNode::App(f, a) => {
-                if let (TypeNode::Con(head), TypeNode::Level(n)) = (types.node(f), types.node(a)) {
-                    if head.as_str() == "@Type" {
-                        return Ok(sort(n, span));
-                    }
+                if types.universe_level(t).is_some() {
+                    let level = self.frontend_level(a, scope).ok_or("a universe at a level variable the definition does not generalise (#538)")?;
+                    return Ok(raw(RawKind::Sort(level), span));
                 }
                 let f = self.frontend_type(f, scope)?;
                 let a = self.frontend_type(a, scope)?;

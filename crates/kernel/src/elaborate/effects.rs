@@ -8,9 +8,10 @@ use std::rc::Rc;
 
 use frontend::typing::Handled;
 use frontend::{Expr, FieldDecl, Handler, Item as AstItem, SliceSlot, Ty, Type, TypeNode, UseField};
+use frontend::typing::unify::levels::ParamLevel;
 use utilities::{Aol, Span, StrId};
 
-use super::{app, hole, raw, sort, var, Elab, Key, Out, Scope, COMP, EFF, LABEL, ROW};
+use super::{app, hole, level_above, raw, sort, var, Elab, Key, Out, Scope, COMP, EFF, LABEL, ROW};
 use crate::syntax::{Item, ItemBody, Raw, RawArm, RawConstructor, RawKind, RawPattern};
 use crate::term::Name;
 
@@ -133,14 +134,18 @@ impl<'a> Elab<'_, 'a, '_> {
             return Ok(());
         }
         self.row_type(span)?;
-        let emit = |elab: &mut Self, name: &str, ty: Raw, body: ItemBody| {
-            let item = Item { name: name.into(), span, level_params: Vec::new(), ty, body };
+        let emit_at = |elab: &mut Self, name: &str, levels: &[&str], ty: Raw, body: ItemBody| {
+            let level_params = levels.iter().map(|l| (Name::from(*l), span)).collect();
+            let item = Item { name: name.into(), span, level_params, ty, body };
             elab.emit(item).map_err(|d| format!("the kernel refuses `{name}`: {}", d.root().msg))
         };
+        let emit = |elab: &mut Self, name: &str, ty: Raw, body: ItemBody| emit_at(elab, name, &[], ty, body);
         let v = |n: &str| var(n, span);
         let row = || var(ROW, span);
         let label = || var(LABEL, span);
         let ty1 = || sort(1, span);
+        // The values a computation returns are of types at any level.
+        let any = |l: &str| raw(RawKind::Sort(level_above(l, span)), span);
         let extend = |l: Raw, r: Raw| apps(var("@Row.Extend", span), [l, r]);
         let ctor = |name: &str, fields: Vec<(&str, Raw)>, result: Raw| RawConstructor {
             name: name.into(),
@@ -187,29 +192,29 @@ impl<'a> Elab<'_, 'a, '_> {
         };
         let lt = || extend(v("l"), v("t"));
 
-        let ty = pi("r", row(), pi("a", ty1(), arrow(v("a"), eff(v("r"), v("a"))), span), span);
-        emit(self, "@Eff.pure", ty, ItemBody::Axiom)?;
-        let ty = pi("r", row(), pi("a", ty1(), arrow(v("a"), comp(v("r"), v("a"))), span), span);
+        let ty = pi("r", row(), pi("a", any("u"), arrow(v("a"), eff(v("r"), v("a"))), span), span);
+        emit_at(self, "@Eff.pure", &["u"], ty, ItemBody::Axiom)?;
+        let ty = pi("r", row(), pi("a", any("u"), arrow(v("a"), comp(v("r"), v("a"))), span), span);
         let body = lam("r", lam("a", on_row(lam("x", v("x"), span), lam("x", apps(v("@Eff.pure"), [lt(), v("a"), v("x")]), span)), span), span);
-        emit(self, PURE, ty, ItemBody::Definition(body))?;
+        emit_at(self, PURE, &["u"], ty, ItemBody::Definition(body))?;
 
         let bind_ty = |c: &dyn Fn(Raw, Raw) -> Raw| {
             let cont = arrow(v("a"), c(v("r"), v("b")));
-            pi("r", row(), pi("a", ty1(), pi("b", ty1(), arrow(c(v("r"), v("a")), arrow(cont, c(v("r"), v("b")))), span), span), span)
+            pi("r", row(), pi("a", any("u"), pi("b", any("w"), arrow(c(v("r"), v("a")), arrow(cont, c(v("r"), v("b")))), span), span), span)
         };
-        emit(self, "@Eff.bind", bind_ty(&eff), ItemBody::Axiom)?;
+        emit_at(self, "@Eff.bind", &["u", "w"], bind_ty(&eff), ItemBody::Axiom)?;
         let extended = lam("m", lam("k", apps(v("@Eff.bind"), [lt(), v("a"), v("b"), v("m"), v("k")]), span), span);
         let body = lam("r", lam("a", lam("b", on_row(lam("m", lam("k", app(v("k"), v("m")), span), span), extended), span), span), span);
-        emit(self, BIND, bind_ty(&comp), ItemBody::Definition(body))?;
+        emit_at(self, BIND, &["u", "w"], bind_ty(&comp), ItemBody::Definition(body))?;
 
         let lift_ty = |from: Raw| {
-            pi("r", row(), pi("s", row(), pi("a", ty1(), arrow(sub(v("r"), v("s")), arrow(from, comp(v("s"), v("a")))), span), span), span)
+            pi("r", row(), pi("s", row(), pi("a", any("u"), arrow(sub(v("r"), v("s")), arrow(from, comp(v("s"), v("a")))), span), span), span)
         };
-        emit(self, "@Eff.lift", lift_ty(eff(v("r"), v("a"))), ItemBody::Axiom)?;
+        emit_at(self, "@Eff.lift", &["u"], lift_ty(eff(v("r"), v("a"))), ItemBody::Axiom)?;
         let empty = lam("p", lam("m", apps(v(PURE), [v("s"), v("a"), v("m")]), span), span);
         let extended = lam("p", lam("m", apps(v("@Eff.lift"), [lt(), v("s"), v("a"), v("p"), v("m")]), span), span);
         let body = lam("r", lam("s", lam("a", on_row(empty, extended), span), span), span);
-        emit(self, LIFT, lift_ty(comp(v("r"), v("a"))), ItemBody::Definition(body))
+        emit_at(self, LIFT, &["u"], lift_ty(comp(v("r"), v("a"))), ItemBody::Definition(body))
     }
 
     /// A row as a term, its labels in the order given.
@@ -777,14 +782,20 @@ impl<'a> Elab<'_, 'a, '_> {
     /// The scope of effect `key`'s declaration, its parameters bound under
     /// names ending in `tag`, which keeps the parameters of several effects
     /// apart in one telescope: each parameter's name in the kernel and type.
-    fn effect_scope(&mut self, key: Key, tag: &str) -> Out<(Scope, Vec<(Name, Raw)>)> {
+    fn effect_scope(&mut self, key: Key, tag: &str) -> Out<(Scope, Vec<(Name, Raw)>, Vec<Name>)> {
         let (unit, sig, _) = self.effect_decl(key).ok_or("an effect")?;
         let vars = Rc::new(self.comp.units[unit].checker.sig_names(key.1));
-        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
+        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, levels: Default::default(), refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
         let mut params = Vec::new();
         let mut cur = sig;
+        let span = self.ty_span(sig);
+        let (types, levels) = self.effect_param_levels(key, sig, tag, span)?;
+        let mut types = types.into_iter();
         while let Ty::Arrow { binder, from, effect: None, to } = self.ast().ty(cur) {
-            let ty = self.ty(*from, &scope)?;
+            let ty = match types.next().flatten() {
+                Some(ty) => ty,
+                None => self.ty(*from, &scope)?,
+            };
             let name: Name = format!("{}{tag}", binder.map_or("_".to_string(), |b| b.to_string())).into();
             if let Some(b) = binder {
                 scope.locals.push((*b, name.clone()));
@@ -792,17 +803,54 @@ impl<'a> Elab<'_, 'a, '_> {
             params.push((name, ty));
             cur = *to;
         }
-        Ok((scope, params))
+        Ok((scope, params, levels))
+    }
+
+    /// The universe of each parameter of effect `key` that takes types at
+    /// any level, over level parameters of its own suffixed by `tag`, by the
+    /// checker's closed form. See Note [Declared types at every level].
+    pub(super) fn effect_param_levels(&mut self, key: Key, sig: Aol<Ty>, tag: &str, span: Span) -> Out<(Vec<Option<Raw>>, Vec<Name>)> {
+        let unit = self.index.get(&key).map(|e| e.0).ok_or("an effect")?;
+        let Some(closed) = self.comp.units[unit].checker.declared_level(key.1).cloned() else { return Ok((Vec::new(), Vec::new())) };
+        let mut types: Vec<Option<Raw>> = Vec::new();
+        let mut levels: Vec<Name> = Vec::new();
+        let mut cur = sig;
+        let mut i = 0;
+        while let Ty::Arrow { binder, to, .. } = self.ast().ty(cur) {
+            let ty = match closed.params.get(i) {
+                Some(ParamLevel::Free { at_most: None }) => {
+                    let l: Name = format!("u.{}{tag}", binder.map_or(i.to_string(), |b| b.to_string())).into();
+                    levels.push(l.clone());
+                    Some(raw(RawKind::Sort(level_above(&l, span)), span))
+                }
+                Some(ParamLevel::Free { at_most: Some(_) }) => return Err("an effect parameter whose level is bounded".into()),
+                Some(ParamLevel::Like(j)) => types.get(*j).cloned().flatten(),
+                _ => None,
+            };
+            types.push(ty);
+            cur = *to;
+            i += 1;
+        }
+        Ok((types, levels))
     }
 
     /// Operation `op` of effect `key` in effect scope `scope`: its own
     /// fields, bound in `scope`, its argument and its result.
-    fn operation_parts(&mut self, key: Key, op: StrId, scope: &mut Scope, tag: &str) -> Out<(Vec<(Name, Raw)>, Raw, Raw)> {
+    fn operation_parts(&mut self, key: Key, op: StrId, scope: &mut Scope, tag: &str, levels: &mut Vec<Name>) -> Out<(Vec<(Name, Raw)>, Raw, Raw)> {
         let (_, _, ops) = self.effect_decl(key).ok_or("an effect")?;
         let decl = *ops.iter().find(|o| o.name == op).ok_or("an operation")?;
         let mut own = Vec::new();
         for f in self.own_fields(decl.ty) {
-            let ty = self.ty(f.ty, scope)?;
+            // An operation generic in a type takes it at any level.
+            let ty = match self.ast().ty(f.ty) {
+                Ty::Con { module: None, name } if name.as_str() == "@Type" => {
+                    let level: Name = format!("u.{}{tag}", f.name).into();
+                    let ty = raw(RawKind::Sort(level_above(&level, f.span)), f.span);
+                    levels.push(level);
+                    ty
+                }
+                _ => self.ty(f.ty, scope)?,
+            };
             let name: Name = format!("{}{tag}", f.name).into();
             scope.locals.push((f.name, name.clone()));
             own.push((name, ty));
@@ -823,8 +871,8 @@ impl<'a> Elab<'_, 'a, '_> {
             return Ok(name);
         }
         let span = self.index.get(&key).map_or(Span::at(0), |e| e.2);
-        let (mut scope, params) = self.effect_scope(key, "")?;
-        let (own, arg, res) = self.operation_parts(key, op, &mut scope, "")?;
+        let (mut scope, params, mut levels) = self.effect_scope(key, "")?;
+        let (own, arg, res) = self.operation_parts(key, op, &mut scope, "", &mut levels)?;
         self.effect_prelude(span)?;
         let label = apps(var(&effect, span), params.iter().map(|(n, _)| var(n, span)));
         let member = apps(var(MEMBER, span), [label, var("r'", span)]);
@@ -832,7 +880,8 @@ impl<'a> Elab<'_, 'a, '_> {
         let ty = pi("_", member, pi("_", arg, comp, span), span);
         let ty = pi("r'", var(ROW, span), ty, span);
         let ty = params.into_iter().chain(own).rev().fold(ty, |cod, (n, dom)| pi(&n, dom, cod, span));
-        let item = Item { name: name.clone(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+        let level_params = levels.into_iter().map(|l| (l, span)).collect();
+        let item = Item { name: name.clone(), span, level_params, ty, body: ItemBody::Axiom };
         self.emit(item).map_err(|d| format!("the kernel refuses operation `{op}`: {}", d.root().msg))?;
         Ok(name)
     }
@@ -974,16 +1023,20 @@ impl<'a> Elab<'_, 'a, '_> {
         let mut methods: Vec<Raw> = Vec::new();
         let mut handled = r.clone();
         let mut labels = Vec::new();
+        let mut level_params: Vec<(Name, Span)> = Vec::new();
         for (i, key) in keys.iter().enumerate() {
             let tag = format!("'{i}");
             let effect = self.require(*key)?;
-            let (scope, params) = self.effect_scope(*key, &tag)?;
+            let (scope, params, levels) = self.effect_scope(*key, &tag)?;
+            level_params.extend(levels.into_iter().map(|l| (l, span)));
             labels.push(apps(var(&effect, span), params.iter().map(|(n, _)| var(n, span))));
             telescope.extend(params);
             let (_, _, ops) = self.effect_decl(*key).expect("a declared effect");
             for op in ops.iter().map(|o| o.name).collect::<Vec<_>>() {
                 let mut op_scope = scope.clone();
-                let (own, arg, res) = self.operation_parts(*key, op, &mut op_scope, &format!("'{i}'{op}"))?;
+                let mut own_levels = Vec::new();
+                let (own, arg, res) = self.operation_parts(*key, op, &mut op_scope, &format!("'{i}'{op}"), &mut own_levels)?;
+                level_params.extend(own_levels.into_iter().map(|l| (l, span)));
                 let resume = pi("_", res, comp(r.clone(), b.clone()), span);
                 let method = pi("_", arg, pi("_", resume, comp(r.clone(), b.clone()), span), span);
                 methods.push(own.into_iter().rev().fold(method, |cod, (n, dom)| pi(&n, dom, cod, span)));
@@ -997,9 +1050,11 @@ impl<'a> Elab<'_, 'a, '_> {
             ty = pi("_", m, ty, span);
         }
         ty = pi("_", pi("_", a, comp(r, b.clone()), span), ty, span);
-        ty = pi("r'", var(ROW, span), pi("a'", sort(1, span), pi("b'", sort(1, span), ty, span), span), span);
+        let any = |l: &str| raw(RawKind::Sort(level_above(l, span)), span);
+        ty = pi("r'", var(ROW, span), pi("a'", any("u.a'"), pi("b'", any("u.b'"), ty, span), span), span);
         ty = telescope.into_iter().rev().fold(ty, |cod, (n, dom)| pi(&n, dom, cod, span));
-        let item = Item { name: name.clone(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+        level_params.extend(["u.a'", "u.b'"].map(|l| (Name::from(l), span)));
+        let item = Item { name: name.clone(), span, level_params, ty, body: ItemBody::Axiom };
         self.emit(item).map_err(|d| format!("the kernel refuses the handler `{name}`: {}", d.root().msg))?;
         Ok(name)
     }

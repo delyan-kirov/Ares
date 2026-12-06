@@ -98,6 +98,26 @@ pub(crate) fn check_in(sig: &Signature, scope: (&[Name], &[Val], &Env), level_na
     checker.check(&mut ctx, t, expected)
 }
 
+/// The type of `t`, a term that synthesises it, in a context the elaborator
+/// built; `None` when it does not synthesise one or is ill-typed.
+pub(crate) fn infer_in(sig: &Signature, scope: (&[Name], &[Val], &Env), level_names: &[Name], t: &Term) -> Option<Val> {
+    if !inferable(t) {
+        return None;
+    }
+    let checker = Rechecker {
+        sig,
+        current: sig.len() as GlobalId,
+    };
+    let (names, types, env) = scope;
+    let mut ctx = Context {
+        names: names.to_vec(),
+        types: types.to_vec(),
+        env: env.clone(),
+        level_names: level_names.to_vec(),
+    };
+    checker.infer(&mut ctx, t).ok()
+}
+
 struct Rechecker<'s> {
     sig: &'s Signature,
     /// The global being re-checked: it may name only the globals before it.
