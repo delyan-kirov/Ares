@@ -591,7 +591,10 @@ constructor or operation that binds a type in its own `&` stores a
 universe, which makes its type large. An effect has kind `@Effect`, which is no
 universe (8.1), but it has a level, the least that holds its operations, and an
 effectful arrow `a -> <E x> b` lives at the level of its effects too. A declared type's level names must each
-be the universe of one of its parameters.
+be the universe of one of its parameters. An index of a family (6.3) takes
+types at the level its signature states, a bare `@Type` at level 1, since its
+constructors' results fix it: with `Expr : @Type -> @Type` and a constructor
+returning `Expr @Int`, `Expr a` puts `a` at level 1.
 
 ```ares
 $ Pair : &{u: @l} -> (a: @Type u) -> (b: @Type u) -> @Type u = @struct fst: a, snd: b,

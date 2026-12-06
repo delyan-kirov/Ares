@@ -41,7 +41,7 @@ use utilities::{Code, Result, Span};
 use super::{Checker, Context};
 use crate::level::Level;
 use crate::nbe::{global_type, quote, BindingVal, Closure, Lvl, Val};
-use crate::recheck::check_in;
+use crate::recheck::{check_in, infer_in};
 use crate::signature::GlobalId;
 use crate::syntax::{Raw, RawKind};
 use crate::term::{children, mentions, rename, Index, Name, Term};
@@ -206,9 +206,19 @@ impl Holes {
                 }
             }
             (Level::Succ(p), Level::Succ(t)) => self.level(p, t),
+            // `@max a b` is zero only when both are.
+            (Level::Max(p1, p2), _) if !self.level_open(t) && t.is_zero() => self.level(p1, t) && self.level(p2, t),
             (Level::Max(p1, p2), Level::Max(t1, t2)) | (Level::IMax(p1, p2), Level::IMax(t1, t2)) => {
-                self.level(p1, t1) && self.level(p2, t2)
+                let saved = self.levels.clone();
+                if self.level(p1, t1) && self.level(p2, t2) {
+                    return true;
+                }
+                self.levels = saved;
+                self.level_open(p)
             }
+            // A level this matching cannot take apart, `@max u v` against
+            // `2`, says nothing: step 3 decides.
+            _ if self.level_open(p) => true,
             _ => p.equal(t),
         }
     }
@@ -292,6 +302,7 @@ impl Checker<'_> {
                 for (i, l) in given.into_iter().enumerate() {
                     match l.or_else(|| solved.next().cloned().flatten()) {
                         Some(l) => levels.push(l),
+                        None if self.settle_levels => levels.push(Level::Zero),
                         None => {
                             let global = self.sig.global(id);
                             let (name, param) = (&global.name, &global.level_params[i]);
@@ -447,6 +458,21 @@ impl Checker<'_> {
                 self.unify(holes, holes.depth, &result, expected);
             }
         }
+        // A level only a `_`'s type fixes: the type of its solution, matched
+        // against the type it should have.
+        if holes.levels.iter().any(Option::is_none) && elaborated.len() == args.len() {
+            let placeholders = holes.count;
+            for j in 0..args.len() {
+                let Some(solution) = holes.terms[j].clone() else { continue };
+                if !matches!(elaborated[j], Arg::Hole) || (0..placeholders).any(|ix| mentions(&solution, ix)) {
+                    continue;
+                }
+                let scope = (&ctx.names[..], &ctx.types[..], &ctx.env);
+                let Some(found) = infer_in(&self.sig, scope, &ctx.level_names, &solution) else { continue };
+                let dom = self.domain(ctx, head, holes, &elaborated[..j]).expect("a function before");
+                self.unify(holes, ctx.depth(), &dom, &found);
+            }
+        }
         // A guess dropped for a conflict elsewhere may still be right; step
         // 3 decides.
         for (solution, guess) in holes.terms.iter_mut().zip(guesses.0) {
@@ -457,6 +483,13 @@ impl Checker<'_> {
         for (solution, guess) in holes.levels.iter_mut().zip(guesses.1) {
             if solution.is_none() {
                 *solution = guess;
+            }
+        }
+        // A level nothing fixed takes its least value, when the items settle
+        // free levels, before the waiting arguments need it.
+        if self.settle_levels {
+            for l in holes.levels.iter_mut().filter(|l| l.is_none()) {
+                *l = Some(Level::Zero);
             }
         }
         // An argument that waited is checked against its type as the others

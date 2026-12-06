@@ -1,0 +1,57 @@
+$ @mod UNIVERSE_LEVELS
+
+# \file UNIVERSE_LEVELS.ares
+# \info Universe levels: a bare `@Type` takes types at any level, so one
+#       definition serves data and types alike; a named level `u: @l` is
+#       given or inferred at each use; a declared type lives at the level
+#       of its parameters.
+
+# A bare `@Type`: `ident` takes data and types.
+$ ident : &{ t: @Type } -> t -> t = \x => x
+
+# A named level, given at a use or left to unification.
+$ id : &{ u: @l } -> (t: @Type u) -> t -> t = \x => x
+
+$ three : @Int = id &{ .u = 1 } @Int 3
+
+$ four : @Int = id @Int 4
+
+# Two types at one level.
+$ same_level : &{ w: @l } -> (t: @Type w) -> (p: @Type w) -> @Int = 0
+
+# A type at the level of its parameters: `Box @Int` holds data, and
+# `Box (@Type 1)` holds a type.
+$ Box : (a: @Type) -> @Type = @struct item: a,
+
+$ boxed : Box @Int = { .item = 7 }
+
+$ boxed_type : Box (@Type 1) = { .item = @Int }
+
+$ Pair : &{ u: @l } -> (a: @Type u) -> (b: @Type u) -> @Type u = @struct fst: a, snd: b,
+
+$ pair : Pair @Int Bool = { .fst = 1, .snd = true }
+
+$ type_pair : Pair (@Type 1) (@Type 1) = { .fst = @Int, .snd = Bool }
+
+# A type-level function is unfolded at each use, at the level of its
+# argument.
+$ Many : @Type -> @Type = \a => @Vec a
+
+$ none : Many (@Type 1) = @vec_new {}
+
+$ unbox : &{ a: @Type } -> Box a -> a = \b => b.item
+
+$ test : @Int =
+    if ident 7 != 7 =>
+        1
+    else if three + four != 7 =>
+        2
+    else if unbox boxed != 7 =>
+        3
+    else if pair.fst != 1 =>
+        4
+    else if same_level @Int Bool != 0 =>
+        5
+    else
+        0
+$ !assert (test == 0) "UNIVERSE_LEVELS: a check failed"

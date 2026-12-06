@@ -2,8 +2,9 @@
 //! elaborates each definition to the kernel's input and the kernel checks it
 //! again. Over every library module and example, the kernel must reject
 //! nothing, the dependent definitions of `INDEXED_FAMILIES` must be among
-//! those it checks in full, and so must the effectful code of `EFFECTS` and
-//! the examples of effect subsumption.
+//! those it checks in full, and so must the effectful code of `EFFECTS`, the
+//! examples of effect subsumption and the level-polymorphic definitions of
+//! `UNIVERSE_LEVELS`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -245,5 +246,17 @@ fn the_kernel_checks_general_recursion_assuming_it_terminates() {
         for name in *ordinary {
             assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "{file}: `{name}` is not checked:\n{text}");
         }
+    }
+}
+
+#[test]
+fn the_kernel_checks_universe_levels() {
+    let (ok, text) = check(&root().join("examples/UNIVERSE_LEVELS.ares"));
+    assert!(ok, "{text}");
+    // Bare and named levels are the kernel's level parameters, a declared
+    // type is at the level of its parameters, and a type-level function is
+    // unfolded at each use, so each holds types as well as data.
+    for name in ["ident", "id", "three", "four", "same_level", "Box", "boxed", "boxed_type", "Pair", "type_pair", "Many", "none", "unbox"] {
+        assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "`{name}` is not checked:\n{text}");
     }
 }

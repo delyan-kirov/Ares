@@ -1526,6 +1526,29 @@ impl<'a> Checker<'a> {
         &self.unifier.types
     }
 
+    /// The closed form of declared type `name`'s universe, by its
+    /// parameters' levels. See Note [Declaration levels].
+    pub fn declared_level(&self, name: StrId) -> Option<&unify::levels::DeclLevel> {
+        self.unifier.decl_levels.get(&name)
+    }
+
+    /// The level of type variable `id`, zonked, when it carries one.
+    pub fn var_level(&self, id: VarId) -> Option<Type> {
+        self.unifier.var_level(id).map(|l| self.unifier.zonk(l))
+    }
+
+    /// `ty` with every solved variable replaced, its levels included.
+    pub fn zonk(&self, ty: Type) -> Type {
+        self.unifier.zonk(ty)
+    }
+
+    /// The level constraints of the schemes whose variables `vars` all
+    /// covers, each `(lhs, rhs)` for `lhs <= rhs`, zonked.
+    pub fn level_constraints_over(&self, vars: &HashSet<VarId>) -> Vec<(Type, Type)> {
+        let map: HashMap<VarId, Type> = vars.iter().map(|v| (*v, self.unifier.types.var(*v))).collect();
+        self.unifier.scheme_constraints_over(&map).into_iter().map(|(l, r, _)| (self.unifier.zonk(l), self.unifier.zonk(r))).collect()
+    }
+
     /// Every value name visible at the top level of this module (its own and
     /// the imported ones), with its type as a user reads it.
     pub fn visible_values(&self) -> Vec<(&'static str, String)> {

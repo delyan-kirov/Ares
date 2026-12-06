@@ -241,6 +241,11 @@ pub struct LevelLe {
 // at level `pi + k` bounds the parameter, `pi <= c - k`, which each use of
 // the declaration checks. Universes are not cumulative, so
 // `Box : (t: @Type) -> @Type 2` puts `Box @Int` in `@Type 2` and no other.
+//
+// An index of a family takes types at the level its signature states, a
+// bare `@Type` at level 1: its constructors' results fix it, as
+// `Num: .. -> Expr @Int` does, so `Expr a` puts `a` at level 1. Indices
+// follow the parameters in `params`, each `Stated` or `Other`.
 // See Note [Level constraints].
 
 /// What a declared type's parameter ranges over, for its level.
