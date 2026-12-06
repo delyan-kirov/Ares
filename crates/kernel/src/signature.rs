@@ -61,6 +61,26 @@ pub struct DataDecl {
     /// See Note [A declaration's globals are contiguous].
     pub projections: Vec<GlobalId>,
     pub recursor: GlobalId,
+    /// The declarations of its mutual block, in order, itself among them:
+    /// just itself for a type declared alone.
+    /// See Note [Mutual inductive types].
+    pub block: Rc<[DataId]>,
+}
+
+/// Where a recursor of a mutual block finds its arguments: after the
+/// uniform parameters, one motive per member of the block, then the methods
+/// for every member's constructors, member by member.
+/// See Note [Mutual inductive types].
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    /// The declaration's position in its block, which is its motive's.
+    pub position: usize,
+    /// How many members the block has, so how many motives.
+    pub members: usize,
+    /// How many methods come before the declaration's own.
+    pub first_method: usize,
+    /// How many methods there are in all.
+    pub methods: usize,
 }
 
 /// A parameter or a constructor field: its type is a term over the
@@ -79,8 +99,10 @@ pub struct ConstructorDecl {
     /// The forded fields, over all of `params`: the fields as written, then
     /// one equality per index.
     pub fields: Vec<Param>,
-    /// Which fields are `D` itself, at the uniform parameters.
-    pub recursive: Vec<bool>,
+    /// For each field that is a member of the block at the uniform
+    /// parameters (`D` itself, for a type declared alone), that member's
+    /// position in the block.
+    pub recursive: Vec<Option<usize>>,
     /// The fields as written, over the uniform parameters only.
     pub surface: Vec<Param>,
     /// The indices of the constructor's result, over the uniform parameters
@@ -252,8 +274,21 @@ impl Signature {
         self.by_name.insert(global.name.clone(), id);
     }
 
+    /// How many inductive declarations there are.
+    pub fn datas_len(&self) -> usize {
+        self.datas.len()
+    }
+
     pub fn data(&self, id: DataId) -> &DataDecl {
         &self.datas[id as usize]
+    }
+
+    /// Where the recursor of `id` finds its motive and methods.
+    pub fn layout(&self, id: DataId) -> Layout {
+        let block = &self.data(id).block;
+        let position = block.iter().position(|d| *d == id).expect("a declaration is in its own block");
+        let count = |ds: &[DataId]| ds.iter().map(|d| self.data(*d).constructors.len()).sum();
+        Layout { position, members: block.len(), first_method: count(&block[..position]), methods: count(block) }
     }
 
     pub fn data_mut(&mut self, id: DataId) -> &mut DataDecl {
@@ -294,7 +329,11 @@ impl Signature {
         globals(&global.ty, &mut out);
         match &global.kind {
             GlobalKind::Definition(body) => globals(body, &mut out),
-            GlobalKind::Data(data) => out.extend(self.declared_with(*data)),
+            GlobalKind::Data(data) => {
+                out.extend(self.declared_with(*data));
+                // A mutual block is one declaration: each member rests on the others.
+                out.extend(self.datas[*data as usize].block.iter().map(|d| self.datas[*d as usize].global));
+            }
             GlobalKind::Constructor(data, _) | GlobalKind::Recursor(data) | GlobalKind::Projection(data, _, _) => {
                 out.insert(self.datas[*data as usize].global);
             }
@@ -410,6 +449,7 @@ impl Signature {
                 constructors: constructors.collect(),
                 projections: decl.projections.iter().map(|g| global(*g)).collect(),
                 recursor: global(decl.recursor),
+                block: decl.block.iter().map(|d| data(*d)).collect(),
             });
         }
         out
@@ -473,3 +513,31 @@ impl Signature {
 // without a gap, and a projection the declaration does not record is
 // rejected. So a declaration cannot leave out one of its globals, claim
 // another's, or have one added after a later global.
+
+// Note [Mutual inductive types]
+//
+// Types that recurse through each other are declared together, as one
+// block, as in Lean 4 and Coq: `Expr` with a field of type `Stmt` and
+// `Stmt` with a field of type `Expr`. The members share their uniform
+// parameters, universe and level parameters, and each may occur in any
+// member's constructors as a recursive field, under the same restricted
+// positivity as a type declared alone. Indices are each member's own.
+// See Note [Strict positivity, restricted].
+//
+// Each member's recursor takes one motive per member and the methods for
+// every member's constructors, so an induction hypothesis on a field of
+// another member is that member's motive, and iota recurses through that
+// member's recursor with the same motives and methods:
+//
+//     Expr.elim : &{m_Expr, m_Stmt} -> (P: Expr -> @Type m_Expr)
+//               -> (Q: Stmt -> @Type m_Stmt) -> (methods of Expr and Stmt)
+//               -> (x: Expr) -> P x
+//
+// The motives have a level each, since a match on one member passes the
+// others the motive `\_ => @Top`, a proposition, whatever its own is. A
+// declaration alone is a block of one, with the recursor it always had.
+//
+// The block's globals are contiguous, as one declaration's are: the type
+// formers, then each member's constructors and projections, then the
+// recursors.
+// See Note [A declaration's globals are contiguous].

@@ -29,7 +29,7 @@ use crate::nbe::{apply, eval, fst, global_type, quote, BindingVal, Closure, Env,
 use crate::observational::{cast, eq, native_pi, relation_type};
 use crate::inductive::{constructor_type, ford, projection_type, recursive_shape, recursor_type};
 use crate::signature::{Builtins, ConstructorDecl, DataDecl, DataId, Global, GlobalId, GlobalKind, Param, Signature};
-use crate::syntax::{error, parse_script, Item, ItemBody, LevelArg, Primitive, Raw, RawConstructor, RawKind, RawLevel};
+use crate::syntax::{error, item_mentions, parse_script, Item, ItemBody, LevelArg, Primitive, Raw, RawConstructor, RawKind, RawLevel};
 use crate::term::{mentions, mentions_global, Binding, Name, Term, TermDisplay};
 
 /// The operators whose result has the type of their operands, so an `@Int`
@@ -57,10 +57,20 @@ fn negates(raw: &Raw) -> bool {
 }
 
 /// Check every global of a script, after the prelude's.
+/// Inductive declarations in a row, each mentioning a later one of the
+/// row, are one mutual block. See Note [Mutual inductive types].
 pub fn check_script(src: &str) -> Result<Signature> {
     let mut items = Items::new(src);
-    for item in parse_script(src)? {
-        items.check(&item)?;
+    let parsed = parse_script(src)?;
+    let data = |item: &Item| matches!(item.body, ItemBody::Data(_));
+    let mut i = 0;
+    while i < parsed.len() {
+        let mut end = i + 1;
+        while data(&parsed[i]) && end < parsed.len() && data(&parsed[end]) && parsed[i..end].iter().any(|it| item_mentions(it, &parsed[end].name)) {
+            end += 1;
+        }
+        items.check_block(&parsed[i..end])?;
+        i = end;
     }
     Ok(items.finish())
 }
@@ -87,6 +97,12 @@ impl<'s> Items<'s> {
     /// Check `item` and add it to the signature.
     pub fn check(&mut self, item: &Item) -> Result<()> {
         self.checker.check_item(item)
+    }
+
+    /// Check inductive declarations that mention each other, as one mutual
+    /// block, and add them to the signature. See Note [Mutual inductive types].
+    pub fn check_block(&mut self, items: &[Item]) -> Result<()> {
+        self.checker.check_block(items)
     }
 
     /// Whether a global is named `name`, the prelude's included.
@@ -157,6 +173,32 @@ impl Checker<'_> {
         error(self.src, code, span, msg)
     }
 
+    fn check_block(&mut self, items: &[Item]) -> Result<()> {
+        let [first, rest @ ..] = items else { return Ok(()) };
+        if rest.is_empty() {
+            return self.check_item(first);
+        }
+        if let Some(item) = items.iter().find(|i| !matches!(i.body, ItemBody::Data(_))) {
+            return Err(self.error(Code::Unsupported, item.span, "only inductive types are declared together, as a mutual block"));
+        }
+        let level_names: Vec<Name> = first.level_params.iter().map(|(n, _)| n.clone()).collect();
+        for item in items {
+            if self.sig.lookup(&item.name).is_some_and(|id| !self.sig.is_prelude(id)) {
+                return Err(self.error(Code::DuplicateSymbol, item.span, format!("`{}` is already defined", item.name)));
+            }
+            let names: Vec<Name> = item.level_params.iter().map(|(n, _)| n.clone()).collect();
+            if names != level_names {
+                return Err(self.error(Code::Unsupported, item.span, "the types of a mutual block must have the same level parameters"));
+            }
+        }
+        for (i, (name, span)) in first.level_params.iter().enumerate() {
+            if level_names[..i].contains(name) {
+                return Err(self.error(Code::DuplicateSymbol, *span, format!("level `{name}` is bound twice")));
+            }
+        }
+        self.check_data(&items.iter().collect::<Vec<_>>(), level_names)
+    }
+
     fn check_item(&mut self, item: &Item) -> Result<()> {
         if self.sig.lookup(&item.name).is_some_and(|id| !self.sig.is_prelude(id)) {
             return Err(self.error(Code::DuplicateSymbol, item.span, format!("`{}` is already defined", item.name)));
@@ -168,8 +210,8 @@ impl Checker<'_> {
             }
             level_names.push(name.clone());
         }
-        if let ItemBody::Data(ctors) = &item.body {
-            return self.check_data(item, level_names, ctors);
+        if let ItemBody::Data(_) = &item.body {
+            return self.check_data(&[item], level_names);
         }
         let mut ctx = Context::new(level_names.clone());
         ctx.item = item.name.clone();
@@ -204,133 +246,187 @@ impl Checker<'_> {
     }
 
     // Rule [Data-Form]
-    fn check_data(&mut self, item: &Item, level_names: Vec<Name>, ctors: &[RawConstructor]) -> Result<()> {
-        let mut ctx = Context::new(level_names.clone());
-        let (ty, _) = self.check_type(&mut ctx, &item.ty)?;
-        let mut params = Vec::new();
-        let mut result = &ty;
-        while let Term::Pi(b) = result {
-            params.push(Param {
-                name: b.name.clone(),
-                ty: b.dom.clone(),
-                level: b.dom_level.clone(),
-            });
-            result = &b.cod;
-        }
-        let Term::Sort(level) = result.clone() else {
-            return Err(self.error(
-                Code::Unsupported,
-                item.ty.span,
-                "an inductive type's signature must end in `@Type l` after its parameters and indices",
-            ));
+    // Rule [Data-Mutual]
+    /// Check inductive declarations that may mention each other: one alone,
+    /// or the members of a mutual block, which share their uniform
+    /// parameters. See Note [Mutual inductive types].
+    fn check_data(&mut self, items: &[&Item], level_names: Vec<Name>) -> Result<()> {
+        let ctors_of = |item: &Item| -> Vec<RawConstructor> {
+            match &item.body {
+                ItemBody::Data(ctors) => ctors.clone(),
+                _ => unreachable!("a block holds inductive declarations only"),
+            }
         };
-        if !level.is_nonzero() {
-            return Err(self.error(
-                Code::Unsupported,
-                item.ty.span,
-                "inductive propositions are not supported: the type must be in `@Type l` with `l >= 1`",
-            ));
-        }
-        let uniform = uniform_params(&params, ctors);
-        for (i, index) in params[uniform..].iter().enumerate() {
-            if (0..i as u32).any(|v| mentions(&index.ty, v)) {
+        let mut formers: Vec<(Term, Vec<Param>, Level)> = Vec::new();
+        for item in items {
+            let mut ctx = Context::new(level_names.clone());
+            let (ty, _) = self.check_type(&mut ctx, &item.ty)?;
+            let mut params = Vec::new();
+            let mut result = &ty;
+            while let Term::Pi(b) = result {
+                params.push(Param {
+                    name: b.name.clone(),
+                    ty: b.dom.clone(),
+                    level: b.dom_level.clone(),
+                });
+                result = &b.cod;
+            }
+            let Term::Sort(level) = result.clone() else {
                 return Err(self.error(
                     Code::Unsupported,
                     item.ty.span,
-                    format!("the type of index `{}` may depend on the parameters, not on earlier indices", index.name),
+                    "an inductive type's signature must end in `@Type l` after its parameters and indices",
                 ));
-            }
-            if !index.level.is_nonzero() {
+            };
+            if !level.is_nonzero() {
                 return Err(self.error(
                     Code::Unsupported,
                     item.ty.span,
-                    format!("index `{}` must be data, in `@Type l` with `l >= 1`, not a proof", index.name),
+                    "inductive propositions are not supported: the type must be in `@Type l` with `l >= 1`",
+                ));
+            }
+            formers.push((ty, params, level));
+        }
+        let uniform = items.iter().zip(&formers).map(|(item, (_, params, _))| uniform_params(params, &ctors_of(item))).min().unwrap_or(0);
+        let shared = |a: &[Param], b: &[Param]| a.iter().zip(b).all(|(x, y)| x.ty == y.ty && x.level.equal(&y.level));
+        for (item, (_, params, level)) in items.iter().zip(&formers).skip(1) {
+            if !level.equal(&formers[0].2) {
+                return Err(self.error(Code::Unsupported, item.ty.span, "the types of a mutual block must live in one universe"));
+            }
+            if !shared(&formers[0].1[..uniform], &params[..uniform]) {
+                return Err(self.error(
+                    Code::Unsupported,
+                    item.ty.span,
+                    format!("the types of a mutual block must share their parameters, and `{}` and `{}` do not", items[0].name, item.name),
                 ));
             }
         }
-        let recursor_name: Name = format!("{}.elim", item.name).into();
-        let mut taken = vec![item.name.clone(), recursor_name.clone()];
-        // Constructor `Tag` of `D` is the global `D.Tag`.
-        let ctor_name = |c: &RawConstructor| -> Name { format!("{}.{}", item.name, c.name).into() };
-        for c in ctors {
-            self.fresh_global(&ctor_name(c), c.span, &taken)?;
-            taken.push(ctor_name(c));
+        for (item, (_, params, _)) in items.iter().zip(&formers) {
+            for (i, index) in params[uniform..].iter().enumerate() {
+                if (0..i as u32).any(|v| mentions(&index.ty, v)) {
+                    return Err(self.error(
+                        Code::Unsupported,
+                        item.ty.span,
+                        format!("the type of index `{}` may depend on the parameters, not on earlier indices", index.name),
+                    ));
+                }
+                if !index.level.is_nonzero() {
+                    return Err(self.error(
+                        Code::Unsupported,
+                        item.ty.span,
+                        format!("index `{}` must be data, in `@Type l` with `l >= 1`, not a proof", index.name),
+                    ));
+                }
+            }
         }
-        // `D.eq_Tag_f` for field `f` of constructor `Tag`, or `D.eq_Tag_argN`
-        // for the unnamed `N`th field.
-        let projection_name = |c: &RawConstructor, j: usize| -> Name {
+
+        // Constructor `Tag` of `D` is the global `D.Tag`, its projections
+        // `D.eq_Tag_f` for field `f`, or `D.eq_Tag_argN` for the unnamed
+        // `N`th field, and its recursor `D.elim`.
+        let ctor_name = |item: &Item, c: &RawConstructor| -> Name { format!("{}.{}", item.name, c.name).into() };
+        let projection_name = |item: &Item, c: &RawConstructor, j: usize| -> Name {
             match &*c.fields[j].0 {
                 "_" => format!("{}.eq_{}_arg{}", item.name, c.name, j + 1).into(),
                 field => format!("{}.eq_{}_{field}", item.name, c.name).into(),
             }
         };
-        let has_params = matches!(ty, Term::Pi(_));
-        for c in ctors.iter().filter(|_| has_params) {
-            for j in 0..c.fields.len() {
-                let name = projection_name(c, j);
-                self.fresh_global(&name, c.span, &taken)?;
-                taken.push(name);
+        let recursor_name = |item: &Item| -> Name { format!("{}.elim", item.name).into() };
+        let mut taken: Vec<Name> = Vec::new();
+        for (item, (ty, _, _)) in items.iter().zip(&formers) {
+            self.fresh_global(&item.name, item.span, &taken)?;
+            taken.push(item.name.clone());
+            self.fresh_global(&recursor_name(item), item.span, &taken)?;
+            taken.push(recursor_name(item));
+            let ctors = ctors_of(item);
+            for c in &ctors {
+                self.fresh_global(&ctor_name(item, c), c.span, &taken)?;
+                taken.push(ctor_name(item, c));
+            }
+            for c in ctors.iter().filter(|_| matches!(ty, Term::Pi(_))) {
+                for j in 0..c.fields.len() {
+                    let name = projection_name(item, c, j);
+                    self.fresh_global(&name, c.span, &taken)?;
+                    taken.push(name);
+                }
             }
         }
-        self.fresh_global(&recursor_name, item.span, &[])?;
 
-        let data = self.sig.add_data(DataDecl {
-            global: self.sig.next_global(),
-            params,
-            uniform,
-            level: level.clone(),
-            constructors: Vec::new(),
-            projections: Vec::new(),
-            recursor: GlobalId::MAX,
-        });
-        self.sig.add(Global {
-            name: item.name.clone(),
-            level_params: level_names.clone(),
-            ty: Rc::new(ty),
-            kind: GlobalKind::Data(data),
-        });
-        for (index, c) in ctors.iter().enumerate() {
-            let mut decl = self.check_constructor(data, &level_names, &level, c)?;
-            decl.global = self.sig.next_global();
-            self.sig.data_mut(data).constructors.push(decl);
-            let ty = constructor_type(self.sig.data(data), level_names.len(), index);
-            self.sig.add(Global {
-                name: ctor_name(c),
-                level_params: level_names.clone(),
-                ty: Rc::new(ty),
-                kind: GlobalKind::Constructor(data, index),
+        // The type formers first: a constructor's fields may mention any
+        // member of the block.
+        let mut datas = Vec::new();
+        for (item, (ty, params, level)) in items.iter().zip(&formers) {
+            let data = self.sig.add_data(DataDecl {
+                global: self.sig.next_global(),
+                params: params.clone(),
+                uniform,
+                level: level.clone(),
+                constructors: Vec::new(),
+                projections: Vec::new(),
+                recursor: GlobalId::MAX,
+                block: Rc::new([]),
             });
+            self.sig.add(Global {
+                name: item.name.clone(),
+                level_params: level_names.clone(),
+                ty: Rc::new(ty.clone()),
+                kind: GlobalKind::Data(data),
+            });
+            datas.push(data);
         }
-        // A type without parameters is equal only to itself, so its
-        // projections would say nothing.
-        for (index, c) in ctors.iter().enumerate().filter(|_| has_params) {
-            for j in 0..c.fields.len() {
-                let ty = projection_type(self.sig.data(data), level_names.len(), index, j);
-                let id = self.sig.next_global();
-                self.sig.data_mut(data).projections.push(id);
+        let block: Rc<[DataId]> = datas.iter().copied().collect();
+        for &data in &datas {
+            self.sig.data_mut(data).block = block.clone();
+        }
+        for ((item, (ty, _, level)), &data) in items.iter().zip(&formers).zip(&datas) {
+            let ctors = ctors_of(item);
+            for (index, c) in ctors.iter().enumerate() {
+                let mut decl = self.check_constructor(data, &level_names, level, c)?;
+                decl.global = self.sig.next_global();
+                self.sig.data_mut(data).constructors.push(decl);
+                let ty = constructor_type(self.sig.data(data), level_names.len(), index);
                 self.sig.add(Global {
-                    name: projection_name(c, j),
+                    name: ctor_name(item, c),
                     level_params: level_names.clone(),
                     ty: Rc::new(ty),
-                    kind: GlobalKind::Projection(data, index, j),
+                    kind: GlobalKind::Constructor(data, index),
                 });
+            }
+            // A type without parameters is equal only to itself, so its
+            // projections would say nothing.
+            for (index, c) in ctors.iter().enumerate().filter(|_| matches!(ty, Term::Pi(_))) {
+                for j in 0..c.fields.len() {
+                    let ty = projection_type(self.sig.data(data), level_names.len(), index, j);
+                    let id = self.sig.next_global();
+                    self.sig.data_mut(data).projections.push(id);
+                    self.sig.add(Global {
+                        name: projection_name(item, c, j),
+                        level_params: level_names.clone(),
+                        ty: Rc::new(ty),
+                        kind: GlobalKind::Projection(data, index, j),
+                    });
+                }
             }
         }
 
+        // One motive level per member of the block.
         let mut recursor_levels = level_names.clone();
-        let mut motive: Name = "m".into();
-        while recursor_levels.contains(&motive) {
-            motive = format!("{motive}2").into();
+        for j in 0..datas.len() {
+            let mut motive: Name = if j == 0 { "m".into() } else { format!("m{}", j + 1).into() };
+            while recursor_levels.contains(&motive) {
+                motive = format!("{motive}2").into();
+            }
+            recursor_levels.push(motive);
         }
-        recursor_levels.push(motive);
-        let ty = recursor_type(self.sig.data(data), level_names.len());
-        self.sig.data_mut(data).recursor = self.sig.next_global();
-        self.sig.add(Global {
-            name: recursor_name,
-            level_params: recursor_levels,
-            ty: Rc::new(ty),
-            kind: GlobalKind::Recursor(data),
-        });
+        for (item, &data) in items.iter().zip(&datas) {
+            let ty = recursor_type(&self.sig, data, level_names.len());
+            self.sig.data_mut(data).recursor = self.sig.next_global();
+            self.sig.add(Global {
+                name: recursor_name(item),
+                level_params: recursor_levels.clone(),
+                ty: Rc::new(ty),
+                kind: GlobalKind::Recursor(data),
+            });
+        }
         Ok(())
     }
 
@@ -338,6 +434,13 @@ impl Checker<'_> {
         let decl = self.sig.data(data);
         let (np, u) = (decl.params.len(), decl.uniform);
         let data_name = &self.sig.global(decl.global).name;
+        // Each member of the block, as its type former and its parameter count.
+        let members: Vec<(GlobalId, usize)> = decl.block.iter().map(|d| (self.sig.data(*d).global, self.sig.data(*d).params.len())).collect();
+        let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
+        let occurs = match members.len() {
+            1 => format!("`{data_name}` may only occur as the result of a field's type, applied to its own parameters"),
+            _ => format!("the types of `{data_name}`'s block may only occur as the result of a field's type, applied to their own parameters"),
+        };
         // The fields see the uniform parameters only; the indices are what the
         // constructor's result fixes.
         let mut ctx = Context::new(level_names.to_vec());
@@ -362,20 +465,16 @@ impl Checker<'_> {
             let ty_val = self.eval(&ctx, &ty);
             // Rule [Positivity-Restricted]
             // See Note [Strict positivity, restricted].
-            let is_self = is_recursive_field(&ty, decl.global, np, u, (u + i) as u32);
-            if !is_self && mentions_global(&ty, decl.global) {
-                return Err(self.error(
-                    Code::Unsupported,
-                    raw.span,
-                    format!("`{data_name}` may only occur as the result of a field's type, applied to its own parameters"),
-                ));
+            let target = recursive_field(&ty, &members, u, (u + i) as u32);
+            if target.is_none() && mentions_block(&ty) {
+                return Err(self.error(Code::Unsupported, raw.span, occurs.clone()));
             }
             surface.push(Param {
                 name: name.clone(),
                 ty: Rc::new(ty),
                 level: field_level,
             });
-            recursive.push(is_self);
+            recursive.push(target);
             ctx.bind(name, ty_val);
         }
         let indices: Vec<Rc<Term>> = match &c.result {
@@ -409,7 +508,7 @@ impl Checker<'_> {
                         ));
                     }
                 };
-                if indices.iter().any(|y| mentions_global(y, decl.global)) {
+                if indices.iter().any(|y| mentions_block(y)) {
                     return Err(self.error(Code::Unsupported, raw.span, format!("an index may not mention `{data_name}`")));
                 }
                 indices
@@ -504,22 +603,25 @@ pub(crate) fn is_data_at_own_params(ty: &Val, data: DataId, params: usize, unifo
 }
 
 // Rule [Positivity-Branching]
-/// Whether a field's type `ty`, over the uniform parameters and the fields
-/// before it (`depth` binders in all), is a recursive occurrence of the
-/// inductive type `global`: `(a_1: A_1) -> ... -> (a_k: A_k) -> D params ys`,
-/// with the uniform parameters passed through as themselves and `D` in no
-/// `A_i` and no index `y`. The check is syntactic, so it agrees with what
+/// Which member of the block `members` (each a type former and its
+/// parameter count) a field's type `ty`, over the uniform parameters and the
+/// fields before it (`depth` binders in all), is a recursive occurrence of:
+/// `(a_1: A_1) -> ... -> (a_k: A_k) -> D params ys`, with the uniform
+/// parameters passed through as themselves and no member of the block in
+/// any `A_i` or index `y`. The check is syntactic, so it agrees with what
 /// the recursor's generator reads off the field.
-pub(crate) fn is_recursive_field(ty: &Term, global: GlobalId, params: usize, uniform: usize, depth: u32) -> bool {
+/// See Note [Mutual inductive types].
+pub(crate) fn recursive_field(ty: &Term, members: &[(GlobalId, usize)], uniform: usize, depth: u32) -> Option<usize> {
     let (binders, body) = recursive_shape(ty);
     let k = binders.len() as u32;
     let args = spine(body);
     let own = |(p, a): (usize, &&Term)| matches!(a, Term::Var(v) if *v == depth + k - 1 - p as u32);
-    head(body) == Some(global)
-        && args.len() == params
-        && args[..uniform].iter().enumerate().all(own)
-        && !args[uniform..].iter().any(|a| mentions_global(a, global))
-        && !binders.iter().any(|b| mentions_global(&b.dom, global))
+    let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
+    let target = members.iter().position(|(g, n)| head(body) == Some(*g) && args.len() == *n)?;
+    let ok = args[..uniform].iter().enumerate().all(own)
+        && !args[uniform..].iter().any(|a| mentions_block(a))
+        && !binders.iter().any(|b| mentions_block(&b.dom));
+    ok.then_some(target)
 }
 
 /// The arguments of an application spine.

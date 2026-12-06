@@ -441,6 +441,22 @@ fn nat_literal() {
     blocked("$ m : 9 - 7 ~ 0 = @refl 0\n", "expected `@Bottom`, found `@Top`");
 }
 
+// Test [Data-Mutual]
+#[test]
+fn data_mutual() {
+    // Rose trees as a mutual block, and their size through both recursors.
+    let rose = r"
+$ Tree : @Type 1 = @union Node: Forest
+$ Forest : @Type 1 = @union Nil: {}, Cons: {t: Tree, f: Forest}
+$ size : Tree -> Nat = \t => Tree.elim &{.m = 1, .m2 = 1} (\_ => Nat) (\_ => Nat) (\_ n => Nat.Succ.{ n }) Nat.Zero (\_ _ m n => add m n) t
+$ leaf : Tree = Tree.Node.{ Forest.Nil }
+";
+    let sig = applies(&format!("{rose}$ n : Nat = size Tree.Node.{{ Forest.Cons.{{ leaf, Forest.Cons.{{ leaf, Forest.Nil }} }} }}\n"));
+    assert_eq!(normal(&sig, "n"), "Nat.Succ.{ Nat.Succ.{ Nat.Succ.{ Nat.Zero } } }");
+    // A member in the domain of another's field is not strictly positive.
+    blocked("$ A : @Type 1 = @union Mk: {b: B -> A}\n$ B : @Type 1 = @union Mk: {a: A}\n", "may only occur as the result of a field");
+}
+
 // Test [Positivity-Restricted]
 #[test]
 fn positivity_restricted() {

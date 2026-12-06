@@ -213,6 +213,70 @@ pub struct RawConstructor {
     pub result: Option<Raw>,
 }
 
+/// Every node of `r`, outermost first.
+pub fn walk_raw(r: &Raw, f: &mut dyn FnMut(&Raw)) {
+    f(r);
+    match &r.kind {
+        RawKind::Var(..) | RawKind::Sort(_) | RawKind::Hole | RawKind::Nat(_) => {}
+        RawKind::Pi(_, a, b) | RawKind::Sigma(_, a, b) | RawKind::App(a, b) | RawKind::Ann(a, b) | RawKind::Tuple(a, b) | RawKind::Eq(a, b) => {
+            walk_raw(a, f);
+            walk_raw(b, f);
+        }
+        RawKind::Lam(_, ann, b) => {
+            if let Some(a) = ann {
+                walk_raw(a, f);
+            }
+            walk_raw(b, f);
+        }
+        RawKind::Let(_, ann, v, b) => {
+            if let Some(a) = ann {
+                walk_raw(a, f);
+            }
+            walk_raw(v, f);
+            walk_raw(b, f);
+        }
+        RawKind::Fst(e) | RawKind::Snd(e) | RawKind::Field(e, _) => walk_raw(e, f),
+        RawKind::Prim(_, args) | RawKind::Operator(_, args) => args.iter().for_each(|a| walk_raw(a, f)),
+        RawKind::Ctor { fields, .. } => fields.iter().for_each(|(_, a)| walk_raw(a, f)),
+        RawKind::If(c, a, b) => {
+            walk_raw(c, f);
+            walk_raw(a, f);
+            walk_raw(b, f);
+        }
+        RawKind::Match(s, arms) => {
+            walk_raw(s, f);
+            arms.iter().for_each(|a| walk_raw(&a.body, f));
+        }
+    }
+}
+
+/// Whether `item` names `name` anywhere: in its type, or in its
+/// constructors' fields and results.
+pub fn item_mentions(item: &Item, name: &str) -> bool {
+    let mut found = false;
+    let mut look = |r: &Raw| {
+        walk_raw(r, &mut |r| {
+            if let RawKind::Var(n, _) = &r.kind {
+                found |= &**n == name;
+            }
+        })
+    };
+    look(&item.ty);
+    match &item.body {
+        ItemBody::Definition(b) => look(b),
+        ItemBody::Axiom => {}
+        ItemBody::Data(ctors) => {
+            for c in ctors {
+                c.fields.iter().for_each(|(_, t)| look(t));
+                if let Some(r) = &c.result {
+                    look(r);
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The 1-based line of a byte offset.
 pub fn line_of(src: &str, offset: usize) -> u32 {
     1 + src[..offset.min(src.len())].bytes().filter(|b| *b == b'\n').count() as u32

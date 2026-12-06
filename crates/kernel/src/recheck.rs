@@ -25,7 +25,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use crate::check::{equivalence_laws, is_recursive_field, respect_type};
+use crate::check::{equivalence_laws, recursive_field, respect_type};
 use crate::conversion::ConversionChecker;
 use crate::inductive::{constructor_type, ford, projection_type, recursor_type};
 use crate::level::Level;
@@ -175,10 +175,10 @@ impl Rechecker<'_> {
             GlobalKind::Recursor(data) => {
                 let decl = self.sig.data(*data);
                 let former = self.former(id, *data)?;
-                if decl.recursor != id || global.level_params.len() != former + 1 {
+                if decl.recursor != id || global.level_params.len() != former + decl.block.len() {
                     return Err("is not the recursor its declaration names".into());
                 }
-                self.generated(&global.ty, recursor_type(decl, former))
+                self.generated(&global.ty, recursor_type(self.sig, *data, former))
             }
             GlobalKind::Projection(data, index, field) => {
                 let decl = self.sig.data(*data);
@@ -247,41 +247,76 @@ impl Rechecker<'_> {
 
     /// The globals declaration `data` records are its own and follow its
     /// type former `id` in one run: the constructors, the projections, then
-    /// the recursor.
+    /// the recursor. A member of a mutual block runs with the others: the
+    /// type formers, each member's constructors and projections, then the
+    /// recursors.
     /// See Note [A declaration's globals are contiguous].
+    /// See Note [Mutual inductive types].
     fn declared_with(&self, id: GlobalId, data: DataId) -> Result<()> {
         let decl = self.sig.data(data);
+        let block = decl.block.clone();
+        let Some(position) = block.iter().position(|d| *d == data) else {
+            return Err("is not in its own mutual block".into());
+        };
+        let first = id.checked_sub(position as GlobalId).ok_or("is not declared with the rest of its mutual block")?;
         let owned = |g: GlobalId, kind: &dyn Fn(&GlobalKind) -> bool| (g as usize) < self.sig.len() && kind(&self.sig.global(g).kind);
-        let mut next = id + 1;
-        for (index, c) in decl.constructors.iter().enumerate() {
-            if !owned(c.global, &|k| matches!(k, GlobalKind::Constructor(d, i) if *d == data && *i == index)) {
-                return Err(format!("has a constructor `{}` that is not its global", c.name));
+        let u = decl.uniform;
+        let shared = |a: &[Param], b: &[Param]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.ty == y.ty && x.level.equal(&y.level));
+        let levels = &self.sig.global(id).level_params;
+        for (j, &d) in block.iter().enumerate() {
+            let former = first + j as GlobalId;
+            let same = (d as usize) < self.sig.datas_len() && {
+                let m = self.sig.data(d);
+                m.global == former
+                    && owned(former, &|k| matches!(k, GlobalKind::Data(x) if *x == d))
+                    && *m.block == *block
+                    && m.uniform == u
+                    && m.level.equal(&decl.level)
+                    && m.params.len() >= u
+                    && shared(&m.params[..u], &decl.params[..u])
+                    && self.sig.global(former).level_params == *levels
+            };
+            if !same {
+                return Err("is not declared with the rest of its mutual block".into());
             }
-            if c.global != next {
-                return Err(format!("has a constructor `{}` apart from its other globals", c.name));
+        }
+        let mut next = first + block.len() as GlobalId;
+        for &data in block.iter() {
+            let decl = self.sig.data(data);
+            for (index, c) in decl.constructors.iter().enumerate() {
+                if !owned(c.global, &|k| matches!(k, GlobalKind::Constructor(d, i) if *d == data && *i == index)) {
+                    return Err(format!("has a constructor `{}` that is not its global", c.name));
+                }
+                if c.global != next {
+                    return Err(format!("has a constructor `{}` apart from its other globals", c.name));
+                }
+                next += 1;
+            }
+            // A type without parameters has no projections.
+            let with_projections = decl.constructors.iter().enumerate().filter(|_| !decl.params.is_empty());
+            let fields: Vec<(usize, usize)> = with_projections.flat_map(|(i, c)| (0..c.surface.len()).map(move |j| (i, j))).collect();
+            if decl.projections.len() != fields.len() {
+                return Err("records projections its constructors' fields do not give".into());
+            }
+            for (&g, &(index, field)) in decl.projections.iter().zip(&fields) {
+                if !owned(g, &|k| matches!(k, GlobalKind::Projection(d, i, j) if *d == data && *i == index && *j == field)) {
+                    return Err(format!("has a projection #{g} that is not its global"));
+                }
+                if g != next {
+                    return Err(format!("has a projection `{}` apart from its other globals", self.sig.global(g).name));
+                }
+                next += 1;
+            }
+        }
+        for &data in block.iter() {
+            let decl = self.sig.data(data);
+            if !owned(decl.recursor, &|k| matches!(k, GlobalKind::Recursor(d) if *d == data)) {
+                return Err("has no recursor".into());
+            }
+            if decl.recursor != next {
+                return Err("has a recursor apart from its other globals".into());
             }
             next += 1;
-        }
-        // A type without parameters has no projections.
-        let with_projections = decl.constructors.iter().enumerate().filter(|_| !decl.params.is_empty());
-        let fields: Vec<(usize, usize)> = with_projections.flat_map(|(i, c)| (0..c.surface.len()).map(move |j| (i, j))).collect();
-        if decl.projections.len() != fields.len() {
-            return Err("records projections its constructors' fields do not give".into());
-        }
-        for (&g, &(index, field)) in decl.projections.iter().zip(&fields) {
-            if !owned(g, &|k| matches!(k, GlobalKind::Projection(d, i, j) if *d == data && *i == index && *j == field)) {
-                return Err(format!("has a projection #{g} that is not its global"));
-            }
-            if g != next {
-                return Err(format!("has a projection `{}` apart from its other globals", self.sig.global(g).name));
-            }
-            next += 1;
-        }
-        if !owned(decl.recursor, &|k| matches!(k, GlobalKind::Recursor(d) if *d == data)) {
-            return Err("has no recursor".into());
-        }
-        if decl.recursor != next {
-            return Err("has a recursor apart from its other globals".into());
         }
         Ok(())
     }
@@ -296,6 +331,7 @@ impl Rechecker<'_> {
             return Err("is not the constructor its declaration names".into());
         }
         let (np, u) = (decl.params.len(), decl.uniform);
+        let members: Vec<(GlobalId, usize)> = decl.block.iter().map(|d| (self.sig.data(*d).global, self.sig.data(*d).params.len())).collect();
         for p in &decl.params[..u] {
             let ty = self.eval(ctx, &p.ty);
             ctx.bind(p.name.clone(), ty);
@@ -309,11 +345,11 @@ impl Rechecker<'_> {
             let ty = self.eval(ctx, &field.ty);
             // Rule [Positivity-Restricted]
             // See Note [Strict positivity, restricted].
-            let is_self = is_recursive_field(&field.ty, decl.global, np, u, (u + f) as u32);
-            if !is_self && mentions_global(&field.ty, decl.global) {
+            let target = recursive_field(&field.ty, &members, u, (u + f) as u32);
+            if target.is_none() && members.iter().any(|(g, _)| mentions_global(&field.ty, *g)) {
                 return Err(format!("has a field `{}` where its type occurs other than as a field's result", field.name));
             }
-            recursive.push(is_self);
+            recursive.push(target);
             ctx.bind(field.name.clone(), ty);
         }
         if ctor.indices.len() != np - u {
