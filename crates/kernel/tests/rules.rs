@@ -462,7 +462,7 @@ $ leaf : Tree = Tree.Node.{ Forest.Nil }
 fn positivity_restricted() {
     applies("$ Rose : @Type 1 = @union Leaf: {}, Node: {Rose, Rose}\n");
     blocked("$ Bad : @Type 1 = @union Mk: {Bad -> Bad}\n", "may only occur as the result of a field");
-    blocked("$ Nest : @Type 1 = @union Mk: List &{.u = 0} Nest\n", "may only occur as the result of a field");
+    blocked("$ Nest : @Type 1 = @union Mk: List &{.u = 0} (Nest -> Nat)\n", "holds its parameter other than as the result of a field's type");
 }
 
 // Test [Positivity-Branching]
@@ -496,7 +496,33 @@ $ d : Nat = depth Nat.Zero T.Tn.{ \k => T.Tl.{ k } }
         "expected `Nat`, found `Nat -> Nat`",
     );
     blocked("$ Bad : @Type 1 = @union Mk: {(Bad -> Nat) -> Bad}\n", "may only occur as the result of a field");
-    blocked("$ Bad : @Type 1 = @union Mk: {Nat -> List &{.u = 0} Bad}\n", "may only occur as the result of a field");
+    // A nested occurrence may branch too. See Test [Data-Nested].
+    applies("$ Branch : @Type 1 = @union Mk: {Nat -> List &{.u = 0} Branch}\n");
+}
+
+// Test [Data-Nested]
+#[test]
+fn data_nested() {
+    // A rose tree holds its children in a `List`, and its size goes through
+    // the nested occurrence's methods, `List.Nil` and `List.Cons` at `Rose`.
+    let rose = r"
+$ Rose : @Type 1 = @union Node: {label: Nat, kids: List &{.u = 0} Rose}
+$ size : Rose -> Nat = \r => Rose.elim &{.m = 1, .m2 = 1} (\_ => Nat) (\_ => Nat) (\_ _ n => Nat.Succ.{ n }) Nat.Zero (\_ _ a b => add a b) r
+$ count : List &{.u = 0} Rose -> Nat = \rs => Rose.elim_1 &{.m = 1, .m2 = 1} (\_ => Nat) (\_ => Nat) (\_ _ n => Nat.Succ.{ n }) Nat.Zero (\_ _ a b => add a b) rs
+$ leaf : Rose = Rose.Node.{ Nat.Zero, List.Nil }
+";
+    let sig = applies(&format!(
+        "{rose}$ n : Nat = size Rose.Node.{{ two, List.Cons.{{ leaf, List.Cons.{{ leaf, List.Nil }} }} }}\n$ k : Nat = count (List.Cons.{{ leaf, List.Nil }} : List &{{.u = 0}} Rose)\n"
+    ));
+    assert_eq!(normal(&sig, "n"), "Nat.Succ.{ Nat.Succ.{ Nat.Succ.{ Nat.Zero } } }");
+    assert_eq!(normal(&sig, "k"), "Nat.Succ.{ Nat.Zero }");
+    // Nested twice: the inner lists are a nested occurrence found in the outer one's fields.
+    applies("$ Grid : @Type 1 = @union Cell: {}, Rows: List &{.u = 0} (List &{.u = 0} Grid)\n");
+    // The nested type must hold its parameter strictly positively.
+    blocked(
+        "$ Pred : (a: @Type 1) -> @Type 1 = @union Mk: {f: a -> Nat}\n$ Bad : @Type 1 = @union Mk: Pred Bad\n",
+        "holds its parameter other than as the result of a field's type",
+    );
 }
 
 // ## Quotients

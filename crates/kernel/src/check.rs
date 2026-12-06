@@ -27,10 +27,10 @@ use crate::conversion::ConversionChecker;
 use crate::level::Level;
 use crate::nbe::{apply, eval, fst, global_type, quote, BindingVal, Closure, Env, Lvl, Neutral, QuotVal, Val};
 use crate::observational::{cast, eq, native_pi, relation_type};
-use crate::inductive::{constructor_type, ford, projection_type, recursive_shape, recursor_type};
-use crate::signature::{Builtins, ConstructorDecl, DataDecl, DataId, Global, GlobalId, GlobalKind, Param, Signature};
+use crate::inductive::{constructor_type, ford, projection_type, recursive_shape, recursor_type, recursor_type_at};
+use crate::signature::{Builtins, ConstructorDecl, DataDecl, DataId, Global, GlobalId, GlobalKind, Nested, Param, Signature};
 use crate::syntax::{error, item_mentions, parse_script, Item, ItemBody, LevelArg, Primitive, Raw, RawConstructor, RawKind, RawLevel};
-use crate::term::{mentions, mentions_global, Binding, Name, Term, TermDisplay};
+use crate::term::{mentions, mentions_global, rename, Binding, Name, Term, TermDisplay};
 
 /// The operators whose result has the type of their operands, so an `@Int`
 /// expected chooses `@Int.op` when every operand is a numeral.
@@ -364,6 +364,7 @@ impl Checker<'_> {
                 projections: Vec::new(),
                 recursor: GlobalId::MAX,
                 block: Rc::new([]),
+                nested: Rc::new([]),
             });
             self.sig.add(Global {
                 name: item.name.clone(),
@@ -377,10 +378,11 @@ impl Checker<'_> {
         for &data in &datas {
             self.sig.data_mut(data).block = block.clone();
         }
+        let mut keys: Vec<NestedKey> = Vec::new();
         for ((item, (ty, _, level)), &data) in items.iter().zip(&formers).zip(&datas) {
             let ctors = ctors_of(item);
             for (index, c) in ctors.iter().enumerate() {
-                let mut decl = self.check_constructor(data, &level_names, level, c)?;
+                let mut decl = self.check_constructor(data, &level_names, level, c, &mut keys)?;
                 decl.global = self.sig.next_global();
                 self.sig.data_mut(data).constructors.push(decl);
                 let ty = constructor_type(self.sig.data(data), level_names.len(), index);
@@ -408,29 +410,58 @@ impl Checker<'_> {
             }
         }
 
+        // See Note [Nested occurrences].
+        let nested = nested_occurrences(&self.sig, &block).map_err(|why| self.error(Code::Unsupported, items[0].span, why))?;
+        assert!(keys.iter().zip(nested.iter()).all(|(k, n)| k.0 == n.data && *k.1 == *n.levels && k.2 == n.args), "the nested occurrences are found in one order");
+        let nested: Rc<[Nested]> = nested.into();
+        for &data in &datas {
+            self.sig.data_mut(data).nested = nested.clone();
+        }
+        let nested_name = |k: usize| -> Name { format!("{}.elim_{}", items[0].name, k + 1).into() };
+        for k in 0..nested.len() {
+            self.fresh_global(&nested_name(k), items[0].span, &taken)?;
+        }
+
         // One motive level per member of the block.
+        let members = datas.len() + nested.len();
         let mut recursor_levels = level_names.clone();
-        for j in 0..datas.len() {
+        for j in 0..members {
             let mut motive: Name = if j == 0 { "m".into() } else { format!("m{}", j + 1).into() };
             while recursor_levels.contains(&motive) {
                 motive = format!("{motive}2").into();
             }
             recursor_levels.push(motive);
         }
-        for (item, &data) in items.iter().zip(&datas) {
+        for (position, (item, &data)) in items.iter().zip(&datas).enumerate() {
             let ty = recursor_type(&self.sig, data, level_names.len());
             self.sig.data_mut(data).recursor = self.sig.next_global();
             self.sig.add(Global {
                 name: recursor_name(item),
                 level_params: recursor_levels.clone(),
                 ty: Rc::new(ty),
-                kind: GlobalKind::Recursor(data),
+                kind: GlobalKind::Recursor(data, position),
             });
+        }
+        let mut with_recursors: Vec<Nested> = nested.to_vec();
+        for (k, n) in with_recursors.iter_mut().enumerate() {
+            let position = datas.len() + k;
+            let ty = recursor_type_at(&self.sig, datas[0], position, level_names.len());
+            n.recursor = self.sig.next_global();
+            self.sig.add(Global {
+                name: nested_name(k),
+                level_params: recursor_levels.clone(),
+                ty: Rc::new(ty),
+                kind: GlobalKind::Recursor(datas[0], position),
+            });
+        }
+        let nested: Rc<[Nested]> = with_recursors.into();
+        for &data in &datas {
+            self.sig.data_mut(data).nested = nested.clone();
         }
         Ok(())
     }
 
-    fn check_constructor(&self, data: DataId, level_names: &[Name], level: &Level, c: &RawConstructor) -> Result<ConstructorDecl> {
+    fn check_constructor(&self, data: DataId, level_names: &[Name], level: &Level, c: &RawConstructor, keys: &mut Vec<NestedKey>) -> Result<ConstructorDecl> {
         let decl = self.sig.data(data);
         let (np, u) = (decl.params.len(), decl.uniform);
         let data_name = &self.sig.global(decl.global).name;
@@ -438,8 +469,8 @@ impl Checker<'_> {
         let members: Vec<(GlobalId, usize)> = decl.block.iter().map(|d| (self.sig.data(*d).global, self.sig.data(*d).params.len())).collect();
         let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
         let occurs = match members.len() {
-            1 => format!("`{data_name}` may only occur as the result of a field's type, applied to its own parameters"),
-            _ => format!("the types of `{data_name}`'s block may only occur as the result of a field's type, applied to their own parameters"),
+            1 => format!("`{data_name}` may only occur as the result of a field's type, applied to its own parameters, or nested in a type declared before it"),
+            _ => format!("the types of `{data_name}`'s block may only occur as the result of a field's type, applied to their own parameters, or nested in a type declared before them"),
         };
         // The fields see the uniform parameters only; the indices are what the
         // constructor's result fixes.
@@ -465,7 +496,7 @@ impl Checker<'_> {
             let ty_val = self.eval(&ctx, &ty);
             // Rule [Positivity-Restricted]
             // See Note [Strict positivity, restricted].
-            let target = recursive_field(&ty, &members, u, (u + i) as u32);
+            let target = classify_field(&self.sig, &ty, &members, keys, u, (u + i) as u32);
             if target.is_none() && mentions_block(&ty) {
                 return Err(self.error(Code::Unsupported, raw.span, occurs.clone()));
             }
@@ -622,6 +653,132 @@ pub(crate) fn recursive_field(ty: &Term, members: &[(GlobalId, usize)], uniform:
         && !args[uniform..].iter().any(|a| mentions_block(a))
         && !binders.iter().any(|b| mentions_block(&b.dom));
     ok.then_some(target)
+}
+
+// Rule [Data-Nested]
+/// A nested occurrence as it is found: the nested type, its levels and its
+/// arguments over the block's uniform parameters.
+/// See Note [Nested occurrences].
+pub(crate) type NestedKey = (DataId, Rc<[Level]>, Vec<Rc<Term>>);
+
+/// Which member of the block a field's type `ty` (over the uniform
+/// parameters and the fields before it, `depth` binders in all) is a
+/// recursive occurrence of: a declaration of the block (`members`, each a
+/// type former and its parameter count), or a nested occurrence, which is
+/// added to `keys` when it is new and is at position `members.len()` plus
+/// its place there. See Note [Nested occurrences].
+pub(crate) fn classify_field(sig: &Signature, ty: &Term, members: &[(GlobalId, usize)], keys: &mut Vec<NestedKey>, uniform: usize, depth: u32) -> Option<usize> {
+    if let Some(target) = recursive_field(ty, members, uniform, depth) {
+        return Some(target);
+    }
+    let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
+    let (binders, body) = recursive_shape(ty);
+    if binders.iter().any(|b| mentions_block(&b.dom)) {
+        return None;
+    }
+    let mut head = body;
+    while let Term::App(f, _) = head {
+        head = f;
+    }
+    let Term::Global(g, levels) = head else { return None };
+    let GlobalKind::Data(f) = sig.global(*g).kind else { return None };
+    let nested = sig.data(f);
+    let args = spine(body);
+    if members.iter().any(|(m, _)| m == g) || nested.uniform != nested.params.len() || args.len() != nested.params.len() {
+        return None;
+    }
+    if !args.iter().any(|a| mentions_block(a)) {
+        return None;
+    }
+    // The arguments may mention the uniform parameters only.
+    let d = depth + binders.len() as u32;
+    let gap = d - uniform as u32;
+    let mut strengthened = Vec::new();
+    for a in args {
+        let escapes = std::cell::Cell::new(false);
+        let t = rename(a, 0, &|v| {
+            if v < gap {
+                escapes.set(true);
+                v
+            } else {
+                v - gap
+            }
+        });
+        if escapes.get() {
+            return None;
+        }
+        strengthened.push(Rc::new(t));
+    }
+    let key: NestedKey = (f, levels.clone(), strengthened);
+    let at = match keys.iter().position(|k| *k == key) {
+        Some(at) => at,
+        None => {
+            keys.push(key);
+            keys.len() - 1
+        }
+    };
+    Some(members.len() + at)
+}
+
+/// The most nested occurrences one block may have: `F (List a)` in `F a`
+/// would otherwise give `F (List (List a))` and so on.
+const NESTED_LIMIT: usize = 64;
+
+/// The nested occurrences of the block `block`, whose declarations'
+/// constructors are checked, in the order they are found: in the
+/// declarations' fields, then in the fields of each occurrence at its
+/// arguments. Each constructor of an occurrence has its fields at the
+/// occurrence's arguments, read back over the block's uniform parameters.
+/// See Note [Nested occurrences].
+pub(crate) fn nested_occurrences(sig: &Signature, block: &[DataId]) -> std::result::Result<Vec<Nested>, String> {
+    let first = sig.data(block[0]);
+    let u = first.uniform;
+    let members: Vec<(GlobalId, usize)> = block.iter().map(|d| (sig.data(*d).global, sig.data(*d).params.len())).collect();
+    let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
+    let mut keys: Vec<NestedKey> = Vec::new();
+    for &d in block {
+        for c in &sig.data(d).constructors {
+            for (i, field) in c.surface.iter().enumerate() {
+                classify_field(sig, &field.ty, &members, &mut keys, u, (u + i) as u32);
+            }
+        }
+    }
+    let own: Rc<[Level]> = (0..sig.global(first.global).level_params.len() as u32).map(Level::Param).collect();
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < keys.len() {
+        if keys.len() > NESTED_LIMIT {
+            return Err(format!("the block of `{}` nests itself more than {NESTED_LIMIT} ways", sig.global(first.global).name));
+        }
+        let (f, levels, args) = keys[k].clone();
+        let nested = sig.data(f);
+        let name = &sig.global(nested.global).name;
+        let params = (0..u as Lvl).fold(Env::with_levels(own.clone()), |env, l| env.extend(Val::var(l)));
+        let arg_vals: Vec<Val> = args.iter().map(|a| eval(sig, &params, a)).collect();
+        let mut constructors = Vec::new();
+        for c in &nested.constructors {
+            let mut fields = Vec::new();
+            let mut recursive = Vec::new();
+            for (i, field) in c.surface.iter().enumerate() {
+                let env = arg_vals.iter().cloned().chain((0..i as Lvl).map(|j| Val::var(u as Lvl + j)));
+                let env = env.fold(Env::with_levels(levels.clone()), |env, v| env.extend(v));
+                let ty = quote(sig, (u + i) as Lvl, &eval(sig, &env, &field.ty));
+                let target = classify_field(sig, &ty, &members, &mut keys, u, (u + i) as u32);
+                if target.is_none() && mentions_block(&ty) {
+                    return Err(format!(
+                        "`{name}` holds its parameter other than as the result of a field's type, so it cannot nest the block of `{}`",
+                        sig.global(first.global).name
+                    ));
+                }
+                fields.push(Param { name: field.name.clone(), ty: Rc::new(ty), level: field.level.instantiate(&levels) });
+                recursive.push(target);
+            }
+            constructors.push((fields, recursive));
+        }
+        out.push(Nested { data: f, levels, args, constructors, recursor: GlobalId::MAX });
+        k += 1;
+    }
+    Ok(out)
 }
 
 /// The arguments of an application spine.

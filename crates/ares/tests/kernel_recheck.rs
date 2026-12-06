@@ -207,6 +207,12 @@ fn the_kernel_states_types_that_recurse_through_each_other() {
     assert_checked(&[("examples/RECORD_UPDATE.ares", &["Wrapped", "Box", "unwrap", "chk_payload_e"])]);
 }
 
+#[test]
+fn the_kernel_states_nested_occurrences() {
+    // `Rose` holds a `List Rose`; `Expr` and `Stmt` hold each other and `List Stmt`.
+    assert_checked(&[("examples/NESTED_TYPES.ares", &["Rose", "tree", "sizes", "Expr", "Stmt", "exec", "program", "chk_eval"])]);
+}
+
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
 fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {

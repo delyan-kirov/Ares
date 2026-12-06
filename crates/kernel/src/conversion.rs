@@ -249,11 +249,11 @@ impl ConversionChecker<'_> {
             // The proofs of `@Bottom` are irrelevant.
             (Neutral::Absurd(x, _), Neutral::Absurd(y, _)) => self.conv_type(x, y).then(|| x.clone()),
             (Neutral::Recursor(r, x), Neutral::Recursor(s, y)) => {
-                if r.data != s.data || !levels_equal(&r.levels, &s.levels) {
+                if r.data != s.data || r.position != s.position || !levels_equal(&r.levels, &s.levels) {
                     return None;
                 }
                 // Compare the arguments along the recursor's own type.
-                let recursor = self.sig.data(r.data).recursor;
+                let recursor = r.recursor(self.sig);
                 let mut ty = global_type(self.sig, recursor, r.levels.clone());
                 for (a, b) in r.args.iter().zip(&s.args) {
                     let Val::Pi(p) = self.force(&ty) else { unreachable!("the recursor takes more arguments than its type") };

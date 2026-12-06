@@ -1,0 +1,55 @@
+$ @mod NESTED_TYPES
+
+# \file nested_types.ares
+# \info Types that hold themselves inside another type, and types that hold
+#       each other. A rose tree keeps its children in a `List`; an expression
+#       holds statements and a statement holds expressions, each also in a
+#       `List`. Recursion over them reaches the nested values through the
+#       list. Each `chk*` is 0 when correct and 1 otherwise.
+
+$ Rose : @Type = @struct label: @Int, kids: List Rose
+
+$ leaf : @Int -> Rose = \n => Rose.{ .label = n, .kids = List.Nil }
+
+$ tree : Rose = Rose.{ .label = 1, .kids = [leaf 2, Rose.{ .label = 3, .kids = [leaf 4] }] }
+
+$ size : Rose -> @Int = \r => 1 + sizes r.kids
+
+$ sizes : List Rose -> @Int = \rs =>
+    rs |> \ | List.Nil => 0 | List.Cons.{ r, rest } => size r + sizes rest
+
+$ total : Rose -> @Int = \r => r.label + totals r.kids
+
+$ totals : List Rose -> @Int = \rs =>
+    rs |> \ | List.Nil => 0 | List.Cons.{ r, rest } => total r + totals rest
+
+$ chk_size : @Int = if size tree == 4 => 0 else 1
+$ chk_total : @Int = if total tree == 10 => 0 else 1
+
+# An expression may be a block of statements, and a statement holds
+# expressions: the two recurse through each other, and through `List`.
+$ Expr : @Type = @union Num: { @Int }, Add: { Expr, Expr }, Block: { List Stmt, Expr }
+
+$ Stmt : @Type = @union Eval: { Expr }, Seq: { List Stmt }
+
+$ eval : Expr -> @Int = \e =>
+    e |> \
+        | Expr.Num.{ n }       => n
+        | Expr.Add.{ a, b }    => eval a + eval b
+        | Expr.Block.{ ss, r } => run ss + eval r
+
+$ run : List Stmt -> @Int = \ss =>
+    ss |> \ | List.Nil => 0 | List.Cons.{ s, rest } => exec s + run rest
+
+$ exec : Stmt -> @Int = \s => s |> \ | Stmt.Eval.{ e } => eval e | Stmt.Seq.{ ss } => run ss
+
+$ program : Expr = Expr.Block.{
+    [Stmt.Eval.{ Expr.Num.{ 1 } }, Stmt.Seq.{ [Stmt.Eval.{ Expr.Num.{ 2 } }] }],
+    Expr.Add.{ Expr.Num.{ 3 }, Expr.Num.{ 4 } }
+}
+
+$ chk_eval : @Int = if eval program == 10 => 0 else 1
+
+$ test : @Int = chk_size + chk_total + chk_eval
+
+$ !assert (test == 0) "NESTED_TYPES: a check failed"
