@@ -112,11 +112,13 @@ impl Checker<'_> {
         for p in &data.params[..u] {
             push(&mut ty, &mut term, quote(&self.sig, depth, p), p.clone());
         }
-        for (j, &member) in block.iter().enumerate() {
+        // A nested occurrence has no indices. See Note [Nested occurrences].
+        let nested = decl.nested.clone();
+        for j in 0..layout.members {
             let motive = if j == layout.position {
                 motive.clone()
             } else {
-                let indices = self.sig.data(member).params.len() - u;
+                let indices = block.get(j).map_or(0, |member| self.sig.data(*member).params.len() - u);
                 (0..=indices).fold(Term::Top, |body, _| Term::Lam("_".into(), None, Rc::new(body)))
             };
             let motive_val = self.eval(ctx, &motive);
@@ -136,6 +138,17 @@ impl Checker<'_> {
                     let tt = Raw { kind: RawKind::Prim(crate::syntax::Primitive::Tt, Vec::new()), span };
                     (0..binders).fold(tt, |b, _| Raw { kind: RawKind::Lam("_".into(), None, Box::new(b)), span })
                 };
+                let method = self.check(ctx, &method, &pi.dom)?;
+                let val = self.eval(ctx, &method);
+                push(&mut ty, &mut term, method, val);
+            }
+        }
+        for n in nested.iter() {
+            for (surface, recursive) in &n.constructors {
+                let Val::Pi(pi) = ty.force(&self.sig).clone() else { unreachable!("a recursor takes a method per constructor") };
+                let binders = surface.len() + recursive.iter().filter(|r| r.is_some()).count();
+                let tt = Raw { kind: RawKind::Prim(crate::syntax::Primitive::Tt, Vec::new()), span };
+                let method = (0..binders).fold(tt, |b, _| Raw { kind: RawKind::Lam("_".into(), None, Box::new(b)), span });
                 let method = self.check(ctx, &method, &pi.dom)?;
                 let val = self.eval(ctx, &method);
                 push(&mut ty, &mut term, method, val);

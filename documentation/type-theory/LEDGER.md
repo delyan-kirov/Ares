@@ -226,7 +226,8 @@ reported for it (#582, Note [The axiom report is complete] in
 | Data-Elim | Dyb94 | not checked: not vendored | published | Lean Consistency | - | yes |
 | Data-Iota | Dyb94 | not checked: not vendored | published | Lean Consistency | - | yes |
 | Data-Mutual | Lean4-inductive | inductive.cpp:229-283, the types of a mutual declaration share their parameters and universe; inductive.cpp:619-700, one motive per type and the minor premises of every type's constructors in each recursor; here each motive has its own level | deviation | - | #634 | yes |
-| Positivity-Restricted | Dyb94 | not checked: not vendored; the kernel admits no nested occurrences | deviation | Lean Consistency | #467 | yes |
+| Data-Nested | Lean4-inductive | inductive.cpp:973-1166, `elim_nested_inductive_fn`: a nested occurrence `I Ds` whose parameters mention the new types and no local variable becomes an auxiliary member of the mutual declaration, its constructors `I`'s at `Ds`; inductive.cpp:915, `restore_nested`, maps the recursors back to `I Ds`. Here the occurrence is a member as written, without the round trip, and the nested type has no indices | deviation | - | #467 | yes |
+| Positivity-Restricted | Dyb94 | not checked: not vendored; a nested occurrence is a member of the block (Data-Nested), so every recursive field is still `D params ys` of a member | deviation | Lean Consistency | #467 | yes |
 | Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency | #467 | yes |
 | Quot-Form | PT22 | Section 4.1, A/(R, Rr, Rs, Rt) | published | PT22 Quotients, Lean Consistency | - | yes |
 | Quot-Intro | PT22 | Section 4.1, π(t) | published | PT22 Quotients, Lean Consistency | - | yes |
@@ -267,7 +268,17 @@ How the deviations differ from their sources:
   rules would build (the components of an equality a cast passes through)
   are that witness too.
 - **Positivity-Restricted.** A restriction of the schema, not an extension:
-  no nested occurrences such as `List (D params)`.
+  every recursive field is a member of the block at its own parameters, a
+  nested occurrence such as `List (D params)` included (Data-Nested).
+- **Data-Nested.** Lean's nested inductive types without the translation:
+  Lean checks an auxiliary mutual declaration and restores `I Ds` in the
+  recursors' types, where here the occurrence `I Ds` is a member of the block
+  as written, with `I`'s constructors at `Ds` as its constructors (Note
+  [Nested occurrences]). The two give the same recursors. The nested type
+  must have no indices, and each of its fields at `Ds` must be a recursive
+  field of the block or not mention it, which is strict positivity of `I` in
+  that parameter checked on the instance. The Lean model has no nested
+  declarations yet.
 - **Data-Mutual.** Lean's mutual declarations, with one change: each
   member's motive has a level of its own where Lean's share one, so a match
   on one member gives the others the motive `\_ => @Top` whatever the

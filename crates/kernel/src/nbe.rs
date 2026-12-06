@@ -324,7 +324,7 @@ pub fn eval_global(sig: &Signature, id: GlobalId, levels: Rc<[Level]>) -> Val {
         GlobalKind::Axiom => Val::neutral(Neutral::Axiom(id, levels)),
         GlobalKind::Data(data) => data_value(sig, *data, levels),
         GlobalKind::Constructor(data, index) => constructor_value(sig, *data, *index, levels),
-        GlobalKind::Recursor(data) => recursor_value(sig, *data, levels),
+        GlobalKind::Recursor(data, position) => recursor_value(sig, *data, *position, levels),
         GlobalKind::Projection(..) => Val::Irrelevant,
     }
 }
@@ -490,7 +490,7 @@ fn quote_neutral(sig: &Signature, mode: Unfolding, depth: Lvl, n: &Neutral) -> T
         Neutral::Snd(p) => Term::Snd(Rc::new(quote_neutral(sig, depth, p))),
         Neutral::Absurd(ty, e) => Term::Absurd(Rc::new(quote(sig, depth, ty)), Rc::new(quote(sig, depth, e))),
         Neutral::Recursor(rec, major) => {
-            let head = Term::Global(sig.data(rec.data).recursor, rec.levels.clone());
+            let head = Term::Global(rec.recursor(sig), rec.levels.clone());
             Term::app(quote_spine(sig, depth, head, &rec.args), quote_neutral(sig, depth, major))
         }
         Neutral::Eq { level, ty, a, b } => {

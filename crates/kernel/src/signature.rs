@@ -34,8 +34,10 @@ pub enum GlobalKind {
     Data(DataId),
     /// The `index`th constructor of an inductive type.
     Constructor(DataId, usize),
-    /// The recursor (dependent eliminator) of an inductive type.
-    Recursor(DataId),
+    /// The recursor (dependent eliminator) of member `.1` of the mutual
+    /// block of declaration `.0`: `.0` itself, or for a nested occurrence
+    /// the block's first declaration. See Note [Nested occurrences].
+    Recursor(DataId, usize),
     /// The projection out of `D a ~ D a'` for field `.2` of constructor
     /// `.1`: a proof, so its value is the irrelevant witness.
     /// See Rule [Data-Eq-Projection].
@@ -65,6 +67,26 @@ pub struct DataDecl {
     /// just itself for a type declared alone.
     /// See Note [Mutual inductive types].
     pub block: Rc<[DataId]>,
+    /// The block's nested occurrences, which follow its declarations as
+    /// members. See Note [Nested occurrences].
+    pub nested: Rc<[Nested]>,
+}
+
+/// A nested occurrence of a mutual block: an inductive type declared before
+/// it, without indices, at arguments that mention the block, as
+/// `List (Tree a)` in a field of `Tree a`. See Note [Nested occurrences].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nested {
+    pub data: DataId,
+    /// The levels it is at, over the block's level parameters.
+    pub levels: Rc<[Level]>,
+    /// Its parameters, over the block's uniform parameters.
+    pub args: Vec<Rc<Term>>,
+    /// Its constructors' fields at `args`, each over the block's uniform
+    /// parameters and the fields before it, with the member of the block
+    /// each recursive one is.
+    pub constructors: Vec<(Vec<Param>, Vec<Option<usize>>)>,
+    pub recursor: GlobalId,
 }
 
 /// Where a recursor of a mutual block finds its arguments: after the
@@ -85,7 +107,7 @@ pub struct Layout {
 
 /// A parameter or a constructor field: its type is a term over the
 /// parameters and fields before it, and `level` is its sort.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Param {
     pub name: Name,
     pub ty: Rc<Term>,
@@ -285,10 +307,36 @@ impl Signature {
 
     /// Where the recursor of `id` finds its motive and methods.
     pub fn layout(&self, id: DataId) -> Layout {
-        let block = &self.data(id).block;
-        let position = block.iter().position(|d| *d == id).expect("a declaration is in its own block");
-        let count = |ds: &[DataId]| ds.iter().map(|d| self.data(*d).constructors.len()).sum();
-        Layout { position, members: block.len(), first_method: count(&block[..position]), methods: count(block) }
+        let position = self.data(id).block.iter().position(|d| *d == id).expect("a declaration is in its own block");
+        self.layout_at(id, position)
+    }
+
+    /// Where the recursor of member `position` of the block of `id` finds its
+    /// motive and methods: the declarations' constructors, then the nested
+    /// occurrences'. See Note [Nested occurrences].
+    pub fn layout_at(&self, id: DataId, position: usize) -> Layout {
+        let decl = self.data(id);
+        let counts: Vec<usize> = decl
+            .block
+            .iter()
+            .map(|d| self.data(*d).constructors.len())
+            .chain(decl.nested.iter().map(|n| n.constructors.len()))
+            .collect();
+        Layout {
+            position,
+            members: counts.len(),
+            first_method: counts[..position].iter().sum(),
+            methods: counts.iter().sum(),
+        }
+    }
+
+    /// The recursor of member `position` of the block of `id`.
+    pub fn recursor_at(&self, id: DataId, position: usize) -> GlobalId {
+        let decl = self.data(id);
+        match decl.block.get(position) {
+            Some(d) => self.data(*d).recursor,
+            None => decl.nested[position - decl.block.len()].recursor,
+        }
     }
 
     pub fn data_mut(&mut self, id: DataId) -> &mut DataDecl {
@@ -334,7 +382,7 @@ impl Signature {
                 // A mutual block is one declaration: each member rests on the others.
                 out.extend(self.datas[*data as usize].block.iter().map(|d| self.datas[*d as usize].global));
             }
-            GlobalKind::Constructor(data, _) | GlobalKind::Recursor(data) | GlobalKind::Projection(data, _, _) => {
+            GlobalKind::Constructor(data, _) | GlobalKind::Recursor(data, _) | GlobalKind::Projection(data, _, _) => {
                 out.insert(self.datas[*data as usize].global);
             }
             GlobalKind::Axiom => {}
@@ -348,7 +396,8 @@ impl Signature {
     fn declared_with(&self, data: DataId) -> impl Iterator<Item = GlobalId> + '_ {
         let decl = &self.datas[data as usize];
         let constructors = decl.constructors.iter().map(|c| c.global);
-        let all = constructors.chain(decl.projections.iter().copied()).chain(std::iter::once(decl.recursor));
+        let nested = decl.nested.iter().map(|n| n.recursor);
+        let all = constructors.chain(decl.projections.iter().copied()).chain(std::iter::once(decl.recursor)).chain(nested);
         all.filter(|g| (*g as usize) < self.globals.len())
     }
 
@@ -421,7 +470,7 @@ impl Signature {
                 GlobalKind::Axiom => GlobalKind::Axiom,
                 GlobalKind::Data(d) => GlobalKind::Data(data(*d)),
                 GlobalKind::Constructor(d, index) => GlobalKind::Constructor(data(*d), *index),
-                GlobalKind::Recursor(d) => GlobalKind::Recursor(data(*d)),
+                GlobalKind::Recursor(d, position) => GlobalKind::Recursor(data(*d), *position),
                 GlobalKind::Projection(d, index, field) => GlobalKind::Projection(data(*d), *index, *field),
             };
             out.by_name.insert(g.name.clone(), out.next_global());
@@ -450,6 +499,17 @@ impl Signature {
                 projections: decl.projections.iter().map(|g| global(*g)).collect(),
                 recursor: global(decl.recursor),
                 block: decl.block.iter().map(|d| data(*d)).collect(),
+                nested: decl
+                    .nested
+                    .iter()
+                    .map(|n| Nested {
+                        data: data(n.data),
+                        levels: n.levels.clone(),
+                        args: n.args.iter().map(term).collect(),
+                        constructors: n.constructors.iter().map(|(fs, r)| (fs.iter().map(param).collect(), r.clone())).collect(),
+                        recursor: global(n.recursor),
+                    })
+                    .collect(),
             });
         }
         out
@@ -539,5 +599,27 @@ impl Signature {
 //
 // The block's globals are contiguous, as one declaration's are: the type
 // formers, then each member's constructors and projections, then the
-// recursors.
+// recursors, the nested occurrences' last.
 // See Note [A declaration's globals are contiguous].
+
+// Note [Nested occurrences]
+//
+// A type may hold itself inside a type declared before it, as
+// `Tree: {label: a, kids: List (Tree a)}` does. As Lean 4 does, the nested
+// occurrence `List (Tree a)` is one more member of the block, after its
+// declarations: its own motive, a method for each of `List`'s constructors
+// at `Tree a`, whose fields are `List`'s fields with `Tree a` for `a`, and a
+// recursor of its own, `Tree.elim_1`. A field of type `List (Tree a)` is a
+// recursive field whose hypothesis is at that motive, and iota on `List`'s
+// constructors at `Tree a` runs through the nested recursor. Lean reaches the
+// same recursors by translating the occurrence to an auxiliary mutual type
+// and back; here the members are kept as they are written, so the
+// constructors' fields stay `List (Tree a)` and every function on `List`
+// applies to them.
+//
+// The nested type must have no indices, and its parameters at the
+// occurrence mention only the block's uniform parameters. Each of its
+// constructors' fields at those arguments must be a recursive field (of a
+// declaration or of another nested occurrence, as in `List (List (Tree a))`,
+// found in turn) or not mention the block at all, which is strict positivity
+// of the nested type in that parameter, checked on the instance.

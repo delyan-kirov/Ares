@@ -25,13 +25,13 @@
 use std::fmt;
 use std::rc::Rc;
 
-use crate::check::{equivalence_laws, recursive_field, respect_type};
+use crate::check::{classify_field, equivalence_laws, nested_occurrences, respect_type, NestedKey};
 use crate::conversion::ConversionChecker;
-use crate::inductive::{constructor_type, ford, projection_type, recursor_type};
+use crate::inductive::{constructor_type, ford, projection_type, recursor_type_at};
 use crate::level::Level;
 use crate::nbe::{apply, eval, fst, global_type, quote, BindingVal, Closure, Env, Lvl, Val};
 use crate::observational::{eq, native_pi, relation_type};
-use crate::signature::{DataId, GlobalId, GlobalKind, Param, Signature};
+use crate::signature::{DataId, GlobalId, GlobalKind, Nested, Param, Signature};
 use crate::term::{mentions, mentions_global, rename, Binding, Name, Term, TermDisplay};
 
 /// Why a global failed to re-check.
@@ -172,13 +172,17 @@ impl Rechecker<'_> {
             GlobalKind::Axiom => self.check_type(&mut ctx, &global.ty).map(|_| ()),
             GlobalKind::Data(data) => self.data(&mut ctx, id, *data),
             GlobalKind::Constructor(data, index) => self.constructor(&mut ctx, id, *data, *index),
-            GlobalKind::Recursor(data) => {
+            GlobalKind::Recursor(data, position) => {
                 let decl = self.sig.data(*data);
                 let former = self.former(id, *data)?;
-                if decl.recursor != id || global.level_params.len() != former + decl.block.len() {
+                let members = decl.block.len() + decl.nested.len();
+                // A declaration's recursor is its own; a nested occurrence's
+                // belongs to the block's first declaration.
+                let owner = decl.block.get(*position).copied().unwrap_or(decl.block[0]);
+                if *position >= members || owner != *data || self.sig.recursor_at(*data, *position) != id || global.level_params.len() != former + members {
                     return Err("is not the recursor its declaration names".into());
                 }
-                self.generated(&global.ty, recursor_type(self.sig, *data, former))
+                self.generated(&global.ty, recursor_type_at(self.sig, *data, *position, former))
             }
             GlobalKind::Projection(data, index, field) => {
                 let decl = self.sig.data(*data);
@@ -242,6 +246,12 @@ impl Rechecker<'_> {
                 return Err(format!("has an index `{}` that depends on an earlier index or is a proof", index.name));
             }
         }
+        // See Note [Nested occurrences].
+        let found = nested_occurrences(self.sig, &decl.block)?;
+        let same = |a: &Nested, b: &Nested| a.data == b.data && a.levels == b.levels && a.args == b.args && a.constructors == b.constructors;
+        if found.len() != decl.nested.len() || !found.iter().zip(decl.nested.iter()).all(|(a, b)| same(a, b)) {
+            return Err("records nested occurrences its constructors do not give".into());
+        }
         self.declared_with(id, data)
     }
 
@@ -270,6 +280,7 @@ impl Rechecker<'_> {
                 m.global == former
                     && owned(former, &|k| matches!(k, GlobalKind::Data(x) if *x == d))
                     && *m.block == *block
+                    && *m.nested == *decl.nested
                     && m.uniform == u
                     && m.level.equal(&decl.level)
                     && m.params.len() >= u
@@ -310,11 +321,19 @@ impl Rechecker<'_> {
         }
         for &data in block.iter() {
             let decl = self.sig.data(data);
-            if !owned(decl.recursor, &|k| matches!(k, GlobalKind::Recursor(d) if *d == data)) {
+            if !owned(decl.recursor, &|k| matches!(k, GlobalKind::Recursor(d, _) if *d == data)) {
                 return Err("has no recursor".into());
             }
             if decl.recursor != next {
                 return Err("has a recursor apart from its other globals".into());
+            }
+            next += 1;
+        }
+        // See Note [Nested occurrences].
+        for (k, n) in decl.nested.iter().enumerate() {
+            let position = block.len() + k;
+            if !owned(n.recursor, &|kind| matches!(kind, GlobalKind::Recursor(d, p) if *d == block[0] && *p == position)) || n.recursor != next {
+                return Err("has a nested occurrence's recursor apart from its other globals".into());
             }
             next += 1;
         }
@@ -332,6 +351,7 @@ impl Rechecker<'_> {
         }
         let (np, u) = (decl.params.len(), decl.uniform);
         let members: Vec<(GlobalId, usize)> = decl.block.iter().map(|d| (self.sig.data(*d).global, self.sig.data(*d).params.len())).collect();
+        let mut keys: Vec<NestedKey> = decl.nested.iter().map(|n| (n.data, n.levels.clone(), n.args.clone())).collect();
         for p in &decl.params[..u] {
             let ty = self.eval(ctx, &p.ty);
             ctx.bind(p.name.clone(), ty);
@@ -345,7 +365,10 @@ impl Rechecker<'_> {
             let ty = self.eval(ctx, &field.ty);
             // Rule [Positivity-Restricted]
             // See Note [Strict positivity, restricted].
-            let target = recursive_field(&field.ty, &members, u, (u + f) as u32);
+            let target = classify_field(self.sig, &field.ty, &members, &mut keys, u, (u + f) as u32);
+            if keys.len() > decl.nested.len() {
+                return Err(format!("has a field `{}` nested in a type its block does not record", field.name));
+            }
             if target.is_none() && members.iter().any(|(g, _)| mentions_global(&field.ty, *g)) {
                 return Err(format!("has a field `{}` where its type occurs other than as a field's result", field.name));
             }
