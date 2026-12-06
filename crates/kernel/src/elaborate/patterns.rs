@@ -1,0 +1,557 @@
+//! Matches the kernel's match does not take apart in one step: nested
+//! patterns, literals and ranges, tuples, sequences, guards, several
+//! alternatives and several arguments, compiled to nested kernel matches
+//! and `if`s.
+//! See Note [Matches compiled to case trees].
+//!
+//! Entry point: [`Elab::matching`].
+
+use frontend::{Arm, Expr, FieldPat, Pattern, TypeNode};
+use utilities::{Aol, Span, StrId};
+
+use super::{raw, var, Elab, Key, Out, Scope, STRUCT_TAG};
+use crate::syntax::{Raw, RawArm, RawKind, RawPattern};
+use crate::term::Name;
+
+// Note [Matches compiled to case trees]
+//
+// The kernel's match takes apart one value by its constructors, each field
+// bound to a variable. See Note [Matches lower to the recursor]. The
+// frontend's arms are richer: patterns nest, test literals and ranges, take
+// tuples and sequences apart, carry guards, list alternatives
+// (`| p | q => e`) and match several arguments at once (`\ | p, q => e`).
+// Such a match is compiled to a case tree the way OCaml and GHC compile
+// theirs, from a clause matrix (Maranget, "Compiling pattern matching to
+// good decision trees", 2008): one row per alternative, one column per value
+// being matched, each value a variable.
+//
+// - A column some row takes apart as a tuple is replaced by one column per
+//   component, `x.0`, `x.1`, .. .
+// - When the first row matches anything in every column, its body is the
+//   tree; with a guard, `if guard => body else` the tree of the rows after
+//   it. Its variables name the values their columns stand for.
+// - Otherwise the first column the first row tests decides. A constructor
+//   column is one kernel match on that value, with an arm per constructor
+//   the column names, its fields fresh variables and new columns, and a
+//   catch-all arm for the rows that match anything when some constructor is
+//   not named. Matching nested values as variables keeps the kernel's index
+//   refinement for each of them.
+// - A literal or range column is `if` the test of the first row's literal
+//   holds, with the rows that may still match on each side.
+// - A sequence piece `[p1, .., pk]` is `k` steps of its `@ISeqView`, each a
+//   `SeqView.More.{ pi, rest }` pattern on the view of what is left, as the
+//   desugarer unfolds it. A column some row views is `let v = view x`, and
+//   `v` a new column for the rows that view `x` that way.
+//
+// A literal is tested by the prelude's `==` and `<=` on `@Nat` and `@Int`,
+// and by a postulated comparison on another machine type: the kernel learns
+// nothing from such a test but which branch it takes, as the frontend does
+// not either. The tree may repeat a row's body on several paths; each copy
+// is checked on its own path. A path the frontend's exhaustiveness check
+// covers through a fact the tree does not show leaves no row, and the
+// definition is named as not checked.
+
+/// A pattern, read for the match compiler.
+#[derive(Clone)]
+enum Pat {
+    /// Matches anything, binding it to the name if there is one.
+    Any(Option<StrId>),
+    /// Constructor `tag` of `key`, a pattern for each of its fields, its
+    /// `&` fields first.
+    Ctor { key: Key, tag: StrId, fields: Vec<Pat> },
+    Tuple(Vec<Pat>),
+    Test(Test),
+    /// `inner` matched against `f` applied to the value: a step of a
+    /// sequence view. `id` tells views apart.
+    View { id: String, f: Raw, inner: Box<Pat> },
+}
+
+/// A literal or range test, at the type it is tested at.
+#[derive(Clone, PartialEq)]
+struct Test {
+    scalar: Scalar,
+    kind: TestKind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scalar {
+    Nat,
+    Int,
+    Machine(&'static str),
+}
+
+#[derive(Clone, PartialEq)]
+enum TestKind {
+    Eq(Lit),
+    Range(Lit, Option<Lit>),
+}
+
+#[derive(Clone, PartialEq)]
+enum Lit {
+    Int(i64),
+    Real(f64),
+    Str(StrId),
+}
+
+/// One alternative of an arm: a pattern per column, the variables bound so
+/// far to the values they name, its guard and its body.
+#[derive(Clone)]
+struct Row {
+    pats: Vec<Pat>,
+    binds: Vec<(StrId, Raw)>,
+    guard: Option<Aol<Expr>>,
+    body: Aol<Expr>,
+}
+
+impl<'a> Elab<'_, 'a, '_> {
+    /// A match of `scrut` (or, for a match on several arguments, of each
+    /// value in `scruts`) by `arms`: the kernel's match when each arm is one
+    /// constructor whose fields are variables, else a case tree. See Note
+    /// [Matches compiled to case trees].
+    pub(super) fn matching(&mut self, scruts: Vec<Raw>, arms: utilities::Slice<Arm>, scope: &Scope, span: Span) -> Out<Raw> {
+        if scruts.len() == 1 && self.ast().slice(arms).iter().all(|a| self.simple_arm(a)) {
+            let arms = self.arms(arms, scope)?;
+            let scrut = scruts.into_iter().next().expect("one value");
+            return Ok(raw(RawKind::Match(Box::new(scrut), arms), span));
+        }
+        let arity = scruts.len();
+        let mut rows = Vec::new();
+        for arm in self.ast().slice(arms).to_vec() {
+            for &alt in self.ast().slice(arm.patterns).iter() {
+                let pat = self.read_pattern(alt, scope)?;
+                let pats = match pat {
+                    Pat::Tuple(cols) if arity > 1 && cols.len() == arity => cols,
+                    p if arity == 1 => vec![p],
+                    _ => return Err("an arm whose patterns do not match the arguments".into()),
+                };
+                rows.push(Row { pats, binds: Vec::new(), guard: arm.guard, body: arm.body });
+            }
+        }
+        // Each value matched is a variable, so a match on it refines it.
+        let mut lets = Vec::new();
+        let occs: Vec<Raw> = scruts
+            .into_iter()
+            .map(|s| match &s.kind {
+                RawKind::Var(_, args) if args.is_empty() => s,
+                _ => {
+                    let name = self.fresh();
+                    lets.push((name.clone(), s));
+                    var(&name, span)
+                }
+            })
+            .collect();
+        let tree = self.case_tree(occs, rows, scope, span)?;
+        Ok(lets.into_iter().rev().fold(tree, |b, (n, v)| raw(RawKind::Let(n, None, Box::new(v), Box::new(b)), span)))
+    }
+
+    /// Whether the kernel's match takes `arm` as it is: one constructor or
+    /// catch-all, its fields variables, and no guard.
+    fn simple_arm(&self, arm: &Arm) -> bool {
+        let [pat] = self.ast().slice(arm.patterns) else { return false };
+        if arm.guard.is_some() {
+            return false;
+        }
+        match self.ast().pat(*pat) {
+            Pattern::Wild | Pattern::Var(_) => true,
+            Pattern::Variant { ty: Some(_), fields, .. } => self.ast().slice(*fields).iter().all(|f| match f {
+                FieldPat::Shorthand(_) => true,
+                FieldPat::Named { pat, .. } | FieldPat::Positional(pat) => matches!(self.ast().pat(*pat), Pattern::Var(_) | Pattern::Wild),
+            }),
+            _ => false,
+        }
+    }
+
+    fn read_pattern(&mut self, p: Aol<Pattern>, scope: &Scope) -> Out<Pat> {
+        let resolved = self.comp.resolved;
+        match self.ast().pat(p) {
+            Pattern::Wild => Ok(Pat::Any(None)),
+            Pattern::Var(x) => Ok(Pat::Any(Some(*x))),
+            Pattern::Int(_) | Pattern::Real(_) | Pattern::Str(_) | Pattern::Range { .. } if resolved.literal_pattern_hooks.contains_key(&p) => {
+                Err("a literal pattern built through an interface".into())
+            }
+            Pattern::Int(_) | Pattern::Real(_) | Pattern::Str(_) => {
+                let scalar = self.scalar(p, scope)?;
+                Ok(Pat::Test(Test { scalar, kind: TestKind::Eq(self.literal(p)?) }))
+            }
+            Pattern::Range { lo, hi } => {
+                let scalar = self.scalar(p, scope)?;
+                let lo = self.literal(*lo)?;
+                let hi = hi.map(|h| self.literal(h)).transpose()?;
+                Ok(Pat::Test(Test { scalar, kind: TestKind::Range(lo, hi) }))
+            }
+            Pattern::Tuple(items) => {
+                let items = self.ast().slice(*items).to_vec();
+                Ok(Pat::Tuple(items.into_iter().map(|q| self.read_pattern(q, scope)).collect::<Out<_>>()?))
+            }
+            Pattern::Struct { ty, fields } => {
+                let key = self.type_key(None, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
+                self.constructor_pattern(key, StrId::intern(STRUCT_TAG), *fields, scope)
+            }
+            Pattern::Variant { .. } if resolved.qualified_struct_pats.contains(&p) => Err("a struct pattern qualified by its module".into()),
+            Pattern::Variant { module, ty, tag, fields } => {
+                let checker = self.comp.units[scope.unit].checker;
+                let ty = ty.or_else(|| checker.variant_pattern_union(p)).ok_or("a constructor pattern whose type is left to the context")?;
+                let key = self.type_key(*module, ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
+                self.constructor_pattern(key, *tag, *fields, scope)
+            }
+            Pattern::Record { .. } => Err("a record pattern: record rows are not in the kernel yet".into()),
+            Pattern::List(_) | Pattern::Concat { .. } if resolved.tensor_patterns.contains_key(&p) => Err("a tensor pattern".into()),
+            Pattern::List(_) => self.sequence_piece(p, false, None, scope),
+            // `pre ++ mid ++ suf` nests as the desugarer nests it: the back
+            // pieces around `mid` from the last inward, then the front ones.
+            Pattern::Concat { pre, mid, suf } => {
+                let (pre, mid, suf) = (self.ast().slice(*pre).to_vec(), *mid, self.ast().slice(*suf).to_vec());
+                let mut inner = mid.map(|m| self.read_pattern(m, scope)).transpose()?;
+                for piece in suf {
+                    let rest = inner.take().ok_or("a back piece of a `++` pattern with nothing inside it")?;
+                    inner = Some(self.sequence_piece(piece, true, Some(rest), scope)?);
+                }
+                for piece in pre.into_iter().rev() {
+                    inner = Some(self.sequence_piece(piece, false, inner, scope)?);
+                }
+                inner.ok_or_else(|| "a `++` pattern with no piece".into())
+            }
+            Pattern::MetaE(_) => Err("a pattern a splice produces".into()),
+        }
+    }
+
+    /// `key.tag.{ fields }`, a pattern for each field, `_` for the ones
+    /// not written.
+    fn constructor_pattern(&mut self, key: Key, tag: StrId, fields: utilities::Slice<FieldPat>, scope: &Scope) -> Out<Pat> {
+        if key.1.as_str() == "Bool" {
+            self.ensure_bool();
+        }
+        self.reference(key, scope)?;
+        let data = self.data.get(&key).ok_or_else(|| format!("`{}` is not a declared type", key.1))?;
+        let (_, ctx_count, payload) =
+            data.variants.iter().find(|(t, ..)| *t == tag).cloned().ok_or_else(|| format!("`{}` has no constructor `{tag}`", key.1))?;
+        let mut slots = vec![Pat::Any(None); ctx_count + payload.len()];
+        let position = |name: StrId| payload.iter().position(|n| *n == Some(name)).ok_or("a field the constructor lacks");
+        for (i, f) in self.ast().slice(fields).to_vec().into_iter().enumerate() {
+            let (slot, pat) = match f {
+                FieldPat::Positional(q) => (ctx_count + i, self.read_pattern(q, scope)?),
+                FieldPat::Named { name, pat } => (ctx_count + position(name)?, self.read_pattern(pat, scope)?),
+                FieldPat::Shorthand(name) => (ctx_count + position(name)?, Pat::Any(Some(name))),
+            };
+            *slots.get_mut(slot).ok_or("more fields than the constructor has")? = pat;
+        }
+        Ok(Pat::Ctor { key, tag, fields: slots })
+    }
+
+    /// Piece `[p1, .., pk]` of a sequence pattern, matched from the front
+    /// (or the `back`) by its `@ISeqView` (`@ISeqViewBack`): `k` steps of
+    /// the view, each `SeqView.More.{ pi, .. }`, then `rest`, or the
+    /// view's `SeqView.Empty` when nothing may be left.
+    fn sequence_piece(&mut self, piece: Aol<Pattern>, back: bool, rest: Option<Pat>, scope: &Scope) -> Out<Pat> {
+        let Pattern::List(elems) = self.ast().pat(piece) else {
+            return Err("a string piece of a `++` pattern".into());
+        };
+        let elems = self.ast().slice(*elems).to_vec();
+        let hook = self.comp.resolved.sequence_pattern_hooks.get(&piece).cloned().ok_or("a sequence pattern with no view resolved")?;
+        let span = self.ast().pat_span(piece).unwrap_or(Span::at(0));
+        let viewed = self.comp.units[scope.unit].checker.literal_pattern_ty(piece);
+        let f = self.hook_field(&hook, viewed, true, scope, span)?;
+        let id = format!("{:?}.{}", hook.ctx, hook.field);
+        let key = (StrId::intern(super::CORE), StrId::intern("SeqView"));
+        self.reference(key, scope)?;
+        let data = self.data.get(&key).ok_or("`SeqView` is not a declared type")?;
+        let ctx_of = |tag: &str| data.variants.iter().find(|(t, ..)| t.as_str() == tag).map(|(_, c, _)| *c);
+        let (Some(more_ctx), Some(empty_ctx)) = (ctx_of("More"), ctx_of("Empty")) else {
+            return Err("a `SeqView` without `More` and `Empty`".into());
+        };
+        let step = |inner: Pat| Pat::View { id: id.clone(), f: f.clone(), inner: Box::new(inner) };
+        let mut elems = elems.into_iter().map(|e| self.read_pattern(e, scope)).collect::<Out<Vec<_>>>()?;
+        if back {
+            elems.reverse();
+        }
+        let mut acc = match rest {
+            Some(r) => r,
+            None => step(Pat::Ctor { key, tag: StrId::intern("Empty"), fields: vec![Pat::Any(None); empty_ctx] }),
+        };
+        for e in elems.into_iter().rev() {
+            let mut fields = vec![Pat::Any(None); more_ctx];
+            fields.extend([e, acc]);
+            acc = step(Pat::Ctor { key, tag: StrId::intern("More"), fields });
+        }
+        Ok(acc)
+    }
+
+    /// The type literal or range pattern `p` is tested at.
+    fn scalar(&self, p: Aol<Pattern>, scope: &Scope) -> Out<Scalar> {
+        let checker = self.comp.units[scope.unit].checker;
+        let t = checker.literal_pattern_ty(p).ok_or("a literal pattern the checker did not type")?;
+        let TypeNode::Con(name) = checker.types().node(t) else {
+            return Err(format!("a literal pattern of type `{}`", checker.show(t)));
+        };
+        match name.as_str() {
+            "@Nat" => Ok(Scalar::Nat),
+            "@Int" => Ok(Scalar::Int),
+            n => super::MACHINE_TYPES
+                .iter()
+                .map(|(m, _)| *m)
+                .find(|m| *m == n)
+                .map(Scalar::Machine)
+                .ok_or_else(|| format!("a literal pattern of type `{n}`")),
+        }
+    }
+
+    fn literal(&self, p: Aol<Pattern>) -> Out<Lit> {
+        match self.ast().pat(p) {
+            Pattern::Int(n) => Ok(Lit::Int(*n)),
+            Pattern::Real(x) => Ok(Lit::Real(*x)),
+            Pattern::Str(s) => Ok(Lit::Str(*s)),
+            _ => Err("a range bound that is not a literal".into()),
+        }
+    }
+
+    /// The case tree of `rows` over the values `occs`, each a variable.
+    fn case_tree(&mut self, mut occs: Vec<Raw>, mut rows: Vec<Row>, scope: &Scope, span: Span) -> Out<Raw> {
+        loop {
+            for row in rows.iter_mut() {
+                for (c, p) in row.pats.iter_mut().enumerate() {
+                    if let Pat::Any(Some(x)) = p {
+                        row.binds.push((*x, occs[c].clone()));
+                        *p = Pat::Any(None);
+                    }
+                }
+            }
+            let tuple = rows.iter().find_map(|r| r.pats.iter().enumerate().find_map(|(c, p)| match p {
+                Pat::Tuple(items) => Some((c, items.len())),
+                _ => None,
+            }));
+            let Some((c, n)) = tuple else { break };
+            let parts: Vec<Raw> =
+                (0..n).map(|i| raw(RawKind::Fst(Box::new((0..i).fold(occs[c].clone(), |acc, _| raw(RawKind::Snd(Box::new(acc)), span)))), span)).collect();
+            for row in rows.iter_mut() {
+                let items = match std::mem::replace(&mut row.pats[c], Pat::Any(None)) {
+                    Pat::Tuple(items) if items.len() == n => items,
+                    Pat::Any(_) => vec![Pat::Any(None); n],
+                    _ => return Err("a tuple pattern beside another of a different length".into()),
+                };
+                row.pats.splice(c..=c, items);
+            }
+            occs.splice(c..=c, parts);
+        }
+        let Some(first) = rows.first() else {
+            return Err("a match whose cases the kernel cannot see are covered".into());
+        };
+        match first.pats.iter().position(|p| !matches!(p, Pat::Any(_))) {
+            None => self.leaf(occs, rows, scope, span),
+            Some(c) => match &first.pats[c] {
+                Pat::Ctor { key, .. } => {
+                    let key = *key;
+                    self.split_constructors(occs, rows, c, key, scope, span)
+                }
+                Pat::Test(t) => {
+                    let t = t.clone();
+                    self.split_test(occs, rows, c, t, scope, span)
+                }
+                Pat::View { id, f, .. } => {
+                    let (id, f) = (id.clone(), f.clone());
+                    self.split_view(occs, rows, c, id, f, scope, span)
+                }
+                Pat::Any(_) | Pat::Tuple(_) => unreachable!("taken apart above"),
+            },
+        }
+    }
+
+    /// The first row matches whatever is left: its body, behind its guard.
+    fn leaf(&mut self, occs: Vec<Raw>, mut rows: Vec<Row>, scope: &Scope, span: Span) -> Out<Raw> {
+        let row = rows.remove(0);
+        let mut inner = scope.clone();
+        let mut lets = Vec::new();
+        for (x, value) in row.binds {
+            match &value.kind {
+                RawKind::Var(n, args) if args.is_empty() => inner.locals.push((x, n.clone())),
+                _ => {
+                    let k = inner.bind(x);
+                    lets.push((k, value));
+                }
+            }
+        }
+        let wrap = |body: Raw| lets.iter().rev().fold(body, |b, (n, v)| raw(RawKind::Let(n.clone(), None, Box::new(v.clone()), Box::new(b)), span));
+        let body = wrap(self.term(row.body, &inner)?);
+        let Some(guard) = row.guard else { return Ok(body) };
+        if inner.row.is_some() && self.effectful(guard, &inner) {
+            return Err("a guard that performs effects".into());
+        }
+        let guard = wrap(self.expr(guard, &inner)?);
+        let rest = self.case_tree(occs, rows, scope, span)?;
+        Ok(raw(RawKind::If(Box::new(guard), Box::new(body), Box::new(rest)), span))
+    }
+
+    /// One kernel match on column `c`, which some row takes apart by a
+    /// constructor of `key`.
+    fn split_constructors(&mut self, occs: Vec<Raw>, rows: Vec<Row>, c: usize, key: Key, scope: &Scope, span: Span) -> Out<Raw> {
+        let data = self.data.get(&key).ok_or_else(|| format!("`{}` is not a declared type", key.1))?;
+        let (data_name, indexed, variants) = (data.name.clone(), data.indexed, data.variants.clone());
+        let named: Vec<StrId> = rows
+            .iter()
+            .filter_map(|r| match &r.pats[c] {
+                Pat::Ctor { tag, .. } => Some(*tag),
+                _ => None,
+            })
+            .collect();
+        if rows.iter().any(|r| matches!(&r.pats[c], Pat::Ctor { key: k, .. } if *k != key)) {
+            return Err("a column matched by constructors of different types".into());
+        }
+        if rows.iter().any(|r| matches!(&r.pats[c], Pat::Test(_) | Pat::View { .. })) {
+            return Err("a column matched by constructors and by literals or a sequence view".into());
+        }
+        let mut inner = scope.clone();
+        inner.refined |= indexed;
+        let mut arms = Vec::new();
+        for (tag, ctx_count, payload) in variants.iter().filter(|(t, ..)| named.contains(t)) {
+            let arity = ctx_count + payload.len();
+            let names: Vec<Name> = (0..arity).map(|_| self.fresh()).collect();
+            let mut sub_occs = occs.clone();
+            sub_occs.splice(c..=c, names.iter().map(|n| var(n, span)));
+            let sub_rows: Vec<Row> = rows
+                .iter()
+                .filter_map(|r| {
+                    let fields = match &r.pats[c] {
+                        Pat::Ctor { tag: t, fields, .. } if t == tag => fields.clone(),
+                        Pat::Ctor { .. } => return None,
+                        _ => vec![Pat::Any(None); arity],
+                    };
+                    let mut r = r.clone();
+                    r.pats.splice(c..=c, fields);
+                    Some(r)
+                })
+                .collect();
+            let body = self.case_tree(sub_occs, sub_rows, &inner, span)?;
+            let fields = names.into_iter().map(|n| (None, n)).collect();
+            arms.push(RawArm { pattern: RawPattern::Ctor { data: Some(data_name.clone()), tag: tag.as_str().into(), fields }, body, span });
+        }
+        if arms.len() < variants.len() {
+            let mut rest_occs = occs.clone();
+            rest_occs.remove(c);
+            let rest: Vec<Row> = rows
+                .iter()
+                .filter(|r| matches!(r.pats[c], Pat::Any(_)))
+                .map(|r| {
+                    let mut r = r.clone();
+                    r.pats.remove(c);
+                    r
+                })
+                .collect();
+            let body = self.case_tree(rest_occs, rest, &inner, span)?;
+            arms.push(RawArm { pattern: RawPattern::Any(None), body, span });
+        }
+        Ok(raw(RawKind::Match(Box::new(occs[c].clone()), arms), span))
+    }
+
+    /// `let v = f x`, `x` column `c`: a new column `v` for the rows that view
+    /// `x` by `f`, which match anything at `x` from then on.
+    #[allow(clippy::too_many_arguments)]
+    fn split_view(&mut self, mut occs: Vec<Raw>, rows: Vec<Row>, c: usize, id: String, f: Raw, scope: &Scope, span: Span) -> Out<Raw> {
+        let name = self.fresh();
+        let viewed = super::app(f, occs[c].clone());
+        occs.push(var(&name, span));
+        let rows = rows
+            .into_iter()
+            .map(|mut r| {
+                let inner = match &mut r.pats[c] {
+                    Pat::View { id: i, inner, .. } if *i == id => {
+                        let inner = std::mem::replace(&mut **inner, Pat::Any(None));
+                        r.pats[c] = Pat::Any(None);
+                        inner
+                    }
+                    _ => Pat::Any(None),
+                };
+                r.pats.push(inner);
+                r
+            })
+            .collect();
+        let tree = self.case_tree(occs, rows, scope, span)?;
+        Ok(raw(RawKind::Let(name, None, Box::new(viewed), Box::new(tree)), span))
+    }
+
+    /// `if` the first row's test on column `c` holds, with the rows that may
+    /// still match on each side.
+    fn split_test(&mut self, occs: Vec<Raw>, rows: Vec<Row>, c: usize, test: Test, scope: &Scope, span: Span) -> Out<Raw> {
+        if rows.iter().any(|r| matches!(r.pats[c], Pat::Ctor { .. } | Pat::View { .. })) {
+            return Err("a column matched by literals and by constructors or a sequence view".into());
+        }
+        let cond = self.test_raw(&test, occs[c].clone(), span)?;
+        // Two equality tests on different literals never both hold.
+        let excludes = |other: &Test| matches!((&test.kind, &other.kind), (TestKind::Eq(a), TestKind::Eq(b)) if a != b);
+        let mut yes = Vec::new();
+        let mut no = Vec::new();
+        for r in rows {
+            match &r.pats[c] {
+                Pat::Test(t) if *t == test => {
+                    let mut r = r.clone();
+                    r.pats[c] = Pat::Any(None);
+                    yes.push(r);
+                }
+                Pat::Test(t) if excludes(t) => no.push(r),
+                _ => {
+                    yes.push(r.clone());
+                    no.push(r);
+                }
+            }
+        }
+        let yes = self.case_tree(occs.clone(), yes, scope, span)?;
+        let no = self.case_tree(occs, no, scope, span)?;
+        Ok(raw(RawKind::If(Box::new(cond), Box::new(yes), Box::new(no)), span))
+    }
+
+    /// Whether `x` passes `test`, a `Bool`.
+    fn test_raw(&mut self, test: &Test, x: Raw, span: Span) -> Out<Raw> {
+        self.ensure_bool();
+        let lit = |elab: &mut Self, l: &Lit| elab.literal_raw(test.scalar, l, span);
+        let le = |elab: &mut Self, a: Raw, b: Raw| elab.compare(test.scalar, "<=", a, b, span);
+        match &test.kind {
+            TestKind::Eq(l) => {
+                let l = lit(self, l)?;
+                self.compare(test.scalar, "==", x, l, span)
+            }
+            TestKind::Range(lo, None) => {
+                let lo = lit(self, lo)?;
+                le(self, lo, x)
+            }
+            TestKind::Range(lo, Some(hi)) => {
+                let (lo, hi) = (lit(self, lo)?, lit(self, hi)?);
+                let above = le(self, lo, x.clone())?;
+                let below = le(self, x, hi)?;
+                Ok(super::app(super::app(var("&&", span), above), below))
+            }
+        }
+    }
+
+    /// `a op b` at `scalar`: the prelude's comparison on `@Nat` and `@Int`,
+    /// a postulated one on another machine type.
+    fn compare(&mut self, scalar: Scalar, op: &str, a: Raw, b: Raw, span: Span) -> Out<Raw> {
+        match scalar {
+            Scalar::Nat | Scalar::Int => Ok(raw(RawKind::Operator(op.into(), vec![a, b]), span)),
+            Scalar::Machine(ty) => {
+                let t = self.machine_type(ty, span)?;
+                let arrow = |d: Raw, c: Raw| raw(RawKind::Pi("_".into(), Box::new(d), Box::new(c)), span);
+                let sig = arrow(t.clone(), arrow(t, var("Bool", span)));
+                let f = self.postulate(&format!("{ty}.{op}"), sig, span)?;
+                Ok(super::app(super::app(f, a), b))
+            }
+        }
+    }
+
+    /// Literal `l` as a value of `scalar`, as an expression elaborates it.
+    fn literal_raw(&mut self, scalar: Scalar, l: &Lit, span: Span) -> Out<Raw> {
+        let nat = |n: i64| raw(RawKind::Nat(n.unsigned_abs()), span);
+        match (scalar, l) {
+            (Scalar::Nat, Lit::Int(n)) if *n >= 0 => Ok(nat(*n)),
+            (Scalar::Int, Lit::Int(n)) if *n < 0 => Ok(raw(RawKind::Operator("neg".into(), vec![nat(*n)]), span)),
+            (Scalar::Int, Lit::Int(n)) => Ok(raw(RawKind::Ann(Box::new(nat(*n)), Box::new(var("@Int", span))), span)),
+            (Scalar::Machine(ty), lit) => {
+                let t = self.machine_type(ty, span)?;
+                let name = match lit {
+                    Lit::Int(n) => format!("{ty} {n}"),
+                    Lit::Real(x) => format!("{ty} {x:?}"),
+                    Lit::Str(s) => format!("{ty} {:?}", s.as_str()),
+                };
+                self.postulate(&name, t, span)
+            }
+            _ => Err("a literal pattern of another type than its scrutinee".into()),
+        }
+    }
+}

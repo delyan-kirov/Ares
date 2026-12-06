@@ -49,6 +49,7 @@
 use std::collections::HashMap;
 
 mod effects;
+mod patterns;
 
 use effects::RowShape;
 
@@ -1271,7 +1272,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     head = *f;
                 }
                 args.reverse();
-                if let Some(prim) = self.primitive(head, &args, scope, span)? {
+                if let Some(prim) = self.primitive(e, head, &args, scope, span)? {
                     return Ok(prim);
                 }
                 let mut acc = self.expr(head, scope)?;
@@ -1415,36 +1416,50 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// slice `site`: the instance's field, `None` without one.
     fn hook(&mut self, site: Aol<Expr>, scope: &Scope, span: Span) -> Out<Option<Raw>> {
         let Some(hook) = self.comp.resolved.literal_hooks.get(&site) else { return Ok(None) };
+        let result = self.comp.units[scope.unit].checker.expr_ty(site);
+        self.hook_field(hook, result, false, scope, span).map(Some)
+    }
+
+    /// The field of blessed instance `hook`, its own type fields solved from
+    /// `t`, the type at the interface's last parameter, or with `first`
+    /// at its first.
+    fn hook_field(&mut self, hook: &frontend::typing::resolved::HookImpl, t: Option<Type>, first: bool, scope: &Scope, span: Span) -> Out<Raw> {
         let named = match &hook.ctx {
             CtxVal::Bare(name) if !scope.is_local(*name) => Some(self.value_key(None, None, *name, scope)?),
             CtxVal::Qualified { module, name } => Some((*module, *name)),
             _ => None,
         };
-        let result = self.comp.units[scope.unit].checker.expr_ty(site);
-        let instance = match (named, result) {
+        let instance = match (named, t) {
             (Some(key), Some(t)) => {
                 let kname = self.reference(key, scope)?;
                 let profile = self.profiles.get(&key).cloned().unwrap_or_default();
-                let solutions = self.hook_solutions(key, t, &profile, scope);
+                let solutions = self.hook_solutions(key, t, first, &profile, scope);
                 self.with_ctx(var(&kname, span), &profile, &solutions, None, scope, span)?
             }
             _ => self.ctx_value(&hook.ctx, scope, span)?,
         };
-        Ok(Some(raw(RawKind::Field(Box::new(instance), hook.field.as_str().into()), span)))
+        Ok(raw(RawKind::Field(Box::new(instance), hook.field.as_str().into()), span))
     }
 
     /// The type fields of hook instance `key` that its use at type `t`
     /// fixes. A blessed interface's last parameter is the type the literal,
     /// range or slice builds, so the instance's written last argument,
     /// walked beside `t`, gives them: `impl_ISeqLit_for_List` at `List @Int`
-    /// has `t = @Int`. The kernel infers no field under the projection.
-    fn hook_solutions(&mut self, key: Key, t: Type, profile: &[(StrId, Solved)], scope: &Scope) -> HashMap<StrId, Raw> {
+    /// has `t = @Int`. A sequence view's first parameter is the sequence it
+    /// views (`first`). The kernel infers no field under the projection.
+    fn hook_solutions(&mut self, key: Key, t: Type, first: bool, profile: &[(StrId, Solved)], scope: &Scope) -> HashMap<StrId, Raw> {
         let mut out = HashMap::new();
         let Some(&(_, AstItem::Def { sig: Some(sig), .. }, _)) = self.index.get(&key) else { return out };
-        let Ty::App(_, last) = self.ast().ty(*sig) else { return out };
+        let Ty::App(head, last) = self.ast().ty(*sig) else { return out };
+        let (mut head, mut last) = (*head, *last);
+        if first {
+            while let Ty::App(h, a) = self.ast().ty(head) {
+                (head, last) = (*h, *a);
+            }
+        }
         let wanted: Vec<StrId> = profile.iter().filter(|(_, s)| *s == Solved::Unified).map(|(n, _)| *n).collect();
         let mut found = Vec::new();
-        self.walk_solutions(*last, t, &wanted, scope, &mut found, &mut Vec::new());
+        self.walk_solutions(last, t, &wanted, scope, &mut found, &mut Vec::new());
         for (name, t) in found {
             if let (false, Ok(r)) = (out.contains_key(&name), self.frontend_type(t, scope)) {
                 out.insert(name, r);
@@ -1692,10 +1707,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             && PRELUDE_OPERATORS.contains(&op.as_str())
     }
 
-    /// `@refl a`, `@transp t B u t2 e` and `@cast A B e x`, the kernel's
-    /// primitives, and the integer cast `@cast x`, a postulate from the
-    /// checker's type for it to the one it casts to.
-    fn primitive(&mut self, head: Aol<Expr>, args: &[Aol<Expr>], scope: &Scope, span: Span) -> Out<Option<Raw>> {
+    /// `@refl a`, `@transp t B u t2 e` and `@cast A B e x` at `site`, the
+    /// kernel's primitives, and the integer cast `@cast x`, a postulate from
+    /// the checker's type for `x` to the one it casts to.
+    fn primitive(&mut self, site: Aol<Expr>, head: Aol<Expr>, args: &[Aol<Expr>], scope: &Scope, span: Span) -> Out<Option<Raw>> {
         let Expr::Var { module: None, name } = self.ast().expr(head) else { return Ok(None) };
         if scope.is_local(*name) {
             return Ok(None);
@@ -1705,10 +1720,21 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             ("@transp", 5) => Primitive::Transp,
             ("@cast", 4) => Primitive::Cast,
             ("@cast", 1) => {
+                // A cast checked against its target records no type at its
+                // head, only at its operand and at itself.
                 let checker = self.comp.units[scope.unit].checker;
-                let t = checker.expr_ty(head).ok_or("an integer cast the checker did not type")?;
-                let ty = self.frontend_type(t, scope)?;
-                let cast = self.postulate(&format!("@cast {}", checker.show(t)), ty, span)?;
+                let (from, to) = match checker.expr_ty(head).map(|t| checker.types().node(t)) {
+                    Some(TypeNode::Arrow(from, to, _)) => (from, to),
+                    _ => (
+                        checker.expr_ty(args[0]).ok_or("an integer cast whose operand the checker did not type")?,
+                        checker.expr_ty(site).ok_or("an integer cast the checker did not type")?,
+                    ),
+                };
+                if let TypeNode::Var(_) = checker.types().node(from) {
+                    return Err("an integer cast of an operand whose type the checker left open".into());
+                }
+                let ty = raw(RawKind::Pi("_".into(), Box::new(self.frontend_type(from, scope)?), Box::new(self.frontend_type(to, scope)?)), span);
+                let cast = self.postulate(&format!("@cast {} -> {}", checker.show(from), checker.show(to)), ty, span)?;
                 return Ok(Some(app(cast, self.expr(args[0], scope)?)));
             }
             _ => return Ok(None),
@@ -1898,8 +1924,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     fn apply(&mut self, f: Aol<Expr>, x: Aol<Expr>, scope: &Scope, span: Span) -> Out<Raw> {
         if let Some(arms) = self.match_lambda(f) {
             let scrut = self.expr(x, scope)?;
-            let arms = self.arms(arms, scope)?;
-            return Ok(raw(RawKind::Match(Box::new(scrut), arms), span));
+            return self.matching(vec![scrut], arms, scope, span);
         }
         Ok(app(self.expr(f, scope)?, self.expr(x, scope)?))
     }
@@ -1913,6 +1938,21 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         };
         let matches_param = matches!(self.ast().expr(*scrut), Expr::Var { module: None, name } if name == arg);
         (matches_param && !self.ast().slice(*arms).is_empty()).then_some(*arms)
+    }
+
+    /// The values a lambda's body `scrut` matches: its parameters, in order.
+    fn matched_params(&self, scrut: Aol<Expr>, params: &[LamParam]) -> Out<Vec<Aol<Expr>>> {
+        let items = match self.ast().expr(scrut) {
+            Expr::Tuple(items) if params.len() > 1 => self.ast().slice(*items).to_vec(),
+            _ => vec![scrut],
+        };
+        let is_param = |(x, p): (&Aol<Expr>, &LamParam)| {
+            matches!((self.ast().pat(p.pat), self.ast().expr(*x)), (Pattern::Var(a), Expr::Var { module: None, name }) if a == name)
+        };
+        if items.len() != params.len() || !items.iter().zip(params).all(is_param) {
+            return Err("a match on a value other than the lambda's parameters".into());
+        }
+        Ok(items)
     }
 
     fn arms(&mut self, arms: utilities::Slice<Arm>, scope: &Scope) -> Out<Vec<RawArm>> {
@@ -2040,14 +2080,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let rows = self.arrow_rows(site, params.len(), &inner)?;
         inner.row = rows.last().and_then(|(r, _)| (!r.is_empty()).then(|| std::rc::Rc::new(r.clone())));
         let body = match (self.ast().expr(body), params) {
-            (Expr::Match { scrut, arms, .. }, [p]) if !self.ast().slice(*arms).is_empty() => {
-                let is_param = matches!((self.ast().pat(p.pat), self.ast().expr(*scrut)), (Pattern::Var(a), Expr::Var { module: None, name }) if a == name);
-                if !is_param {
-                    return Err("a match on a value other than the lambda's parameter".into());
-                }
-                let scrut = self.expr(*scrut, &inner)?;
-                let arms = self.arms(*arms, &inner)?;
-                raw(RawKind::Match(Box::new(scrut), arms), span)
+            (Expr::Match { scrut, arms, arity }, _) if !self.ast().slice(*arms).is_empty() && *arity as usize == params.len() => {
+                let scruts = self.matched_params(*scrut, params)?;
+                let scruts = scruts.into_iter().map(|x| self.expr(x, &inner)).collect::<Out<Vec<_>>>()?;
+                self.matching(scruts, *arms, &inner, span)?
             }
             (Expr::Match { .. }, _) => return Err("an empty match".into()),
             _ => self.term(body, &inner)?,
