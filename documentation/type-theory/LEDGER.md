@@ -158,7 +158,8 @@ algorithm; neither has a proof. Its soundness is proved in Lean
 Local argument synthesis fills in an argument written `_` and a level left
 out of a kernel script (#470) by first-order matching against the expected
 type and the types of the other arguments, as Pierce and Turner synthesise
-type arguments. It changes no rule: the application is then checked again
+type arguments; an argument that cannot be inferred without its type
+waits until the others fix that type. It changes no rule: the application is then checked again
 with the solutions, each solution by the re-checker and each argument by
 conversion, so a wrong guess can only reject a script.
 Transitive axioms is graph reachability over the globals each global's type

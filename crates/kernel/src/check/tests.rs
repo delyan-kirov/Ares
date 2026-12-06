@@ -420,6 +420,18 @@ fn a_motive_level_left_out_is_inferred() {
 }
 
 #[test]
+fn an_argument_that_needs_its_type_waits_for_the_others() {
+    // `refl_at _` has no type of its own: it waits until `@refl a` fixes
+    // `x`, then is checked against `a ~ a`.
+    let defs = "$ refl_at : (x: Nat) -> x ~ x = @refl x\n$ f : (x: Nat) -> x ~ x -> x ~ a -> Nat = \\_ _ => Nat.Zero\n";
+    let sig = accept(&format!("{NAT}{EQUALITY}{defs}$ g : Nat = f _ (refl_at _) (@refl a)\n"));
+    crate::recheck(&sig).unwrap();
+    // What nothing fixes still fails as it did.
+    let k = "$ k : (x: Nat) -> x ~ x -> Nat = \\_ => Nat.Zero\n";
+    reject(&format!("{NAT}{EQUALITY}{defs}{k}$ h : Nat = k _ (refl_at _)\n"), "cannot infer this argument");
+}
+
+#[test]
 fn holes_that_nothing_fixes_are_rejected() {
     reject(&format!("{NAT}{EQUALITY}$ f : (x: Nat) -> a ~ x -> a ~ x = \\e => trans _ _ _ e (@refl _)\n"), "cannot infer this `_`");
     reject(&format!("{NAT}{EQUALITY}$ t : Nat -> Nat -> @Type 0 = \\x y => trans x _ y\n"), "cannot infer this argument");

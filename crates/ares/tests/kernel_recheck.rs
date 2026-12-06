@@ -113,3 +113,25 @@ fn the_kernel_states_effect_subsumption() {
         }
     }
 }
+
+#[test]
+fn the_kernel_states_literals_built_through_interfaces() {
+    // A sequence literal is the `@Vec` of its elements handed to its
+    // `@ISeqLit` instance (`nums`, `ls`), also inside `::` (`ys`); a range
+    // calls its `@IRange` or `@IRangeFrom` instance (`ns`, `odds`); a
+    // numeral expected as another type calls `@IIntLit` (`by_call`); an
+    // interpolated string is the reading the checker chose (`ck_interp`).
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/LISTS.ares", &["nums", "ys", "ls", "ls2", "ck_lsum"]),
+        ("examples/RANGES.ares", &["ns", "odds", "ck_build", "ck_stream"]),
+        ("examples/EXPECTED_TYPES.ares", &["by_call", "by_pair", "by_pipe"]),
+        ("examples/DERIVE_SHOW.ares", &["ck_interp"]),
+    ];
+    for (file, names) in cases {
+        let (ok, text) = check(&root().join(file));
+        assert!(ok, "{file}:\n{text}");
+        for name in *names {
+            assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "{file}: `{name}` is not checked:\n{text}");
+        }
+    }
+}

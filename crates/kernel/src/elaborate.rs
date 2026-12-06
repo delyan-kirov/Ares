@@ -25,6 +25,10 @@
 //!   See Note [Effectful code as computations].
 //! * An n-tuple is n nested pairs ending in `@Unit`, so `.i` is the first
 //!   component after `i` second ones.
+//! * A literal built through a blessed interface (`[a, b]`, a range, a
+//!   slice, a numeral of another type) is its instance's field applied to
+//!   what the desugarer passes it, the `@Vec` of the elements for a
+//!   sequence.
 //! * `@Nat` and `@Int` are the kernel prelude's, sizes included, and so are
 //!   `Bool`, `true`, `false` and `not`. The other machine types (`@Str`,
 //!   `@Float64`, ...) are postulated types, and a string or real literal a
@@ -51,7 +55,7 @@ use effects::RowShape;
 use frontend::typing::resolved::CtxVal;
 use frontend::typing::types::VarId;
 use frontend::{
-    Arm, Ast, Checker, Expr, FieldInit, FieldPat, Homes, Item as AstItem, LamParam, Pattern, Payload, Program, Resolved, Ty, Type,
+    Arm, Ast, Checker, Expr, FieldInit, FieldPat, Homes, Item as AstItem, LamParam, Pattern, Payload, Program, Resolved, SliceSlot, Ty, Type,
     TypeNode, UseField,
 };
 use utilities::{Aol, Code, Diagnostic, Span, StrId};
@@ -1203,13 +1207,34 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let span = self.expr_span(e);
         let resolved = self.comp.resolved;
         match self.ast().expr(e) {
-            Expr::Int(_) if resolved.literal_hooks.contains_key(&e) => Err("a literal built through an interface".into()),
+            Expr::Int(_) | Expr::Str(_) | Expr::Real(_) if resolved.literal_hooks.contains_key(&e) && !resolved.quotations.contains(&e) => {
+                let f = self.hook(e, scope, span)?.expect("a literal hook");
+                let payload = match self.ast().expr(e) {
+                    Expr::Int(n) if *n < 0 => raw(RawKind::Operator("neg".into(), vec![raw(RawKind::Nat(n.unsigned_abs()), span)]), span),
+                    Expr::Int(n) => raw(RawKind::Ann(Box::new(raw(RawKind::Nat(n.unsigned_abs()), span)), Box::new(var("@Int", span))), span),
+                    Expr::Str(s) => {
+                        let ty = self.machine_type("@Str", span)?;
+                        self.postulate(&format!("@Str {:?}", s.as_str()), ty, span)?
+                    }
+                    Expr::Real(x) => {
+                        let ty = self.machine_type("@Float64", span)?;
+                        self.postulate(&format!("@Float64 {x:?}"), ty, span)?
+                    }
+                    _ => unreachable!("a literal"),
+                };
+                Ok(self.annotate(e, app(f, payload), scope))
+            }
             Expr::Int(n) => match self.machine_literal_type(e, scope) {
                 Some(ty) => {
                     let ty_raw = self.machine_type(ty, span)?;
                     self.postulate(&format!("{ty} {n}"), ty_raw, span)
                 }
                 None if *n < 0 => Ok(raw(RawKind::Operator("neg".into(), vec![raw(RawKind::Nat(n.unsigned_abs()), span)]), span)),
+                // A numeral infers as a `@Nat`: one the checker typed `@Int`
+                // says so where nothing else fixes it.
+                None if self.literal_is_int(e, scope) => {
+                    Ok(raw(RawKind::Ann(Box::new(raw(RawKind::Nat(n.unsigned_abs()), span)), Box::new(var("@Int", span))), span))
+                }
                 None => Ok(raw(RawKind::Nat(n.unsigned_abs()), span)),
             },
             Expr::Bool(b) => {
@@ -1315,8 +1340,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     let end = self.unit_type(span)?;
                     return Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Sigma("_".into(), Box::new(t), Box::new(acc)), span)));
                 }
+                // A tuple read with no type is the type of tuples, so a
+                // value tuple carries the checker's.
                 let end = self.unit_value(span)?;
-                Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Tuple(Box::new(t), Box::new(acc)), span)))
+                let tuple = items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Tuple(Box::new(t), Box::new(acc)), span));
+                Ok(self.annotate(e, tuple, scope))
             }
             Expr::Field { record, name } => {
                 let r = self.expr(*record, scope)?;
@@ -1349,8 +1377,30 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 self.construct(e, key, StrId::intern(STRUCT_TAG), self.ast().slice(*fields), scope, span)
             }
             Expr::Match { .. } => Err("a match on several values".into()),
-            Expr::List(_) | Expr::Range { .. } | Expr::Slice { .. } | Expr::Array { .. } => Err("a sequence literal".into()),
-            Expr::Interp { .. } => Err("an interpolated string".into()),
+            _ if resolved.tensor_exprs.contains(&e) => Err("a tensor literal or range".into()),
+            Expr::List(items) => self.sequence(e, *items, scope, span),
+            Expr::Range { lo, hi } => {
+                let f = self.hook(e, scope, span)?.ok_or("a range with no instance resolved")?;
+                let applied = match hi {
+                    Some(hi) => app(app(f, self.expr(*lo, scope)?), self.expr(*hi, scope)?),
+                    None => app(f, self.expr(*lo, scope)?),
+                };
+                Ok(self.annotate(e, applied, scope))
+            }
+            Expr::Slice { recv, slots } => {
+                let Some(f) = self.hook(e, scope, span)? else { return Err("a tensor slice".into()) };
+                let [SliceSlot::Range(lo, hi)] = self.ast().slice(*slots) else { return Err("a tensor slice".into()) };
+                let (lo, hi) = (*lo, *hi);
+                let applied = app(app(app(f, self.expr(*recv, scope)?), self.expr(lo, scope)?), self.expr(hi, scope)?);
+                Ok(self.annotate(e, applied, scope))
+            }
+            Expr::Array { .. } => Err("an array allocation, which is a compiler builtin".into()),
+            // The reading the checker chose, written out by the parser.
+            Expr::Interp { .. } if resolved.interp_quoted.contains(&e) => Err("an interpolated string quoted as code".into()),
+            Expr::Interp { default, target, .. } => {
+                let chosen = if resolved.interp_targets.contains(&e) { *target } else { *default };
+                self.expr(chosen, scope)
+            }
             Expr::Str(_) | Expr::Real(_) => Err("a literal built through an interface".into()),
             Expr::Handle { body, handler: None } => self.expr(*body, scope),
             Expr::Handle { body, handler: Some(handler) } => self.handle(e, *body, handler, scope),
@@ -1358,6 +1408,84 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::StructLit { .. } | Expr::Record { .. } => Err("a record update or spread".into()),
             Expr::Extern { .. } | Expr::Builtin => Err("an extern".into()),
             Expr::CtxArg(_) => Err("a `&{..}` argument outside an application".into()),
+        }
+    }
+
+    /// The interface field the checker resolved for literal, range or
+    /// slice `site`: the instance's field, `None` without one.
+    fn hook(&mut self, site: Aol<Expr>, scope: &Scope, span: Span) -> Out<Option<Raw>> {
+        let Some(hook) = self.comp.resolved.literal_hooks.get(&site) else { return Ok(None) };
+        let named = match &hook.ctx {
+            CtxVal::Bare(name) if !scope.is_local(*name) => Some(self.value_key(None, None, *name, scope)?),
+            CtxVal::Qualified { module, name } => Some((*module, *name)),
+            _ => None,
+        };
+        let result = self.comp.units[scope.unit].checker.expr_ty(site);
+        let instance = match (named, result) {
+            (Some(key), Some(t)) => {
+                let kname = self.reference(key, scope)?;
+                let profile = self.profiles.get(&key).cloned().unwrap_or_default();
+                let solutions = self.hook_solutions(key, t, &profile, scope);
+                self.with_ctx(var(&kname, span), &profile, &solutions, None, scope, span)?
+            }
+            _ => self.ctx_value(&hook.ctx, scope, span)?,
+        };
+        Ok(Some(raw(RawKind::Field(Box::new(instance), hook.field.as_str().into()), span)))
+    }
+
+    /// The type fields of hook instance `key` that its use at type `t`
+    /// fixes. A blessed interface's last parameter is the type the literal,
+    /// range or slice builds, so the instance's written last argument,
+    /// walked beside `t`, gives them: `impl_ISeqLit_for_List` at `List @Int`
+    /// has `t = @Int`. The kernel infers no field under the projection.
+    fn hook_solutions(&mut self, key: Key, t: Type, profile: &[(StrId, Solved)], scope: &Scope) -> HashMap<StrId, Raw> {
+        let mut out = HashMap::new();
+        let Some(&(_, AstItem::Def { sig: Some(sig), .. }, _)) = self.index.get(&key) else { return out };
+        let Ty::App(_, last) = self.ast().ty(*sig) else { return out };
+        let wanted: Vec<StrId> = profile.iter().filter(|(_, s)| *s == Solved::Unified).map(|(n, _)| *n).collect();
+        let mut found = Vec::new();
+        self.walk_solutions(*last, t, &wanted, scope, &mut found, &mut Vec::new());
+        for (name, t) in found {
+            if let (false, Ok(r)) = (out.contains_key(&name), self.frontend_type(t, scope)) {
+                out.insert(name, r);
+            }
+        }
+        out
+    }
+
+    /// CORE's `name`, its `&` fields left to the kernel.
+    fn core_value(&mut self, name: &str, scope: &Scope, span: Span) -> Out<Raw> {
+        self.instance((StrId::intern(CORE), StrId::intern(name)), None, scope, span)
+    }
+
+    /// `[a, b, c]`: the `@Vec` of its elements, pushed in order onto an
+    /// empty one, handed to the `@ISeqLit` instance the checker resolved,
+    /// as the desugarer builds it. The empty `@Vec` is at the elements'
+    /// type, which the checker found for the first element, or for the
+    /// literal itself when it is the `@Vec`.
+    fn sequence(&mut self, e: Aol<Expr>, items: utilities::Slice<Aol<Expr>>, scope: &Scope, span: Span) -> Out<Raw> {
+        let items = self.ast().slice(items).to_vec();
+        let hook = self.hook(e, scope, span)?;
+        let elem = match items.first() {
+            Some(&first) => self.type_of(first, scope),
+            None => None,
+        };
+        let new = app(self.core_value("@vec_new", scope, span)?, self.unit_value(span)?);
+        let mut acc = match elem {
+            Some(t) => {
+                let vec = app(self.machine_type("@Vec", span)?, t);
+                raw(RawKind::Ann(Box::new(new), Box::new(vec)), span)
+            }
+            None if hook.is_none() => self.annotate(e, new, scope),
+            None => new,
+        };
+        for item in items {
+            let push = self.core_value("@vec_push", scope, span)?;
+            acc = app(app(push, acc), self.expr(item, scope)?);
+        }
+        match hook {
+            Some(f) => Ok(self.annotate(e, app(f, acc), scope)),
+            None => Ok(acc),
         }
     }
 
@@ -1595,6 +1723,12 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let checker = self.comp.units[scope.unit].checker;
         let TypeNode::Con(name) = checker.types().node(checker.expr_ty(e)?) else { return None };
         MACHINE_TYPES.iter().map(|(n, _)| *n).find(|n| *n == name.as_str())
+    }
+
+    /// Whether the checker typed literal `e` `@Int`.
+    fn literal_is_int(&self, e: Aol<Expr>, scope: &Scope) -> bool {
+        let checker = self.comp.units[scope.unit].checker;
+        checker.expr_ty(e).is_some_and(|t| matches!(checker.types().node(t), TypeNode::Con(n) if n.as_str() == "@Int"))
     }
 
     /// Whether the checker found `e` to be a type.

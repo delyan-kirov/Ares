@@ -19,7 +19,10 @@
 //!    is still unsolved after the last argument, the waiting ones are matched
 //!    again, the guesses dropped if they still conflict. Then the result
 //!    with the arguments in is matched against the expected type, and a
-//!    dropped guess fills what is still unsolved.
+//!    dropped guess fills what is still unsolved. An argument that cannot
+//!    be inferred without its type (a spine with a `_` that only the type
+//!    fixes) waits for all of this, then is checked against its type as
+//!    the others solved it.
 //! 3. The application is checked again with the solutions, by the ordinary
 //!    rules: each solution against its type by the re-checker, each other
 //!    argument's type by conversion, and the result against the expected
@@ -393,6 +396,7 @@ impl Checker<'_> {
         // Step 2. An argument whose type conflicts with the guesses waits.
         let mut elaborated: Vec<Arg> = Vec::with_capacity(args.len());
         let mut postponed: Vec<(usize, Val)> = Vec::new();
+        let mut deferred: Vec<(usize, utilities::Diagnostic)> = Vec::new();
         for (j, raw) in args.iter().enumerate() {
             // Not a function: step 3 says so.
             let Some(dom) = self.domain(ctx, head, holes, &elaborated) else {
@@ -404,11 +408,20 @@ impl Checker<'_> {
             } else if !holes.open(&quote(&self.sig, ctx.depth(), &dom), 0) {
                 Arg::Checked(self.check(ctx, raw, &dom)?, dom)
             } else {
-                let (t, found) = self.infer_under(ctx, raw, &dom, holes)?;
-                if !self.unify(holes, ctx.depth(), &dom, &found) {
-                    postponed.push((j, found.clone()));
+                match self.infer_under(ctx, raw, &dom, holes) {
+                    Ok((t, found)) => {
+                        if !self.unify(holes, ctx.depth(), &dom, &found) {
+                            postponed.push((j, found.clone()));
+                        }
+                        Arg::Inferred(t, found)
+                    }
+                    // It needs its type: it waits for the others to fix it.
+                    Err(d) if d.root().code == Code::TypeAnnotationRequired => {
+                        deferred.push((j, d));
+                        Arg::Hole
+                    }
+                    Err(d) => return Err(d),
                 }
-                Arg::Inferred(t, found)
             };
             elaborated.push(arg);
         }
@@ -445,6 +458,15 @@ impl Checker<'_> {
             if solution.is_none() {
                 *solution = guess;
             }
+        }
+        // An argument that waited is checked against its type as the others
+        // solved it, or fails as it did.
+        for (j, why) in deferred {
+            let dom = self.domain(ctx, head, holes, &elaborated[..j]).expect("a function before");
+            if holes.open(&quote(&self.sig, ctx.depth(), &dom), 0) {
+                return Err(why);
+            }
+            elaborated[j] = Arg::Checked(self.check(ctx, args[j], &dom)?, dom);
         }
         Ok(elaborated)
     }
