@@ -53,6 +53,7 @@ use std::collections::HashMap;
 mod effects;
 mod patterns;
 mod records;
+mod tensors;
 
 use effects::RowShape;
 
@@ -308,6 +309,11 @@ struct Scope {
     /// perform any: it is then a computation in that row. See Note
     /// [Effectful code as computations].
     row: Option<std::rc::Rc<RowShape>>,
+    /// The `let`-bound locals whose values the frontend evaluates in a
+    /// type, each by its position in `locals`, with the value: inside a
+    /// type, `n` after `let n = 3` is the `@Nat` 3, and `b` after
+    /// `let b = n < 4` is the prelude's `3 < 4` (Frontend-Let-Transparent).
+    statics: Vec<(usize, Raw)>,
 }
 
 // Note [One namespace]
@@ -318,6 +324,16 @@ struct Scope {
 // kernel has one namespace, so a local that shadows another is bound under
 // a fresh name, `t'2`, and the checker's types, which name the signature's
 // variables, still reach the signature's `t`.
+
+// Note [C-layout structs]
+//
+// A struct declared `@struct @extern "C"` is laid out as C lays it out, so
+// it crosses an `@extern` call by value. The layout is the runtime's
+// business: the frontend types its literals, fields and patterns as any
+// other struct's, and so does the kernel, as a one-constructor inductive.
+// A C union, `@union @extern "C"`, is not: its members share their storage,
+// so a literal gives one member and a read of another reinterprets the
+// bytes, which no inductive states. It stays named.
 
 impl Scope {
     fn is_local(&self, name: StrId) -> bool {
@@ -346,6 +362,13 @@ impl Scope {
         };
         self.locals.push((name, kernel.clone()));
         kernel
+    }
+
+    /// The value local `name` holds in a type, when a `let` bound it to a
+    /// size or a comparison of sizes.
+    fn let_static(&self, name: StrId) -> Option<&Raw> {
+        let at = self.locals.iter().rposition(|(n, _)| *n == name)?;
+        self.statics.iter().find(|(i, _)| *i == at).map(|(_, r)| r)
     }
 
     fn with(&self, names: impl IntoIterator<Item = StrId>) -> Scope {
@@ -493,7 +516,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     fn elaborate(&mut self, key: Key, unit: usize, item: &'a AstItem, span: Span) -> Out<Name> {
         let name = Self::kernel_name(key);
         let vars = std::rc::Rc::new(self.comp.units[unit].checker.sig_names(key.1));
-        let scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false, labels: Vec::new(), row: None };
+        let scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
         match item {
             AstItem::Def { sig: None, .. } => Err("no type is written for it".into()),
             AstItem::Def { sig: Some(sig), body, .. } | AstItem::Alias { sig, body, .. } => {
@@ -553,8 +576,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 if !self.ast().slice(*splices).is_empty() {
                     return Err("a struct with `!` entries".into());
                 }
-                if *c_union || abi.is_some() {
-                    return Err("a C-layout type".into());
+                // See Note [C-layout structs].
+                let _ = abi;
+                if *c_union {
+                    return Err("a C union, whose members share their storage".into());
                 }
                 let fields: Vec<(StrId, Aol<Ty>)> = self.ast().slice(*fields).iter().map(|f| (f.name, f.ty)).collect();
                 self.structure(key, span, *sig, &fields, &scope)
@@ -1131,12 +1156,45 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         Ok(name)
     }
 
+    /// After `let x = value`, bound last in `inner`: remember the value
+    /// the frontend evaluates `value` to in a type, when it does.
+    // Rule [Frontend-Let-Transparent]
+    fn remember_static(&mut self, value: Aol<Expr>, inner: &mut Scope, outer: &Scope) {
+        if let Some(v) = self.static_value(value, outer) {
+            inner.statics.push((inner.locals.len() - 1, v));
+        }
+    }
+
+    /// Expression `e` as the frontend evaluates it in a type, when it is a
+    /// size (a numeral, a sum or product of sizes), a comparison of sizes,
+    /// a boolean constant, or a local bound to one.
+    fn static_value(&mut self, e: Aol<Expr>, scope: &Scope) -> Option<Raw> {
+        let span = self.expr_span(e);
+        match self.ast().expr(e) {
+            Expr::Int(n) if *n >= 0 => Some(raw(RawKind::Nat(*n as u64), span)),
+            Expr::Bool(b) => {
+                self.ensure_bool();
+                Some(var(if *b { "true" } else { "false" }, span))
+            }
+            Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*" | "<" | "<=" | ">" | ">=" | "==" | "!=") => {
+                let (l, r) = (self.static_value(*lhs, scope)?, self.static_value(*rhs, scope)?);
+                Some(raw(RawKind::Operator(op.as_str().into(), vec![l, r]), span))
+            }
+            Expr::Var { module: None, name } => scope.let_static(*name).cloned(),
+            _ => None,
+        }
+    }
+
     // ## Types
 
     fn ty(&mut self, ty: Aol<Ty>, scope: &Scope) -> Out<Raw> {
         let span = self.ty_span(ty);
         match self.ast().ty(ty) {
-            Ty::Term(e) => self.expr(*e, scope),
+            Ty::Term(e) => match self.ast().expr(*e) {
+                Expr::Var { module: None, name } if scope.let_static(*name).is_some() => Ok(scope.let_static(*name).expect("a value").clone()),
+                _ => self.expr(*e, scope),
+            },
+            Ty::Con { module: None, name } | Ty::Var(name) if scope.let_static(*name).is_some() => Ok(scope.let_static(*name).expect("a value").clone()),
             Ty::Con { module: None, name } | Ty::Var(name) if scope.is_local(*name) => Ok(var(scope.local(*name).expect("a local"), span)),
             Ty::Con { module, name } => self.type_name(*module, *name, scope, span),
             Ty::Var(name) => Err(format!("the type variable `{name}`")),
@@ -1359,6 +1417,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 let mut inner = scope.clone();
                 let kernel = inner.bind(name);
                 let value = self.expr(binding.value, &inner)?;
+                self.remember_static(binding.value, &mut inner, scope);
                 if self.raw_mentions(&value, &kernel) {
                     return Err("a recursive `let` (#546)".into());
                 }
@@ -1448,23 +1507,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 self.record_literal(e, values, base, scope, span)
             }
             Expr::Match { .. } => Err("a match on several values".into()),
-            _ if resolved.tensor_exprs.contains(&e) => Err("a tensor literal or range".into()),
-            Expr::List(items) => self.sequence(e, *items, scope, span),
-            Expr::Range { lo, hi } => {
-                let f = self.hook(e, scope, span)?.ok_or("a range with no instance resolved")?;
-                let applied = match hi {
-                    Some(hi) => app(app(f, self.expr(*lo, scope)?), self.expr(*hi, scope)?),
-                    None => app(f, self.expr(*lo, scope)?),
-                };
-                Ok(self.annotate(e, applied, scope))
-            }
-            Expr::Slice { recv, slots } => {
-                let Some(f) = self.hook(e, scope, span)? else { return Err("a tensor slice".into()) };
-                let [SliceSlot::Range(lo, hi)] = self.ast().slice(*slots) else { return Err("a tensor slice".into()) };
-                let (lo, hi) = (*lo, *hi);
-                let applied = app(app(app(f, self.expr(*recv, scope)?), self.expr(lo, scope)?), self.expr(hi, scope)?);
-                Ok(self.annotate(e, applied, scope))
-            }
+            // See Note [Tensor literals as cons cells].
+            _ if resolved.tensor_exprs.contains(&e) => self.tensor_literal(e, scope, span, None),
+            Expr::List(items) => self.sequence(e, *items, scope, span, None),
+            Expr::Range { lo, hi } => self.range(e, *lo, *hi, scope, span, None),
+            Expr::Slice { recv, slots } => self.slice(e, *recv, *slots, scope, span, None),
             Expr::Array { .. } => Err("an array allocation, which is a compiler builtin".into()),
             // The reading the checker chose, written out by the parser.
             Expr::Interp { .. } if resolved.interp_quoted.contains(&e) => Err("an interpolated string quoted as code".into()),
@@ -1537,6 +1584,46 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         out
     }
 
+    /// The type fields of instance `key` that its blessed site of type `t`
+    /// fixes (`v.[i]`, `1.2i`). The interface's one field, walked beside
+    /// `t`, gives each interface parameter, and the instance's written
+    /// argument for that parameter, walked beside it, the instance's own
+    /// fields: `index : s -> i -> t` at `@Tensor 3 @Int -> @Int -> @Int`
+    /// gives `s`, and `impl_IIndex_for_tensor`'s `@Tensor n a` beside it
+    /// gives `n = 3` and `a = @Int`.
+    fn blessed_solutions(&mut self, key: Key, t: Type, profile: &[(StrId, Solved)], scope: &Scope) -> HashMap<StrId, Raw> {
+        let mut out = HashMap::new();
+        let Some(&(_, AstItem::Def { sig: Some(sig), .. }, _)) = self.index.get(&key) else { return out };
+        let mut head = *sig;
+        let mut written = Vec::new();
+        while let Ty::App(f, a) = self.ast().ty(head) {
+            written.push(*a);
+            head = *f;
+        }
+        written.reverse();
+        let Ty::Con { module, name } = self.ast().ty(head) else { return out };
+        let Some(class) = self.type_key(*module, *name, scope) else { return out };
+        let Some(&(_, AstItem::Struct { params, fields, .. }, _)) = self.index.get(&class) else { return out };
+        let [field] = self.ast().slice(*fields) else { return out };
+        let field_ty = field.ty;
+        let params = self.ast().slice(*params).to_vec();
+        let mut by_param = Vec::new();
+        self.walk_solutions(field_ty, t, &params, scope, &mut by_param, &mut Vec::new());
+        let wanted: Vec<StrId> = profile.iter().filter(|(_, s)| *s == Solved::Unified).map(|(n, _)| *n).collect();
+        let mut found = Vec::new();
+        for (param, arg) in params.iter().zip(&written) {
+            if let Some(&(_, pt)) = by_param.iter().find(|(n, _)| n == param) {
+                self.walk_solutions(*arg, pt, &wanted, scope, &mut found, &mut Vec::new());
+            }
+        }
+        for (name, t) in found {
+            if let (false, Ok(r)) = (out.contains_key(&name), self.frontend_type(t, scope)) {
+                out.insert(name, r);
+            }
+        }
+        out
+    }
+
     /// CORE's `name`, its `&` fields left to the kernel.
     fn core_value(&mut self, name: &str, scope: &Scope, span: Span) -> Out<Raw> {
         self.instance((StrId::intern(CORE), StrId::intern(name)), None, scope, span)
@@ -1547,7 +1634,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// as the desugarer builds it. The empty `@Vec` is at the elements'
     /// type, which the checker found for the first element, or for the
     /// literal itself when it is the `@Vec`.
-    fn sequence(&mut self, e: Aol<Expr>, items: utilities::Slice<Aol<Expr>>, scope: &Scope, span: Span) -> Out<Raw> {
+    ///
+    /// Inside a computation, `bound` collects what the elements perform, as
+    /// in [`Self::construct_bare`].
+    pub(super) fn sequence(&mut self, e: Aol<Expr>, items: utilities::Slice<Aol<Expr>>, scope: &Scope, span: Span, mut bound: Option<&mut Vec<effects::Bound>>) -> Out<Raw> {
         let items = self.ast().slice(items).to_vec();
         let hook = self.hook(e, scope, span)?;
         let elem = match items.first() {
@@ -1565,11 +1655,44 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         };
         for item in items {
             let push = self.core_value("@vec_push", scope, span)?;
-            acc = app(app(push, acc), self.expr(item, scope)?);
+            acc = app(app(push, acc), self.operand(item, scope, bound.as_deref_mut())?);
         }
         match hook {
             Some(f) => Ok(self.annotate(e, app(f, acc), scope)),
             None => Ok(acc),
+        }
+    }
+
+    /// `[lo ... hi]` or `[lo ...]`: its `@IRange` or `@IRangeFrom` instance's
+    /// field applied to the bounds.
+    pub(super) fn range(&mut self, e: Aol<Expr>, lo: Aol<Expr>, hi: Option<Aol<Expr>>, scope: &Scope, span: Span, mut bound: Option<&mut Vec<effects::Bound>>) -> Out<Raw> {
+        let f = self.hook(e, scope, span)?.ok_or("a range with no instance resolved")?;
+        let applied = app(f, self.operand(lo, scope, bound.as_deref_mut())?);
+        let applied = match hi {
+            Some(hi) => app(applied, self.operand(hi, scope, bound)?),
+            None => applied,
+        };
+        Ok(self.annotate(e, applied, scope))
+    }
+
+    /// `recv.[lo ... hi]`: its `@ISlice` instance's field applied to the
+    /// sequence and the bounds.
+    pub(super) fn slice(&mut self, e: Aol<Expr>, recv: Aol<Expr>, slots: utilities::Slice<SliceSlot>, scope: &Scope, span: Span, mut bound: Option<&mut Vec<effects::Bound>>) -> Out<Raw> {
+        let Some(f) = self.hook(e, scope, span)? else { return Err("a tensor slice".into()) };
+        let [SliceSlot::Range(lo, hi)] = self.ast().slice(slots) else { return Err("a tensor slice".into()) };
+        let (lo, hi) = (*lo, *hi);
+        let recv = self.operand(recv, scope, bound.as_deref_mut())?;
+        let lo = self.operand(lo, scope, bound.as_deref_mut())?;
+        let applied = app(app(app(f, recv), lo), self.operand(hi, scope, bound)?);
+        Ok(self.annotate(e, applied, scope))
+    }
+
+    /// Operand `e` of a literal: its value, with what it performs appended
+    /// to `bound` inside a computation.
+    fn operand(&mut self, e: Aol<Expr>, scope: &Scope, bound: Option<&mut Vec<effects::Bound>>) -> Out<Raw> {
+        match bound {
+            Some(bound) => self.value(e, scope, bound),
+            None => self.expr(e, scope),
         }
     }
 
@@ -1584,7 +1707,21 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         // instance the checker found.
         if let Some(field) = resolved.blessed_sites.get(&site) {
             let ctx = resolved.ctx_args.get(&site).ok_or_else(|| format!("`{name}` with no instance resolved"))?;
-            let instance = self.ctx_value(ctx, scope, span)?;
+            let named = match ctx {
+                CtxVal::Bare(n) if !scope.is_local(*n) => Some(self.value_key(None, None, *n, scope)?),
+                CtxVal::Qualified { module, name } => Some((*module, *name)),
+                _ => None,
+            };
+            let site_ty = self.comp.units[scope.unit].checker.expr_ty(site);
+            let instance = match (named, site_ty) {
+                (Some(key), Some(t)) => {
+                    let kname = self.reference(key, scope)?;
+                    let profile = self.profiles.get(&key).cloned().unwrap_or_default();
+                    let solutions = self.blessed_solutions(key, t, &profile, scope);
+                    self.with_ctx(var(&kname, span), &profile, &solutions, None, scope, span)?
+                }
+                _ => self.ctx_value(ctx, scope, span)?,
+            };
             return Ok(raw(RawKind::Field(Box::new(instance), field.as_str().into()), span));
         }
         if let Some(op) = self.operation_use(site, module, name, scope, span)? {
@@ -1791,6 +1928,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     self.walk_solutions(*i, t, wanted, scope, found, rows);
                 }
             }
+            // The checker's tensor is the spine `@tensor size elem`.
+            (Ty::Sized { size, elem }, TypeNode::App(g, b)) => {
+                if let TypeNode::App(_, n) = types.node(g) {
+                    self.walk_solutions(*size, n, wanted, scope, found, rows);
+                }
+                self.walk_solutions(*elem, b, wanted, scope, found, rows);
+            }
             _ => {}
         }
     }
@@ -1916,6 +2060,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 _ => Err("a type the checker left open".into()),
             },
             TypeNode::Con(name) if name.as_str() == "{}" => self.unit_type(span),
+            // The checker's spine for `@Tensor n a`.
+            TypeNode::Con(name) if name.as_str() == "@tensor" => self.machine_type("@Tensor", span),
             TypeNode::Con(name) => self.type_name(None, name, scope, span),
             TypeNode::Nat(n) => Ok(raw(RawKind::Nat(n), span)),
             TypeNode::NatAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.frontend_type(a, scope)?, self.frontend_type(b, scope)?]), span)),

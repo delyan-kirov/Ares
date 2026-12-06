@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use frontend::typing::Handled;
-use frontend::{Expr, FieldDecl, Handler, Item as AstItem, Ty, Type, TypeNode, UseField};
+use frontend::{Expr, FieldDecl, Handler, Item as AstItem, SliceSlot, Ty, Type, TypeNode, UseField};
 use utilities::{Aol, Span, StrId};
 
 use super::{app, hole, raw, sort, var, Elab, Key, Out, Scope, COMP, EFF, LABEL, ROW};
@@ -434,6 +434,7 @@ impl<'a> Elab<'_, 'a, '_> {
                 let value = self.value(binding.value, scope, bound)?;
                 let mut inner = scope.clone();
                 let kernel = inner.bind(name);
+                self.remember_static(binding.value, &mut inner, scope);
                 let body = self.comp(*body, &inner)?;
                 Ok(Step::Comp(raw(RawKind::Let(kernel, ann, Box::new(value), Box::new(body)), span)))
             }
@@ -484,8 +485,34 @@ impl<'a> Elab<'_, 'a, '_> {
                 let built = self.construct_bare(key, *tag, &fields, scope, span, Some(bound))?;
                 Ok(Step::Value(self.annotate(e, built, scope)))
             }
+            Expr::StructLit { ty, fields, spread: None } => {
+                let name = ty.or_else(|| self.comp.resolved.struct_lit_names.get(&e).copied()).ok_or("a struct literal of no named type")?;
+                self.struct_step(e, name, *fields, scope, span, bound)
+            }
+            Expr::Record { fields, extend: None, update: None } if self.comp.resolved.struct_lit_names.contains_key(&e) => {
+                let name = self.comp.resolved.struct_lit_names[&e];
+                self.struct_step(e, name, *fields, scope, span, bound)
+            }
+            _ if self.comp.resolved.tensor_exprs.contains(&e) => self.tensor_literal(e, scope, span, Some(bound)).map(Step::Value),
+            Expr::List(items) => self.sequence(e, *items, scope, span, Some(bound)).map(Step::Value),
+            Expr::Range { lo, hi } => self.range(e, *lo, *hi, scope, span, Some(bound)).map(Step::Value),
+            Expr::Slice { recv, slots } => self.slice(e, *recv, *slots, scope, span, Some(bound)).map(Step::Value),
+            Expr::Interp { .. } if self.comp.resolved.interp_quoted.contains(&e) => Err("an interpolated string quoted as code".into()),
+            Expr::Interp { default, target, .. } => {
+                let chosen = if self.comp.resolved.interp_targets.contains(&e) { *target } else { *default };
+                self.step(chosen, scope, bound)
+            }
             _ => Err("an effect performed inside an expression of this kind".into()),
         }
+    }
+
+    /// Struct literal `e` of type `name`, its fields evaluated in order.
+    fn struct_step(&mut self, e: Aol<Expr>, name: StrId, fields: utilities::Slice<frontend::FieldInit>, scope: &Scope, span: Span, bound: &mut Vec<Bound>) -> Out<Step> {
+        let key = self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;
+        self.reference(key, scope)?;
+        let fields = self.ast().slice(fields).to_vec();
+        let built = self.construct_bare(key, StrId::intern(super::STRUCT_TAG), &fields, scope, span, Some(bound))?;
+        Ok(Step::Value(self.annotate(e, built, scope)))
     }
 
     /// An application's head and its arguments, `&{..}` ones included.
@@ -550,6 +577,21 @@ impl<'a> Elab<'_, 'a, '_> {
             Expr::Handle { .. } => true,
             Expr::Tuple(items) => any(self.ast().slice(*items)),
             Expr::Field { record, .. } => self.effectful(*record, scope),
+            Expr::List(items) => any(self.ast().slice(*items)),
+            Expr::Range { lo, hi } => self.effectful(*lo, scope) || hi.is_some_and(|hi| self.effectful(hi, scope)),
+            Expr::Slice { recv, slots } => {
+                self.effectful(*recv, scope)
+                    || self.ast().slice(*slots).iter().any(|s| match s {
+                        SliceSlot::Index(i) => self.effectful(*i, scope),
+                        SliceSlot::Range(lo, hi) => any(&[*lo, *hi]),
+                        SliceSlot::Full => false,
+                    })
+            }
+            Expr::Interp { .. } if self.comp.resolved.interp_quoted.contains(&e) => false,
+            Expr::Interp { default, target, .. } => {
+                let chosen = if self.comp.resolved.interp_targets.contains(&e) { *target } else { *default };
+                self.effectful(chosen, scope)
+            }
             Expr::Variant { fields, .. } | Expr::StructLit { fields, .. } | Expr::Record { fields, .. } => {
                 self.ast().slice(*fields).iter().any(|f| match f {
                     frontend::FieldInit::Positional(v) | frontend::FieldInit::Named { value: v, .. } => self.effectful(*v, scope),
@@ -738,7 +780,7 @@ impl<'a> Elab<'_, 'a, '_> {
     fn effect_scope(&mut self, key: Key, tag: &str) -> Out<(Scope, Vec<(Name, Raw)>)> {
         let (unit, sig, _) = self.effect_decl(key).ok_or("an effect")?;
         let vars = Rc::new(self.comp.units[unit].checker.sig_names(key.1));
-        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false, labels: Vec::new(), row: None };
+        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
         let mut params = Vec::new();
         let mut cur = sig;
         while let Ty::Arrow { binder, from, effect: None, to } = self.ast().ty(cur) {

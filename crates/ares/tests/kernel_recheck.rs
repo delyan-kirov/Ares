@@ -80,9 +80,10 @@ fn the_kernel_states_effects() {
     // Each effect is a label, a body that performs effects is a computation
     // over `@Comp`, an operation a postulate in any row that holds its
     // effect, and a handler a postulate from its clauses: an exception
-    // (`safeDiv`), a generator (`sumGen`), state passed along (`runState`).
+    // (`safeDiv`), a generator (`sumGen`), state passed along (`runState`),
+    // operations inside sequence and struct literals (`spans`).
     let checked = [
-        "Exn", "Yield", "State", "safeDiv", "sumGen", "gen3", "runState", "counter", "r_exn_ok", "r_state", "test",
+        "Exn", "Yield", "State", "safeDiv", "sumGen", "gen3", "runState", "counter", "spans", "widths", "r_exn_ok", "r_state", "test",
     ];
     for name in checked {
         assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "`{name}` is not checked:\n{text}");
@@ -178,6 +179,26 @@ fn the_kernel_states_integer_casts() {
     // A cast checked against its target is a postulate from its operand's
     // type to the target: CORE's narrow instances, `count`.
     assert_checked(&[("library/CORE.ares", &["impl_IAdd_for_int8", "impl_IDiv_for_nat16"]), ("examples/DEPENDENT_FIELDS.ares", &["count"])]);
+}
+
+#[test]
+fn the_kernel_states_tensors() {
+    // A tensor literal is cons cells over two postulates, so the kernel
+    // computes its size (`v`, nested `grid`, a range `tv`); an index is the
+    // `@IIndex` instance with its size and element solved from the site
+    // (`ck_get`); a `let` of a size sizes a tensor (`total`).
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/TENSORS.ares", &["v", "ck_get", "grid", "ck_nested", "mA", "ck_mm", "ck_tr", "i8", "f64", "ck_kview"]),
+        ("examples/RANGES.ares", &["tv", "ck_tens"]),
+        ("examples/PROPOSITIONS.ares", &["total"]),
+    ];
+    assert_checked(cases);
+}
+
+#[test]
+fn the_kernel_states_c_layout_structs() {
+    // A C-layout struct is an inductive as any other struct is.
+    assert_checked(&[("library/ARESxASYNC.ares", &["PollFd", "pollfd", "poll_now"])]);
 }
 
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
