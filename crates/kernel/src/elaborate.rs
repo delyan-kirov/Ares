@@ -43,6 +43,11 @@
 //! definition is elaborated the same way, and taken as an axiom when its body
 //! does not go through: its own module's re-check reports why.
 //!
+//! General recursion is assumed to terminate (#546): a recursive definition
+//! the kernel does not see as structural is a constant at its type, and its
+//! body is checked against that type with the constant in scope.
+//! See Note [Recursion assumed to terminate].
+//!
 //! Levels are not yet carried over: a bare `@Type` is `@Type 1`, or `@Type 2`
 //! for a type that stores types.
 //!
@@ -88,6 +93,9 @@ pub struct Compilation<'c, 'a> {
 pub struct Report {
     /// The definitions the kernel checked, bodies included.
     pub checked: Vec<String>,
+    /// The definitions the kernel checked, bodies included, with their
+    /// recursion assumed to terminate (#546): each is a constant at its type.
+    pub assumed: Vec<String>,
     /// The definitions the kernel could not read in full, with why: an axiom
     /// at its type when the body was the problem, left out when the type was.
     pub opaque: Vec<(String, String)>,
@@ -111,6 +119,8 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
             Ok(_) => {
                 if let Some(reason) = elab.axioms.get(&key) {
                     elab.report.opaque.push((shown, reason.clone()));
+                } else if elab.assumed.get(&key) == Some(&true) {
+                    elab.report.assumed.push(shown);
                 } else if !elab.rejected.contains_key(&key) {
                     elab.report.checked.push(shown);
                 }
@@ -279,6 +289,12 @@ struct Elab<'c, 'a, 's> {
     data: HashMap<Key, Data>,
     /// Definitions of the root module taken as axioms, with why.
     axioms: HashMap<Key, String>,
+    /// The type of each definition whose body is being elaborated.
+    pending: HashMap<Key, Raw>,
+    /// The definitions that are constants at their types, their bodies
+    /// checked beside them: whether the body went through.
+    /// See Note [Recursion assumed to terminate].
+    assumed: HashMap<Key, bool>,
     rejected: HashMap<Key, Diagnostic>,
     report: Report,
     /// The unit whose definitions are reported.
@@ -401,6 +417,28 @@ fn sort(level: u32, span: Span) -> Raw {
     raw(RawKind::Sort(RawLevel::Num(level)), span)
 }
 
+// Note [Recursion assumed to terminate]
+//
+// The frontend has general recursion; the kernel's definitions recurse only
+// structurally (#546 makes termination an effect). Until then a recursive
+// definition the kernel does not see as structural is checked as Lean
+// checks a `partial def`: `f` is a constant at its type, and its body is
+// checked against that type as a separate definition `f#body`, with `f` in
+// scope as the constant. So the body is type-checked in full and only its
+// termination is assumed; the constant never unfolds, so no conversion
+// depends on that assumption, and what uses `f` is checked as before.
+//
+// Definitions that recurse through each other are found while elaborating:
+// a use of a definition whose body is still being elaborated (its type is
+// known, it is in `pending`) makes it a constant there and then, so the
+// definition that uses it is an ordinary one. When its own body is done, it
+// goes in as `f#body`. Of `is_even` and `is_odd`, whichever is elaborated
+// first is the constant.
+//
+// The assumption is the one an axiom at the type makes, which is what such a
+// definition was before. A constant at an empty type would prove anything;
+// the frontend allows `loop : Void = loop`, and #546 is what rules it out.
+
 // Note [Sizes the normaliser equates]
 //
 // The frontend compares sizes by normalising them to polynomials (Z/2^64), so
@@ -454,6 +492,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             profiles: HashMap::new(),
             data: HashMap::new(),
             axioms: HashMap::new(),
+            pending: HashMap::new(),
+            assumed: HashMap::new(),
             rejected: HashMap::new(),
             report: Report::default(),
             root,
@@ -492,6 +532,18 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         match self.state.get(&key) {
             Some(State::Ready(name)) => return Ok(name.clone()),
             Some(State::Failed(why)) => return Err(why.clone()),
+            // A definition whose body uses this one.
+            // See Note [Recursion assumed to terminate].
+            Some(State::Busy) if self.assumed.contains_key(&key) => return Ok(Self::kernel_name(key)),
+            Some(State::Busy) if self.pending.contains_key(&key) => {
+                let name = Self::kernel_name(key);
+                let span = self.index[&key].2;
+                let ty = self.pending[&key].clone();
+                let constant = Item { name: name.clone(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+                self.emit(constant).map_err(|d| self.type_rejected(key, d))?;
+                self.assumed.insert(key, false);
+                return Ok(name);
+            }
             Some(State::Busy) => {
                 return Err(format!("recursion through `{}` with another definition, which the kernel cannot see as structural (#546)", key.1))
             }
@@ -522,6 +574,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             AstItem::Def { sig: Some(sig), body, .. } | AstItem::Alias { sig, body, .. } => {
                 let (ty, ctx_names, profile, labels) = self.signature(*sig, &scope)?;
                 self.profiles.insert(key, ctx_names.iter().copied().zip(profile).collect());
+                if matches!(item, AstItem::Def { .. }) {
+                    self.pending.insert(key, ty.clone());
+                }
                 let own = unit == self.root;
                 let mut inner = scope.with(ctx_names.iter().copied());
                 inner.labels = labels;
@@ -539,13 +594,39 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 };
                 let body_raw = body_raw
                     .map(|b| ctx_names.iter().rev().fold(b, |b, n| raw(RawKind::Lam(n.as_str().into(), None, Box::new(b)), span)));
+                self.pending.remove(&key);
                 let axiom = |ty: Raw| Item { name: name.clone(), span, level_params: Vec::new(), ty, body: ItemBody::Axiom };
+                // See Note [Recursion assumed to terminate].
+                let body_name: Name = format!("{name}#body").into();
+                let body_item = |b: Raw| Item { name: body_name.clone(), span, level_params: Vec::new(), ty: ty.clone(), body: ItemBody::Definition(b) };
+                let constant = self.assumed.contains_key(&key);
                 let why = match body_raw {
                     Ok(b) => {
                         let recursive = self.raw_mentions(&b, &name);
-                        let def = Item { name: name.clone(), span, level_params: Vec::new(), ty: ty.clone(), body: ItemBody::Definition(b) };
-                        let Err(d) = self.emit(def) else { return Ok(name) };
-                        if recursive && Self::is_recursion_error(&d, &name) {
+                        let checked = if constant {
+                            self.emit(body_item(b.clone()))
+                        } else {
+                            let def = Item { name: name.clone(), span, level_params: Vec::new(), ty: ty.clone(), body: ItemBody::Definition(b.clone()) };
+                            self.emit(def)
+                        };
+                        let Err(mut d) = checked else {
+                            if constant {
+                                self.assumed.insert(key, true);
+                            }
+                            return Ok(name);
+                        };
+                        if !constant && recursive && Self::is_recursion_error(&d, &name) {
+                            self.emit(axiom(ty.clone())).map_err(|d| self.type_rejected(key, d))?;
+                            self.assumed.insert(key, false);
+                            match self.emit(body_item(b)) {
+                                Ok(()) => {
+                                    self.assumed.insert(key, true);
+                                    return Ok(name);
+                                }
+                                Err(e) => d = e,
+                            }
+                        }
+                        if Self::is_recursion_error(&d, &name) {
                             "recursion the kernel does not see as structural (#546)".to_string()
                         } else if Self::is_kernel_limit(&d) {
                             format!("the kernel cannot yet: {}", d.root().msg)
@@ -566,7 +647,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     }
                     Err(why) => why,
                 };
-                self.emit(axiom(ty)).map_err(|d| self.type_rejected(key, d))?;
+                if !self.assumed.contains_key(&key) {
+                    self.emit(axiom(ty)).map_err(|d| self.type_rejected(key, d))?;
+                }
                 if own && !self.rejected.contains_key(&key) {
                     self.axioms.insert(key, why);
                 }

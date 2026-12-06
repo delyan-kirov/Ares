@@ -203,12 +203,19 @@ decided:
 - A `let` stays transparent in types, as in the frontend: inside a type,
   `n` after `let n = 3` is the size `3`, and `b` after `let b = n < 4` the
   prelude's `3 < 4`, though the `let` binds an `@Int` and a `Bool`.
+- General recursion is assumed to terminate (#546), as Lean takes a
+  `partial def`: a definition that recurses other than structurally is a
+  constant at its type, and its body is checked against that type with the
+  constant in scope. Of definitions that recurse through each other, the
+  one used while its body is being elaborated is the constant and the rest
+  are ordinary definitions. `ares check --kernel` prints such a definition
+  as checked, assuming its recursion terminates.
 - Levels are not carried over yet: a bare `@Type` is `@Type 1`, or `@Type 2`
   for a type that stores types.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
-prints each definition as `checked`, or `not checked` with why (general
-recursion, #546; tensor patterns and slices,
+prints each definition as `checked`, or `not checked` with why (types
+that recurse through each other, #546; tensor patterns and slices,
 string pieces of `++` patterns). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
@@ -219,8 +226,9 @@ convert: a struct the frontend's bridge equates with a record away from an
 argument, and effect rows ordered differently inside a type. `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2400 definitions
-in full and names about 490. The re-check has found one frontend gap so
+Over the examples and the library the kernel checks about 2550 definitions
+in full, about 130 of them assuming their recursion terminates, and names
+about 360. The re-check has found one frontend gap so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
 the frontend now refuses. Next: the other opaque categories by size,
 levels, then retiring `check.checker` and the scripts (#634).

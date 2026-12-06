@@ -211,3 +211,27 @@ fn assert_checked(cases: &[(&str, &[&str])]) {
         }
     }
 }
+
+#[test]
+fn the_kernel_checks_general_recursion_assuming_it_terminates() {
+    // A definition that recurses other than structurally is a constant at
+    // its type, its body checked beside it (`sum_to`, `fib`); of two that
+    // recurse through each other, the one used first is the constant and the
+    // other an ordinary definition (`is_even`, `is_odd`).
+    let assumed = |name: &str| format!("kernel: checked {name}, assuming its recursion terminates (#546)");
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("examples/TAIL_CALLS.ares", &["sum_to", "is_even"], &["is_odd", "ck_odd"]),
+        ("examples/FIB.ares", &["fib"], &[]),
+        ("examples/RECURSION.ares", &["fact", "gcd"], &[]),
+    ];
+    for (file, constants, ordinary) in cases {
+        let (ok, text) = check(&root().join(file));
+        assert!(ok, "{file}:\n{text}");
+        for name in *constants {
+            assert!(text.lines().any(|l| l == assumed(name)), "{file}: `{name}` is not checked as a constant:\n{text}");
+        }
+        for name in *ordinary {
+            assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "{file}: `{name}` is not checked:\n{text}");
+        }
+    }
+}
