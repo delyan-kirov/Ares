@@ -23,8 +23,8 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn type_pattern_node(&mut self, pat: Aol<Pattern>, expected: Type) -> Result<()> {
-        if matches!(self.pnode(pat), Pattern::Int(_) | Pattern::Range { .. }) {
-            self.int_pattern_tys.insert(pat, expected);
+        if matches!(self.pnode(pat), Pattern::Int(_) | Pattern::Real(_) | Pattern::Str(_) | Pattern::Range { .. }) {
+            self.literal_pattern_tys.insert(pat, expected);
         }
         if let Pattern::Int(n) = self.pnode(pat) {
             let span = self.ast.pat_span(pat).unwrap_or_else(|| Span::at(0));
@@ -661,7 +661,10 @@ impl<'a> Checker<'a> {
     /// built-in integer. `@Int` and `@Nat` take the widest target's range, which
     /// is conservative on a narrower one: covering it covers the narrower range.
     pub(super) fn int_domain(&self, pat: Aol<Pattern>) -> Option<(i128, i128)> {
-        self.int_type_domain(*self.int_pattern_tys.get(&pat)?)
+        match self.pnode(pat) {
+            Pattern::Int(_) | Pattern::Range { .. } => self.int_type_domain(*self.literal_pattern_tys.get(&pat)?),
+            _ => None,
+        }
     }
 
     /// The value range of a built-in integer type (see [`Self::int_domain`]).

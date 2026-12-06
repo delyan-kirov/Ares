@@ -298,7 +298,7 @@ impl<'a> Elab<'_, 'a, '_> {
         Ok(proof)
     }
 
-    fn fresh(&mut self) -> Name {
+    pub(super) fn fresh(&mut self) -> Name {
         self.fresh += 1;
         format!("%{}", self.fresh).into()
     }
@@ -373,8 +373,7 @@ impl<'a> Elab<'_, 'a, '_> {
                 let (f, x) = if op.as_str() == "|>" { (*rhs, *lhs) } else { (*lhs, *rhs) };
                 if let Some(arms) = self.match_lambda(f) {
                     let scrut = self.value(x, scope, bound)?;
-                    let arms = self.arms(arms, scope)?;
-                    return Ok(Step::Comp(raw(RawKind::Match(Box::new(scrut), arms), span)));
+                    return Ok(Step::Comp(self.matching(vec![scrut], arms, scope, span)?));
                 }
                 self.call(f, &[x], scope, bound)
             }
@@ -470,7 +469,7 @@ impl<'a> Elab<'_, 'a, '_> {
     /// Whether evaluating `e` in `scope` may perform an effect: it calls a
     /// function whose row is not empty, or handles one. A lambda's body is
     /// not evaluated by the lambda.
-    fn effectful(&self, e: Aol<Expr>, scope: &Scope) -> bool {
+    pub(super) fn effectful(&self, e: Aol<Expr>, scope: &Scope) -> bool {
         if scope.row.is_none() {
             return false;
         }
@@ -860,8 +859,7 @@ impl<'a> Elab<'_, 'a, '_> {
         if let Expr::Match { scrut, arms, .. } = self.ast().expr(body) {
             let on_x = matches!(self.ast().expr(*scrut), Expr::Var { module: None, name } if scope.local(*name) == Some(x));
             if on_x && !self.ast().slice(*arms).is_empty() {
-                let arms = self.arms(*arms, scope)?;
-                return Ok(raw(RawKind::Match(Box::new(var(x, span)), arms), span));
+                return self.matching(vec![var(x, span)], *arms, scope, span);
             }
             return Err("a match on a value other than the lambda's parameter".into());
         }

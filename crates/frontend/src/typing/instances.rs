@@ -1419,6 +1419,7 @@ impl<'a> Checker<'a> {
             return Ok(None);
         };
         self.sequence_pattern_hooks.insert(pat, hook);
+        self.literal_pattern_tys.insert(pat, expected);
         Ok(Some(elem))
     }
 

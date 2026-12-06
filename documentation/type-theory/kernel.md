@@ -135,6 +135,15 @@ decided:
   recursor, so the frontend's index refinement (Frontend-Index-Refinement) is
   checked by the recursor's typing rule in each instance: `map` and `eval` in
   `examples/INDEXED_FAMILIES.ares` go through it.
+- A match the kernel's match does not take in one step, with nested
+  patterns, literals and ranges, tuples, sequence pieces, guards,
+  alternatives or several arguments, is compiled to a case tree of kernel
+  matches and `if`s, as OCaml and GHC compile theirs from a clause matrix.
+  Each value a match takes apart is a variable, so a nested match refines
+  its indices too. A literal is tested by the prelude's `==` and `<=` on
+  `@Nat` and `@Int` and by a postulated comparison on another machine
+  type, and a sequence piece `[p1, .., pk]` is `k` steps of its
+  `@ISeqView`, each a `SeqView.More` pattern on the view of what is left.
 - `@Nat`, `@Int`, `Bool` and CORE's `+`, `*`, `==` and `<` on `@Nat` are the
   prelude's, so sizes compute, and so are the operators the checker folds in
   types. The other machine types are postulated, and so are their literals
@@ -175,8 +184,8 @@ decided:
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (general
-recursion, #546; tensor literals,
-patterns the kernel's match does not take apart, record rows). A definition whose body is the problem is
+recursion, #546; tensor literals and patterns,
+string pieces of `++` patterns, record rows). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
 (`n + n` is `2 * n`), and the kernel's conversion only computes, so a
@@ -184,8 +193,8 @@ definition that needs a ring law is put down to that until the elaboration
 passes the proofs (#549). `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2160 definitions
-in full and names about 730. The re-check has found one frontend gap so
+Over the examples and the library the kernel checks about 2230 definitions
+in full and names about 660. The re-check has found one frontend gap so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, which
 the frontend now refuses. Next: the other opaque categories by size,
 levels, then retiring `check.checker` and the scripts (#634).

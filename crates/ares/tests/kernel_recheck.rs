@@ -135,3 +135,28 @@ fn the_kernel_states_literals_built_through_interfaces() {
         }
     }
 }
+
+#[test]
+fn the_kernel_states_matches_compiled_to_case_trees() {
+    // Nested constructor patterns (`depth`, `peel`), literals and ranges
+    // (`classify`, `band`, `greet` on strings), guards (`sgn`), alternatives
+    // (`warm`), several arguments (`both_zero`, `quadrant`), tuples
+    // (`swap_sum`) and sequence views (`two`, `last`, `ends`) compile to
+    // nested kernel matches and `if`s.
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/MATCH.ares", &["depth", "peel", "classify", "unwrap"]),
+        ("examples/RANGES.ares", &["band", "grade"]),
+        ("examples/STR_MATCH.ares", &["greet"]),
+        ("examples/WHEN_GUARDS.ares", &["sgn", "cmp"]),
+        ("examples/OR_PATTERNS.ares", &["warm", "small"]),
+        ("examples/MULTI_ARM_LAMBDA.ares", &["both_zero", "quadrant", "swap_sum"]),
+        ("examples/SEQ_SPLIT.ares", &["two", "last", "ends"]),
+    ];
+    for (file, names) in cases {
+        let (ok, text) = check(&root().join(file));
+        assert!(ok, "{file}:\n{text}");
+        for name in *names {
+            assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "{file}: `{name}` is not checked:\n{text}");
+        }
+    }
+}

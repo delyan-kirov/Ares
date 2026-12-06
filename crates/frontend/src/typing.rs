@@ -488,9 +488,11 @@ pub struct Checker<'a> {
     variant_pattern_unions: HashMap<Aol<Pattern>, StrId>,
     /// `M.T.{ .. }` patterns with `M` a module, so `T` is a struct (#449).
     qualified_struct_pats: HashSet<Aol<Pattern>>,
-    /// The scrutinee type of each integer literal and range pattern, read once the
-    /// match is typed to give the exhaustiveness check the type's value range.
-    int_pattern_tys: HashMap<Aol<Pattern>, Type>,
+    /// The scrutinee type of each literal, range and sequence pattern piece,
+    /// read once the match is typed: the exhaustiveness check takes an integer
+    /// type's value range from it, and the kernel's re-check the type a literal
+    /// is tested at or a sequence viewed at.
+    literal_pattern_tys: HashMap<Aol<Pattern>, Type>,
     /// Each `@cast` application under 64 bits, mapped to its target's signedness
     /// and width. Lowering wraps the operand into that range.
     cast_widths: HashMap<Aol<Expr>, (bool, u32)>,
@@ -812,7 +814,7 @@ impl<'a> Checker<'a> {
             tensor_patterns: HashMap::new(),
             variant_pattern_unions: HashMap::new(),
             qualified_struct_pats: HashSet::new(),
-            int_pattern_tys: HashMap::new(),
+            literal_pattern_tys: HashMap::new(),
             cast_widths: HashMap::new(),
             int_literals: Vec::new(),
             warnings: Vec::new(),
@@ -1608,6 +1610,17 @@ impl<'a> Checker<'a> {
     pub fn expr_ty(&self, e: Aol<Expr>) -> Option<Type> {
         let t = *self.expr_types.as_ref()?.get(&e)?;
         Some(self.unifier.zonk(t))
+    }
+
+    /// The scrutinee type of literal, range or sequence pattern piece `p`,
+    /// zonked.
+    pub fn literal_pattern_ty(&self, p: Aol<Pattern>) -> Option<Type> {
+        Some(self.unifier.zonk(*self.literal_pattern_tys.get(&p)?))
+    }
+
+    /// The union a constructor pattern written without its type matches.
+    pub fn variant_pattern_union(&self, p: Aol<Pattern>) -> Option<StrId> {
+        self.variant_pattern_unions.get(&p).copied()
     }
 
     /// What handler `e` handles, its instances zonked, when types were
