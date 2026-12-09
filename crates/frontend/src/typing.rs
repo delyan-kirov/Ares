@@ -331,6 +331,10 @@ pub struct Checker<'a> {
     /// tuple, which an instance chosen at the definition's boundary may decide
     /// (`foldl (\acc e => .. e.1 ..) z xs` learns `e` from `xs`'s instance).
     pending_projs: Vec<(Type, usize, Type)>,
+    /// Fields read off a value whose type was still a variable, as `(its type,
+    /// the field, the read's type, where)`.
+    /// See Note [Fields of a type not yet known].
+    pending_fields: Vec<(Type, StrId, Type, Span)>,
     /// The elaborated signature of the definition currently being checked. Its type
     /// variables are the caller's to choose, so context resolution may not bind
     /// them: a `$ g : a -> @Str = \x => show x` must declare the context rather than
@@ -767,6 +771,7 @@ impl<'a> Checker<'a> {
             ctx_args: HashMap::new(),
             ctx_pending: Vec::new(),
             pending_projs: Vec::new(),
+            pending_fields: Vec::new(),
             current_sig: None,
             ctx_override: HashMap::new(),
             instances: HashMap::new(),
@@ -1193,6 +1198,7 @@ impl<'a> Checker<'a> {
             if checked.is_err() && self.lenient && self.awaits_splices() {
                 self.pending.clear();
                 self.ctx_pending.clear();
+                self.pending_fields.clear();
                 self.defer(Some(e));
                 continue;
             }
@@ -1209,6 +1215,7 @@ impl<'a> Checker<'a> {
         self.check(e, code)?;
         self.solve_pending()?;
         self.resolve_pending_ctx()?;
+        self.settle_fields()?;
         match self.unsolved_equation() {
             Some(d) => Err(d.fill_span(self.ast.expr_span(e).unwrap_or(Span::at(0)))),
             None => Ok(()),
@@ -1277,6 +1284,7 @@ impl<'a> Checker<'a> {
         }
         self.solve_pending()?;
         self.resolve_pending_ctx()?;
+        self.settle_fields()?;
         self.settle_sizes();
         if let Some(d) = self.unsolved_equation() {
             let first = &defs[component[0]];
@@ -1380,6 +1388,7 @@ impl<'a> Checker<'a> {
         self.local_sites.truncate(1);
         self.pending.clear();
         self.ctx_pending.clear();
+        self.pending_fields.clear();
         self.current_sig = None;
         self.ambient = self.unifier.types.row_empty();
         for &i in component {

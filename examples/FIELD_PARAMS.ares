@@ -1,0 +1,37 @@
+$ @mod FIELD_PARAMS
+
+# \file FIELD_PARAMS.ares
+# \info A parameter without an annotation that reads a field. Its type is not
+#       known where the field is read: `fmap (\r => r.age) ps` checks the
+#       lambda before `ps` says what `r` is. The read waits, and the parameter
+#       takes the struct it meets, here `Person`. A local binding has one type,
+#       so `step` below is `Tally -> @Int -> Tally` because `foldl` hands it a
+#       `Tally`. A parameter that should take any struct with these fields says
+#       so with a record type: `\(r: {age: @Int, name: @Str}) => r.age`.
+
+$ @import ARESxALGO
+$ @import ARESxVEC
+
+$ Person : @Type = @struct name: @Str, age: @Int
+$ Tally : @Type = @struct count total: @Int
+
+$ people : @Vec Person = [Person.{ .name = "Ana", .age = 30 }, Person.{ .name = "Bo", .age = 12 }]
+
+$ ages : @Vec Person -> @Vec @Int = \ps => fmap (\r => r.age) ps
+$ ck_ages : @Int = if sum (ages people) == 42 => 0 else 1
+
+$ tally : @Vec @Int -> Tally = \xs =>
+    let step = \s x => Tally.{ .count = s.count + 1, .total = s.total + x } in
+    foldl step Tally.{ .count = 0, .total = 0 } xs
+$ ck_tally : @Int = let t = tally [1, 2, 3] in if t.count == 3 && t.total == 6 => 0 else 1
+
+# A record type takes any struct with its fields, here two.
+$ Pet : @Type = @struct age: @Int, name: @Str
+$ oldest : Person -> Pet -> @Int = \p q =>
+    let age = \(r: {age: @Int, name: @Str}) => r.age in
+    if age p > age q => age p else age q
+$ ck_oldest : @Int = if oldest Person.{ .name = "Cy", .age = 7 } Pet.{ .age = 9, .name = "Rex" } == 9 => 0 else 1
+
+$ test : @Int = ck_ages + ck_tally + ck_oldest
+
+$ !assert (test == 0) "FIELD_PARAMS: a check failed"

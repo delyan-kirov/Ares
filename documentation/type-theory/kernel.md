@@ -241,9 +241,12 @@ an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
 (`n + n` is `2 * n`), and the kernel's conversion only computes, so a
 definition that needs a ring law is put down to that until the elaboration
-passes the proofs (#549). So are two places the elaboration does not yet
-convert: a struct the frontend's bridge equates with a record away from an
-argument, and effect rows ordered differently inside a type. `crates/ares/tests/kernel_recheck.rs` runs the
+passes the proofs (#549). So is effect rows ordered differently inside a
+type, which the elaboration does not yet convert. A struct the frontend's
+bridge equates with a record away from an argument is named too, but no
+longer occurs in the corpus: a field read off a parameter without an
+annotation now waits for the parameter's type, so the parameter is the
+struct it meets, not a record bridged to it. `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
 Over the examples and the library the kernel checks about 2550 definitions

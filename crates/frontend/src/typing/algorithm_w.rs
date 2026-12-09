@@ -1636,6 +1636,10 @@ impl<'a> Checker<'a> {
             let amb = self.ambient;
             self.unifier.subrow(eff, amb, "in a function application")?;
             if let Err(d) = self.check(*a, param) {
+                let d = match self.struct_fields_help(param) {
+                    Some(help) if d.root().code == Code::TypeMismatch && d.helps().is_empty() => d.with_help(help),
+                    _ => d,
+                };
                 return Err(self.explain_task_effect(d, result));
             }
             tf = result;
@@ -2059,9 +2063,8 @@ impl<'a> Checker<'a> {
                 .record_field(rec_ty, field, &format!("accessing field `{field}`"));
         }
         // The record's type is not known yet, so CONSTRAIN it to have this field
-        // rather than guessing: it becomes an open row, which unification solves
-        // (and the `Con ~ Record` bridge still lets a nominal struct satisfy it).
-        if let TypeNode::Var(_) = self.unifier.head(rec_ty) {
+        // rather than guessing. See Note [Fields of a type not yet known].
+        if let TypeNode::Var(id) = self.unifier.head(rec_ty) {
             // A NUMERIC label is ambiguous between a tuple index and a record
             // field, and nothing here can yet say which, so it stays unconstrained
             // until the type is known some other way. This is the one place a
@@ -2071,11 +2074,11 @@ impl<'a> Checker<'a> {
                 self.pending_projs.push((rec_ty, idx, t));
                 return Ok(t);
             }
+            if let Some(t) = self.pending_field(id, field) {
+                return Ok(t);
+            }
             let fty = self.unifier.fresh();
-            let tail = self.unifier.fresh();
-            let row = self.unifier.types.row_field(field, fty, tail);
-            let rec = self.unifier.types.record(row);
-            self.unifier.unify(rec_ty, rec, &format!("accessing field `{field}`"))?;
+            self.pending_fields.push((rec_ty, field, fty, span));
             return Ok(fty);
         }
         // Otherwise the type is known and has no such field. Returning a fresh
@@ -2085,6 +2088,114 @@ impl<'a> Checker<'a> {
         Err(diag!(
             Code::TypeMismatch, Span::at(0), 0,
             "`{shown}` has no field `{field}`"
+        ))
+    }
+
+    // Note [Fields of a type not yet known]
+    //
+    // A parameter without an annotation is a variable when its body reads a
+    // field: in `fmap (\r => r.base) rules` the lambda is checked before `rules`
+    // says that `r` is a `Rule`. Making the variable an open record row there
+    // would decide too early. The struct met later then reaches the row only
+    // through the bridge, so `r` is typed as a record that equals `Rule`'s
+    // fields, not as `Rule`, and one such variable could meet two structs with
+    // the same fields. See Note [Nominal struct / record row bridge].
+    //
+    // So a field read off a variable is a constraint, kept in `pending_fields`
+    // with the field's type. The same field of the same variable is one
+    // constraint (`pending_field`). Once the variable is solved, the field is
+    // looked up in what it became: a struct's declared field, or a record's row
+    // (`solve_fields`, run with the other deferred work at the definition's
+    // boundary). Only a variable still unsolved after that becomes an open row
+    // (`settle_fields`), which is what the reads ask of it and no more: local
+    // lets are monomorphic, so no use outside the definition can solve it.
+    //
+    // The order of arguments no longer decides a parameter's type, and the
+    // re-check sees the struct the program means. A local helper applied to two
+    // structs with the same fields is now a mismatch at the second; its help
+    // offers the record type that takes both (`struct_fields_help`). A numeric
+    // label waits the same way, in `pending_projs`, for a tuple.
+
+    /// The type a field read already gave field `field` of variable `id`.
+    /// See Note [Fields of a type not yet known].
+    fn pending_field(&self, id: VarId, field: StrId) -> Option<Type> {
+        self.pending_fields.iter().find_map(|&(rec, f, t, _)| match self.unifier.head(rec) {
+            TypeNode::Var(v) if v == id && f == field => Some(t),
+            _ => None,
+        })
+    }
+
+    /// Look up each pending field whose record type is now known, and merge two
+    /// reads of one field of variables unified since. Whether any was.
+    /// See Note [Fields of a type not yet known].
+    pub(super) fn solve_fields(&mut self) -> Result<bool> {
+        let mut progress = false;
+        for (rec, field, t, span) in std::mem::take(&mut self.pending_fields) {
+            let read = match self.unifier.head(rec) {
+                TypeNode::Var(id) => match self.pending_field(id, field) {
+                    Some(t) => t,
+                    None => {
+                        self.pending_fields.push((rec, field, t, span));
+                        continue;
+                    }
+                },
+                _ => self.infer_field(rec, field, span).map_err(|d| d.fill_span(span))?,
+            };
+            self.unifier.unify(read, t, &format!("accessing field `{field}`")).map_err(|d| d.fill_span(span))?;
+            progress = true;
+        }
+        Ok(progress)
+    }
+
+    /// Make each variable a field read still constrains an open record row
+    /// with the fields read off it, at the definition's boundary.
+    /// See Note [Fields of a type not yet known].
+    pub(super) fn settle_fields(&mut self) -> Result<()> {
+        self.solve_fields()?;
+        for (rec, field, t, span) in std::mem::take(&mut self.pending_fields) {
+            let read = match self.unifier.head(rec) {
+                TypeNode::Var(_) => {
+                    let tail = self.unifier.fresh();
+                    let row = self.unifier.types.row_field(field, t, tail);
+                    let record = self.unifier.types.record(row);
+                    self.unifier.unify(rec, record, &format!("accessing field `{field}`")).map_err(|d| d.fill_span(span))?;
+                    t
+                }
+                _ => self.infer_field(rec, field, span).map_err(|d| d.fill_span(span))?,
+            };
+            self.unifier.unify(read, t, &format!("accessing field `{field}`")).map_err(|d| d.fill_span(span))?;
+        }
+        Ok(())
+    }
+
+    /// The help for a mismatch against a parameter of struct type `param`
+    /// when a field read in this definition took a value as that struct: the
+    /// record type that takes any struct with those fields.
+    /// See Note [Fields of a type not yet known].
+    fn struct_fields_help(&mut self, param: Type) -> Option<String> {
+        let name = self.struct_name_of(param)?;
+        let reads: Vec<(Type, StrId, Span)> = self
+            .pending_fields
+            .iter()
+            .filter(|&&(rec, ..)| self.struct_name_of(rec) == Some(name))
+            .map(|&(rec, f, _, span)| (rec, f, span))
+            .collect();
+        if reads.is_empty() {
+            return None;
+        }
+        let save = self.unifier.save();
+        let mut shown = Vec::new();
+        for (rec, f, span) in reads {
+            if let Ok(t) = self.infer_field(rec, f, span) {
+                shown.push(format!("{f}: {}", self.show(t)));
+            }
+        }
+        self.unifier.restore(save);
+        shown.sort();
+        shown.dedup();
+        Some(format!(
+            "to take any struct with these fields, give the parameter a record type: `\\(r: {{{}}}) => ..`",
+            shown.join(", ")
         ))
     }
 
@@ -2583,7 +2694,7 @@ impl<'a> Checker<'a> {
                 }
             }
             self.pending = still;
-            if progress {
+            if progress || self.solve_fields()? {
                 continue;
             }
             if self.propagate_result_to_operands()? {

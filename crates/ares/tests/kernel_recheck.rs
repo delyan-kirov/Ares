@@ -165,9 +165,14 @@ fn the_kernel_states_records() {
     // uses at another field order (`area`, `ck_anon`), updates and
     // extensions (`shift`, `tag`), structs passed where a record is
     // expected (`ck_point`, `ck_gen`), record patterns (`diag`) and
-    // destructuring binders (`sum`, `x_twice`).
+    // destructuring binders (`sum`, `x_twice`). A field read off a parameter
+    // without an annotation is the struct's field once the parameter meets
+    // it (`ages`, `tally`, `split_applied`).
+    // See Note [Fields of a type not yet known].
     let cases: &[(&str, &[&str])] = &[
         ("examples/RECORD_PARAMS.ares", &["add", "chk_add", "inc", "chk_inc", "pick"]),
+        ("examples/FIELD_PARAMS.ares", &["ages", "tally", "oldest"]),
+        ("library/ARESxDERIVE.ares", &["split_applied"]),
         ("examples/ROW_RECORDS.ares", &["area", "shift", "tag", "ck_point", "ck_anon", "ck_update", "ck_stack", "diag", "ck_gen"]),
         ("examples/FIELD_SCOPE.ares", &["sum", "x_twice"]),
         ("examples/RECORD_UPDATE.ares", &["renamed", "shifted"]),

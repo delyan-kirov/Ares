@@ -1030,13 +1030,14 @@ impl<'a> Checker<'a> {
         let ambient = self.meta_ambient();
         let saved = std::mem::replace(&mut self.ambient, ambient);
         let sites = self.deferred_sites.clone();
-        let outer = (std::mem::take(&mut self.pending), std::mem::take(&mut self.ctx_pending));
+        let outer = (std::mem::take(&mut self.pending), std::mem::take(&mut self.ctx_pending), std::mem::take(&mut self.pending_fields));
         let code = self.unifier.types.con("@Code");
         let _ = self
             .check(expr, code)
             .and_then(|_| self.solve_pending())
-            .and_then(|_| self.resolve_pending_ctx());
-        (self.pending, self.ctx_pending) = outer;
+            .and_then(|_| self.resolve_pending_ctx())
+            .and_then(|_| self.settle_fields());
+        (self.pending, self.ctx_pending, self.pending_fields) = outer;
         self.deferred_sites = sites;
         self.ambient = saved;
     }

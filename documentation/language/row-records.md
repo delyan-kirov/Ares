@@ -53,7 +53,9 @@ unified by `unify_record_row` / `rewrite_field` (mirrors the effect
 `unify_row` / `rewrite_row`); `Unifier::struct_rows` (non-generic structs' closed
 rows, from `Checker::register_struct_rows`) is the `Con ~ Record` bridge; open/closed
 record types parse via `Ty::Record { fields, tail }` and `ty_of_ast`; `infer_field`
-is a row lookup; a closed-record parameter of a definition binds its fields by a
+is a struct's field or a row lookup, and on a type still unknown a constraint
+solved at the definition's boundary, an open row only if nothing else solved
+it (Note [Fields of a type not yet known] in `typing/algorithm_w.rs`); a closed-record parameter of a definition binds its fields by a
 record pattern the parser adds (`bind_signature`); promotion is recorded in `Checker::promotions` and wrapped
 in lowering `promote_to_record`. Runtime is unchanged (already name-keyed).
 
@@ -137,7 +139,9 @@ wrapper:
   dispatch: two **named** records unify by name (today's behavior); a named
   record unifies with an **open** row structurally (the new behavior).
 - Field access `infer_field` becomes a row lookup: head match returns the field
-  type; on an open tail, grow the row with the requested label.
+  type; on an open tail, grow the row with the requested label. On a type that
+  is still a variable the read waits until the variable is solved, so a
+  parameter takes the struct it meets rather than a record bridged to it.
 
 Runtime (`Value::Struct`, `Term::Struct`, `Term::Field`, C `ARESxVALUE_field`) is
 **unchanged** -- all name-keyed already.

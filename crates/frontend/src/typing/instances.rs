@@ -659,6 +659,7 @@ impl<'a> Checker<'a> {
                 }
             }
             progress |= self.solve_projections()?;
+            progress |= self.solve_fields()?;
             if failed.is_empty() {
                 return Ok(());
             }

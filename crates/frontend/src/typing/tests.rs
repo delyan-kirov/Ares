@@ -348,6 +348,25 @@ fn an_operator_suggests_its_function_form_for_an_explicit_instance() {
 }
 
 #[test]
+fn a_field_read_waits_for_its_parameters_struct() {
+    // See Note [Fields of a type not yet known]. A local helper that reads a
+    // field takes the struct it meets, so a second struct with the same fields
+    // is a mismatch, and the help offers the record type that takes both.
+    let m = "$ @mod M\n$ P : @Type = @struct x: @Int\n$ Q : @Type = @struct x: @Int\n";
+    let src = format!("{m}$ both : P -> Q -> @Int = \\p q => let get = \\r => r.x in get p + get q");
+    let helps = with_checker(&src, |checker, prog| {
+        let err = checker.check_program(prog).err().expect("a mismatch");
+        assert!(err.to_string().contains("expected P, found Q"), "{err}");
+        err.helps().iter().map(|h| h.msg.clone()).collect::<Vec<_>>().join("\n")
+    });
+    assert!(helps.contains("`\\(r: {x: @Int}) => ..`"), "{helps}");
+    let record = format!("{m}$ both : P -> Q -> @Int = \\p q => let get = \\(r: {{x: @Int}}) => r.x in get p + get q");
+    assert_eq!(type_of(&record, "both"), "P -> Q -> @Int");
+    // An unannotated global still reads its fields off an open row.
+    assert_eq!(type_of("$ @mod M\n$ get = \\r => r.x", "get"), "{ x: a | b } -> a");
+}
+
+#[test]
 fn cross_module_import_brings_in_types_and_values() {
     let dep_src = "$ @mod OPT\n\
                        $ Option : (t: @Type) -> @Type = @union Some: t, None: {}\n\
