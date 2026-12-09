@@ -109,6 +109,9 @@ redistributed, or that is not fetched yet, has `-` for its path and hash.
 | Vak15 | Vákár. A Framework for Dependent Types and Effects. arXiv 2015 | https://arxiv.org/abs/1512.08009 | - | - | arXiv non-exclusive licence, link only |
 | Bra13 | Brady. Programming and Reasoning with Algebraic Effects and Dependent Types. ICFP 2013 | https://doi.org/10.1145/2500365.2500581 | - | - | ACM copyright, link only |
 | GM10 | Gonthier, Mahboubi. An Introduction to Small Scale Reflection in Coq. Journal of Formalized Reasoning 3(2) 2010 | https://doi.org/10.6092/issn.1972-5787/1979 | - | - | not fetched, link only |
+| AAG05 | Abbott, Altenkirch, Ghani. Containers: Constructing Strictly Positive Types. Theoretical Computer Science 342(1) 2005 | https://doi.org/10.1016/j.tcs.2005.06.002 | - | - | Elsevier copyright, link only |
+| PP09 | Plotkin, Pretnar. Handlers of Algebraic Effects. ESOP 2009, LNCS 5502 | https://doi.org/10.1007/978-3-642-00590-9_7 | - | - | Springer copyright, link only |
+| XZHH20 | Xia, Zakowski, He, Hur, Malecha, Pierce, Zdancewic. Interaction Trees: Representing Recursive and Impure Programs in Coq. POPL 2020 | https://doi.org/10.1145/3371119 | - | - | not fetched, link only |
 
 ## Theorems
 
@@ -229,6 +232,8 @@ reported for it (#582, Note [The axiom report is complete] in
 | Data-Nested | Lean4-inductive | inductive.cpp:973-1166, `elim_nested_inductive_fn`: a nested occurrence `I Ds` whose parameters mention the new types and no local variable becomes an auxiliary member of the mutual declaration, its constructors `I`'s at `Ds`; inductive.cpp:915, `restore_nested`, maps the recursors back to `I Ds`. Here the occurrence is a member as written, without the round trip, and the nested type has no indices | deviation | - | #467 | yes |
 | Positivity-Restricted | Dyb94 | not checked: not vendored; a nested occurrence is a member of the block (Data-Nested), so every recursive field is still `D params ys` of a member | deviation | Lean Consistency | #467 | yes |
 | Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency | #467 | yes |
+| Positivity-Eff | AAG05, XZHH20, PLT25 | AAG05 and XZHH20 not checked: not vendored; the free monad over a container, and its coinductive form the interaction trees, hold their result type strictly positively; PLT25 Section 4.1, recursive calls in strictly positive positions. A field `(a: A) -> @Comp r (D params ys)` or `@Eff r (D params ys)`, with `A` and `r` free of the block, is a plain field, without induction hypothesis | deviation | - | #467 | yes |
+| Effect-Postulates | PP09, AAG05 | not checked: not vendored; PP09, a handler as the homomorphism out of the free model of an effect's operations; AAG05, that free model as a container. The elaborator postulates `@Label`, `@Eff r B` at `B`'s level, the operations and the handlers, and defines `@Row`, `@Member`, `@Sub`, `@Comp` and `@pure`, `@bind`, `@lift` by a match on the row over the postulates `@Eff.pure`, `@Eff.bind` and `@Eff.lift`; none computes on an effectful computation | deviation | - | #569 | yes |
 | Quot-Form | PT22 | Section 4.1, A/(R, Rr, Rs, Rt) | published | PT22 Quotients, Lean Consistency | - | yes |
 | Quot-Intro | PT22 | Section 4.1, π(t) | published | PT22 Quotients, Lean Consistency | - | yes |
 | Quot-Elim | PT22, PLT25 | PT22 Section 4.1, Q-elim; the respect premise in PLT25 Section 7.6's direction | published | PT22 Quotients, Lean Consistency | - | yes |
@@ -285,6 +290,29 @@ How the deviations differ from their sources:
   match's own type (Note [Mutual inductive types]). The set model takes each
   motive as an arbitrary family whatever its universe, so the change adds no
   case to it; the Lean model has no mutual declarations yet.
+- **Positivity-Eff.** A strictly positive occurrence that no source
+  states for the kernel's `@Eff`, a postulate: it rests on the model the
+  elaborator's postulates are read in (Effect-Postulates), where `@Eff r X`
+  is the free monad over `r`'s operations, a container in AAG05's sense,
+  which holds `X` at its leaves only. A row that mentions the block may
+  put it in an operation's result, to the left of an arrow in that model,
+  so it is refused. The field has no induction hypothesis, so the recursor
+  is the one a plain field gives. Interaction trees (XZHH20), the model
+  once computations may diverge (`@Di`, #546, #572), hold `X` strictly
+  positively too. PLT25's model admits such fields once `@Eff` is that
+  inductive type; the Lean model has no branching fields yet (#467), and
+  no effects (Note [Computations are strictly positive] in
+  `crates/kernel/src/check.rs`).
+- **Effect-Postulates.** The sources define the free monad and its
+  handlers, which compute; the kernel postulates them, so an effectful
+  computation is opaque and no handler runs (#569, Note [Effects as opaque
+  computations] in `crates/kernel/src/elaborate.rs`). The model is the
+  free monad, a handler its fold. It needs `@Eff r B` at the larger of
+  `B`'s level and the level of `r`'s effects, as Frontend-Effect-Level
+  sizes an effectful arrow, where the postulate puts it at `B`'s level:
+  the kernel's universes are not cumulative, so `@Comp r B`, which is `B`
+  at the empty row, cannot also live at the row's level, and the frontend
+  gives a row variable no level to read one from. That gap is open (#569).
 
 The Frontend rows are the frontend checker's universe rules, which the
 kernel checks again for what it reads (Note [Declaration levels] in

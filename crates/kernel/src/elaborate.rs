@@ -1094,6 +1094,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         });
     }
 
+    // Rule [Effect-Postulates]
     /// `@Row`, with `@Label`, `@Eff` and `@Comp`, defined the first time
     /// they are needed. See Note [Effects as opaque computations].
     fn row_type(&mut self, span: Span) -> Out<Raw> {

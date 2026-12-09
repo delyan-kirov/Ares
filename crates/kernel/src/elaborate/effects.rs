@@ -59,7 +59,11 @@ use crate::term::Name;
 //
 // The postulates have a model: `@Eff r a` as the free monad over the
 // operations of `r`, `@Eff.lift` as relabelling, a handler as its fold.
-// The kernel does not run any of them.
+// The kernel does not run any of them. The model needs `@Eff r a` at the
+// larger of `a`'s level and the row's, which is how the frontend sizes an
+// effectful arrow (an operation generic in a type makes its effect large);
+// the postulate puts it at `a`'s level, a gap left open (#569).
+// See Rule [Effect-Postulates].
 
 /// Whether a type mismatch, by its message, sets two types apart that
 /// differ only in the order of an effect row's labels.
@@ -127,6 +131,7 @@ fn apps(head: Raw, args: impl IntoIterator<Item = Raw>) -> Raw {
 impl<'a> Elab<'_, 'a, '_> {
     // ## The monad
 
+    // Rule [Effect-Postulates]
     /// `@Member`, `@Sub`, `@pure`, `@bind` and `@lift`, with the postulates
     /// they reduce to, defined the first time a computation needs them.
     fn effect_prelude(&mut self, span: Span) -> Out<()> {
@@ -869,6 +874,7 @@ impl<'a> Elab<'_, 'a, '_> {
         Ok((own, self.ty(from, scope)?, self.ty(to, scope)?))
     }
 
+    // Rule [Effect-Postulates]
     /// The kernel's name for operation `op` of effect `key`, postulated the
     /// first time. See Note [Effectful code as computations].
     fn operation(&mut self, key: Key, op: StrId) -> Out<Name> {
@@ -1016,6 +1022,7 @@ impl<'a> Elab<'_, 'a, '_> {
         self.term(body, scope)
     }
 
+    // Rule [Effect-Postulates]
     /// The postulated handler of the effects `keys`, sorted. See Note
     /// [Effectful code as computations].
     fn handler(&mut self, keys: &[Key], span: Span) -> Out<Name> {

@@ -71,7 +71,7 @@ $ four : add two two ~ Nat.Succ.{ Nat.Succ.{ two } } = @refl (add two two)
 - **Universes.** `@Type 0` is the impredicative universe of propositions; the sort of a Pi type is `imax`. Universes are not cumulative, as in CC^obs: a type lives in exactly one universe, so a type in `@Type 1` is not a type in `@Type 2` (#475).
 - **Proof irrelevance.** Conversion is typed. Two values of a proposition are equal, decided from the type. Proofs are kept in the elaborated terms but evaluate to one irrelevant witness without being evaluated themselves (Note [Proofs evaluate to an irrelevant witness]). `kernel::recheck` checks a signature again from those terms alone, without the script syntax or the elaborator (#465).
 - **Pi and Sigma** with eta. A Sigma of data and a proof is data (the shape a refinement desugars to).
-- **Inductive types**, parameterised and indexed, in data universes, with fields that may depend on earlier fields. A recursive field is `D params indices`, or infinitely branching, `(a: A) -> D params indices`, whose induction hypothesis is a function `(a: A) -> P indices (f a)`. Types that recurse through each other are declared together as a mutual block, as in Lean: the members share their uniform parameters and universe, and each member's recursor takes a motive per member, each at a level of its own, and the methods of every member's constructors (Note [Mutual inductive types]). In a script, inductive declarations in a row, each mentioning a later one, are one block. A nested occurrence such as `List (D params)` is one more member of the block, with `List`'s constructors at `D params` as its own and a recursor `D.elim_1` (Note [Nested occurrences]). Indexed families are stored forded, as in CIC^obs: indices become parameters and each constructor gets an equality field per index; the recursor has the indexed motive and casts each method's result to the value's indices (Note [Indexed families are forded], #466). An index's type may depend on the parameters, not on earlier indices. Each declaration adds the type former, its constructors and `D.elim`, and, when it has parameters, a projection `D.eq.c.f` per constructor field from `D a ~ D a'` to the equality of that field's types (`D.eq.c.argN` for an unnamed field), as CIC^obs's `eq_c` (#477).
+- **Inductive types**, parameterised and indexed, in data universes, with fields that may depend on earlier fields. A recursive field is `D params indices`, or infinitely branching, `(a: A) -> D params indices`, whose induction hypothesis is a function `(a: A) -> P indices (f a)`. A field may also be a computation that returns the type, `(a: A) -> @Comp r (D params indices)` or `@Eff r (D params indices)` with neither `A` nor the row `r` mentioning the type: `@Eff r` is strictly positive, as the free monad over `r`'s operations is, and the field is a plain one, without induction hypothesis (Rule Positivity-Eff, #569). Types that recurse through each other are declared together as a mutual block, as in Lean: the members share their uniform parameters and universe, and each member's recursor takes a motive per member, each at a level of its own, and the methods of every member's constructors (Note [Mutual inductive types]). In a script, inductive declarations in a row, each mentioning a later one, are one block. A nested occurrence such as `List (D params)` is one more member of the block, with `List`'s constructors at `D params` as its own and a recursor `D.elim_1` (Note [Nested occurrences]). Indexed families are stored forded, as in CIC^obs: indices become parameters and each constructor gets an equality field per index; the recursor has the indexed motive and casts each method's result to the value's indices (Note [Indexed families are forded], #466). An index's type may depend on the parameters, not on earlier indices. Each declaration adds the type former, its constructors and `D.elim`, and, when it has parameters, a projection `D.eq.c.f` per constructor field from `D a ~ D a'` to the equality of that field's types (`D.eq.c.argN` for an unnamed field), as CIC^obs's `eq_c` (#477).
 - **Equality** `a ~ b` computes by its type: pointwise at Pi types (function extensionality), componentwise at Sigma types, constructor-wise at inductive types, structurally at universes (contravariant Pi domains), as the relation at quotients, and as logical equivalence at `@Type 0`. It is not formed at a proposition, since two proofs are already equal by conversion; a proof inside data, such as the second component of a pair, contributes `@Top`.
 - **Cast** computes by the heads of its two types, through lambdas, pairs, constructors and classes.
 - **Quotients** of data by a relation proved reflexive, symmetric and transitive. `@qelim` needs the method to respect the relation.
@@ -189,6 +189,13 @@ decided:
   inferred: the definition's type is the checker's, and each argument it
   generalises is one more field after the `&` ones, a type or a row, which
   a use solves as it solves the written fields.
+  The postulates are read in the free monad over the row's operations, a
+  handler as its fold (Rule Effect-Postulates), so a type may hold the
+  rest of a computation that returns it, as `Step` in ARESxASYNC does. That
+  model needs `@Eff r B` at the larger of `B`'s level and the row's,
+  as the frontend sizes an effectful arrow; the postulate is at `B`'s,
+  since universes are not cumulative and `@Comp r B` is `B` at the empty
+  row (#569).
 - A literal the checker built through a blessed interface is built
   through its instance, as the desugarer builds it: `[a, b]` hands the
   `@Vec` of its elements, `@vec_push` onto `@vec_new`, to the `@ISeqLit`
@@ -262,9 +269,9 @@ annotation now waits for the parameter's type, so the parameter is the
 struct it meets, not a record bridged to it. `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2630 definitions
-in full, about 150 of them assuming their recursion terminates, and names
-about 300. The re-check has found two frontend gaps so
+Over the examples and the library the kernel checks about 2650 definitions
+in full, about 155 of them assuming their recursion terminates, and names
+about 290. The re-check has found two frontend gaps so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
 index of a family at a bare `@Type` that took a type at any level, which
 the frontend now refuses. Next: the constraints between levels, the other
