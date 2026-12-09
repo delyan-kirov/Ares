@@ -1,0 +1,15 @@
+$ @mod FIELD_PARAM_TWO_STRUCTS
+
+# A local binding has one type, and a field read off its parameter takes the
+# type of the first struct the parameter meets: `get` is `P -> @Int`, so a `Q`
+# with the same fields is a mismatch. A record type on the parameter takes both.
+$ P : @Type = @struct x: @Int
+$ Q : @Type = @struct x: @Int
+
+$ both : P -> Q -> @Int = \p q =>
+    let get = \r => r.x in
+    get p + get q  #~ error[TYPE_MISMATCH]: expected P, found Q
+
+$ either : P -> Q -> @Int = \p q =>
+    let get = \(r: {x: @Int}) => r.x in
+    get p + get q

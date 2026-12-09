@@ -434,6 +434,11 @@ A record type may leave its tail open with a row variable:
 `{ x: @Int, y: @Int | r }` accepts any record (nominal struct or anonymous) with at
 least those fields. Records are structural (unify by field name).
 
+A field read off a value whose type is not known yet waits for it: in
+`fmap (\r => r.age) people` the parameter `r` is whatever `people` holds, a
+struct or a record. Only a value that nothing else in the definition fixes
+becomes an open record with the fields read off it.
+
 Simple:
 ```ares
 $ area : &{r: @Row} -> { x: @Int, y: @Int | r } -> @Int = \p => p.x * p.y
@@ -846,6 +851,10 @@ the rest (`let a = 1 in let b = a + 1 in b`). A binding is recursive exactly whe
 A local binding has one type, shared by every use: only globals are
 generalized. `let id = \x => x in {id 1, id "s"}` is a mismatch at the second
 use; a function needed at several types is a global with a signature.
+The same holds for a parameter without an annotation that reads a field:
+`let get = \r => r.x in ..` takes the struct `get` is first applied to, and
+a second struct with the same fields is a mismatch. A record type on the
+parameter, `\(r: {x: @Int}) => r.x`, takes any struct with those fields (3.8).
 
 Simple:
 ```ares
