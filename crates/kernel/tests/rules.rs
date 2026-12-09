@@ -3,7 +3,10 @@
 //! where it must not. `tests/ledger.rs` fails when an implemented rule has
 //! no test tagged with its name here.
 
-use kernel::{check_script, normal_form, Signature};
+use kernel::check::Items;
+use kernel::syntax::{item_mentions, parse_script, Item, ItemBody, Raw, RawKind};
+use kernel::term::Name;
+use kernel::{normal_form, Signature};
 
 /// Shared definitions, checked before every case.
 const PRELUDE: &str = r"$ @mod RULE
@@ -22,10 +25,83 @@ $ class : Nat -> Parity = \n => @qin n
 $ parity : Parity -> Bool = \q => @qelim (\_ => Bool) even (\x y e => e) q
 ";
 
+/// `src` checked as `check_script` checks it, with the globals `Eff` and
+/// `Comp` renamed to the elaborator's effect formers `@Eff` and `@Comp`,
+/// which a script cannot name.
+fn check(src: &str) -> utilities::Result<Signature> {
+    let mut items = parse_script(src)?;
+    for item in &mut items {
+        item.name = effect_former(&item.name);
+        rename(&mut item.ty);
+        match &mut item.body {
+            ItemBody::Definition(b) => rename(b),
+            ItemBody::Axiom => {}
+            ItemBody::Data(ctors) => {
+                for c in ctors {
+                    c.fields.iter_mut().for_each(|(_, t)| rename(t));
+                    c.result.iter_mut().for_each(rename);
+                }
+            }
+        }
+    }
+    let data = |item: &Item| matches!(item.body, ItemBody::Data(_));
+    let mut checked = Items::new(src);
+    let mut i = 0;
+    while i < items.len() {
+        let mut end = i + 1;
+        while data(&items[i]) && end < items.len() && data(&items[end]) && items[i..end].iter().any(|it| item_mentions(it, &items[end].name)) {
+            end += 1;
+        }
+        checked.check_block(&items[i..end])?;
+        i = end;
+    }
+    Ok(checked.finish())
+}
+
+fn effect_former(name: &Name) -> Name {
+    match &**name {
+        "Eff" => "@Eff".into(),
+        "Comp" => "@Comp".into(),
+        _ => name.clone(),
+    }
+}
+
+fn rename(r: &mut Raw) {
+    match &mut r.kind {
+        RawKind::Var(n, _) => *n = effect_former(n),
+        RawKind::Sort(_) | RawKind::Hole | RawKind::Nat(_) => {}
+        RawKind::Pi(_, a, b) | RawKind::Sigma(_, a, b) | RawKind::App(a, b) | RawKind::Ann(a, b) | RawKind::Tuple(a, b) | RawKind::Eq(a, b) => {
+            rename(a);
+            rename(b);
+        }
+        RawKind::Lam(_, ann, b) => {
+            ann.iter_mut().for_each(|a| rename(a));
+            rename(b);
+        }
+        RawKind::Let(_, ann, v, b) => {
+            ann.iter_mut().for_each(|a| rename(a));
+            rename(v);
+            rename(b);
+        }
+        RawKind::Fst(e) | RawKind::Snd(e) | RawKind::Field(e, _) => rename(e),
+        RawKind::Prim(_, args) | RawKind::Operator(_, args) => args.iter_mut().for_each(rename),
+        RawKind::Ctor { fields, .. } => fields.iter_mut().for_each(|(_, a)| rename(a)),
+        RawKind::If(c, a, b) => {
+            rename(c);
+            rename(a);
+            rename(b);
+        }
+        RawKind::Match(s, arms) => {
+            rename(s);
+            arms.iter_mut().for_each(|a| rename(&mut a.body));
+        }
+    }
+}
+
 /// The prelude and `src` check; the signature, to read normal forms from.
 fn applies(src: &str) -> Signature {
     let all = format!("{PRELUDE}{src}");
-    match check_script(&all) {
+    match check(&all) {
         Ok(sig) => {
             kernel::recheck(&sig).unwrap_or_else(|e| panic!("does not re-check: {e}"));
             sig
@@ -37,7 +113,7 @@ fn applies(src: &str) -> Signature {
 /// The prelude checks, `src` does not, and the error mentions `needle`.
 fn blocked(src: &str, needle: &str) {
     let all = format!("{PRELUDE}{src}");
-    match check_script(&all) {
+    match check(&all) {
         Ok(_) => panic!("accepted, expected an error containing `{needle}`:\n{src}"),
         Err(e) => {
             let shown = e.render(&all, "RULE.ares");
@@ -463,6 +539,64 @@ fn positivity_restricted() {
     applies("$ Rose : @Type 1 = @union Leaf: {}, Node: {Rose, Rose}\n");
     blocked("$ Bad : @Type 1 = @union Mk: {Bad -> Bad}\n", "may only occur as the result of a field");
     blocked("$ Nest : @Type 1 = @union Mk: List &{.u = 0} (Nest -> Nat)\n", "holds its parameter other than as the result of a field's type");
+}
+
+// Test [Positivity-Eff]
+#[test]
+fn positivity_eff() {
+    // The elaborator's effect formers, as `row_type` emits them.
+    let effects = r"
+$ Label : @Type 1 = @axiom
+$ Row : @Type 1 = @union Empty: {}, Extend: {l: Label, r: Row}
+$ Eff : &{u: @l} -> Row -> @Type (u + 1) -> @Type (u + 1) = @axiom
+$ Comp : &{u: @l} -> Row -> @Type (u + 1) -> @Type (u + 1) = \r b => r |> \ | Row.Empty => b | Row.Extend.{ _, _ } => Eff &{.u = u} r b
+$ Io : Label = @axiom
+$ io : Row = Row.Extend.{ Io, Row.Empty }
+";
+    // A stream whose next element takes effects to reach, at a row that is
+    // a parameter and at a closed one. The field has no induction
+    // hypothesis, so a fold over it sees the computation alone.
+    let stream = r"
+$ Pull : (e: Row) -> @Type 1 = @union Done: {}, More: {n: Nat, k: Bool -> Comp &{.u = 0} e (Pull e)}
+$ Feed : @Type 1 = @union Stop: {}, Go: Eff &{.u = 0} io Feed
+$ head : (e: Row) -> Pull e -> Nat = \p => Pull.elim &{.m = 1} e (\_ => Nat) Nat.Zero (\n k => n) p
+$ one : Nat = head Row.Empty (Pull.More.{ Nat.Succ.{ Nat.Zero }, \_ => Pull.Done })
+";
+    let sig = applies(&format!("{effects}{stream}"));
+    assert_eq!(normal(&sig, "one"), "Nat.Succ.{ Nat.Zero }");
+    // A row that mentions the type, a domain that does, a result that is not
+    // the type at its own parameters, and a former of the script's own.
+    let refused = [
+        "$ L : @Type 1 -> Label = @axiom\n$ Bad : @Type 1 = @union Mk: {k: Nat -> Comp &{.u = 0} (Row.Extend.{ L Bad, Row.Empty }) Bad}\n",
+        "$ Bad : @Type 1 = @union Mk: {k: Bad -> Comp &{.u = 0} io Bad}\n",
+        "$ Bad : @Type 1 = @union Mk: {k: Comp &{.u = 0} io (Bad -> Nat)}\n",
+        "$ Mine : Row -> @Type 1 -> @Type 1 = \\r b => b -> Nat\n$ Bad : @Type 1 = @union Mk: {k: Mine io Bad}\n",
+    ];
+    for src in refused {
+        blocked(&format!("{effects}{src}"), "may only occur as the result of a field's type or of a computation");
+    }
+}
+
+// Test [Effect-Postulates]
+#[test]
+fn effect_postulates() {
+    // `pure` as the elaborator defines it: the value itself at the empty
+    // row, a postulate over `@Eff` at any other. `eff_pure` takes `@Top`
+    // first, so its signature binds nothing and its body is `@axiom`.
+    let effects = r"
+$ Label : @Type 1 = @axiom
+$ Row : @Type 1 = @union Empty: {}, Extend: {l: Label, r: Row}
+$ Eff : &{u: @l} -> Row -> @Type (u + 1) -> @Type (u + 1) = @axiom
+$ Comp : &{u: @l} -> Row -> @Type (u + 1) -> @Type (u + 1) = \r b => r |> \ | Row.Empty => b | Row.Extend.{ _, _ } => Eff &{.u = u} r b
+$ Io : Label = @axiom
+$ io : Row = Row.Extend.{ Io, Row.Empty }
+$ eff_pure : &{u: @l} -> @Top -> (r: Row) -> (a: @Type (u + 1)) -> a -> Eff &{.u = u} r a = @axiom
+$ pure : &{u: @l} -> (r: Row) -> (a: @Type (u + 1)) -> a -> Comp &{.u = u} r a = r |> \ | Row.Empty => (\x => x) | Row.Extend.{ l, s } => eff_pure &{.u = u} @tt (Row.Extend.{ l, s }) a
+";
+    let sig = applies(&format!("{effects}$ p : Nat = pure Row.Empty Nat Nat.Zero\n$ q : Comp &{{.u = 0}} io Nat = pure io Nat Nat.Zero\n"));
+    assert_eq!(normal(&sig, "p"), "Nat.Zero");
+    // A computation that performs effects is not its value.
+    blocked(&format!("{effects}$ q : Nat = pure io Nat Nat.Zero\n"), "expected `Nat`");
 }
 
 // Test [Positivity-Branching]

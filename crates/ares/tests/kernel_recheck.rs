@@ -219,6 +219,20 @@ fn the_kernel_states_nested_occurrences() {
     assert_checked(&[("examples/NESTED_TYPES.ares", &["Rose", "tree", "sizes", "Expr", "Stmt", "exec", "program", "chk_eval"])]);
 }
 
+#[test]
+fn the_kernel_states_types_that_recurse_through_a_computation() {
+    // `Step` holds `{} -> <e> Step m e a`, the rest of a task: strictly
+    // positive, since a computation is (#569).
+    let names = ["Step", "step_main", "step_child", "Mailbox", "Waiter", "Sched", "run_with", "set_chan", "send_to", "recv_from"];
+    assert_checked(&[("library/ARESxASYNC.ares", &names)]);
+    let assumed = |name: &str| format!("kernel: checked {name}, assuming its recursion terminates (#546)");
+    let (ok, text) = check(&root().join("library/ARESxASYNC.ares"));
+    assert!(ok, "{text}");
+    for name in ["schedule", "serve", "wake"] {
+        assert!(text.lines().any(|l| l == assumed(name)), "`{name}` is not checked:\n{text}");
+    }
+}
+
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
 fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {

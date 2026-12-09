@@ -25,7 +25,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use crate::check::{classify_field, equivalence_laws, nested_occurrences, respect_type, NestedKey};
+use crate::check::{classify_field, effectful_field, equivalence_laws, nested_occurrences, respect_type, NestedKey};
 use crate::conversion::ConversionChecker;
 use crate::inductive::{constructor_type, ford, projection_type, recursor_type_at};
 use crate::level::Level;
@@ -389,8 +389,10 @@ impl Rechecker<'_> {
             if keys.len() > decl.nested.len() {
                 return Err(format!("has a field `{}` nested in a type its block does not record", field.name));
             }
-            if target.is_none() && members.iter().any(|(g, _)| mentions_global(&field.ty, *g)) {
-                return Err(format!("has a field `{}` where its type occurs other than as a field's result", field.name));
+            // See Rule [Positivity-Eff].
+            let effectful = effectful_field(self.sig, &field.ty, &members, u, (u + f) as u32);
+            if target.is_none() && members.iter().any(|(g, _)| mentions_global(&field.ty, *g)) && !effectful {
+                return Err(format!("has a field `{}` where its type occurs other than as a field's result or a computation's", field.name));
             }
             recursive.push(target);
             ctx.bind(field.name.clone(), ty);

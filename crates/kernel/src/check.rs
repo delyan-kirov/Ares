@@ -479,8 +479,8 @@ impl Checker<'_> {
         let members: Vec<(GlobalId, usize)> = decl.block.iter().map(|d| (self.sig.data(*d).global, self.sig.data(*d).params.len())).collect();
         let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
         let occurs = match members.len() {
-            1 => format!("`{data_name}` may only occur as the result of a field's type, applied to its own parameters, or nested in a type declared before it"),
-            _ => format!("the types of `{data_name}`'s block may only occur as the result of a field's type, applied to their own parameters, or nested in a type declared before them"),
+            1 => format!("`{data_name}` may only occur as the result of a field's type or of a computation whose effects do not mention it, applied to its own parameters, or nested in a type declared before it"),
+            _ => format!("the types of `{data_name}`'s block may only occur as the result of a field's type or of a computation whose effects do not mention them, applied to their own parameters, or nested in a type declared before them"),
         };
         // The fields see the uniform parameters only; the indices are what the
         // constructor's result fixes.
@@ -506,8 +506,9 @@ impl Checker<'_> {
             let ty_val = self.eval(&ctx, &ty);
             // Rule [Positivity-Restricted]
             // See Note [Strict positivity, restricted].
+            // See Rule [Positivity-Eff].
             let target = classify_field(&self.sig, &ty, &members, keys, u, (u + i) as u32);
-            if target.is_none() && mentions_block(&ty) {
+            if target.is_none() && mentions_block(&ty) && !effectful_field(&self.sig, &ty, &members, u, (u + i) as u32) {
                 return Err(self.error(Code::Unsupported, raw.span, occurs.clone()));
             }
             surface.push(Param {
@@ -665,6 +666,32 @@ pub(crate) fn recursive_field(ty: &Term, members: &[(GlobalId, usize)], uniform:
     ok.then_some(target)
 }
 
+// Rule [Positivity-Eff]
+/// Whether a field's type `ty`, over the uniform parameters and the fields
+/// before it (`depth` binders in all), is a computation that returns a
+/// member of the block: `(a_1: A_1) -> ... -> (a_k: A_k) -> @Comp r X`, or
+/// `@Eff r X`, with `X` a recursive occurrence (`recursive_field`) and no
+/// member of the block in any `A_i` or in the row `r`. `@Comp` and `@Eff`
+/// are recognised by name and never unfolded. Such a field is a plain field
+/// for the recursor. See Note [Computations are strictly positive].
+pub(crate) fn effectful_field(sig: &Signature, ty: &Term, members: &[(GlobalId, usize)], uniform: usize, depth: u32) -> bool {
+    let (binders, body) = recursive_shape(ty);
+    let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
+    let Some(former) = head(body) else { return false };
+    let global = sig.global(former);
+    let is_former = match &*global.name {
+        "@Comp" => matches!(global.kind, GlobalKind::Definition(_)),
+        "@Eff" => matches!(global.kind, GlobalKind::Axiom),
+        _ => false,
+    };
+    let args = spine(body);
+    is_former
+        && args.len() == 2
+        && !mentions_block(args[0])
+        && !binders.iter().any(|b| mentions_block(&b.dom))
+        && recursive_field(args[1], members, uniform, depth + binders.len() as u32).is_some()
+}
+
 // Rule [Data-Nested]
 /// A nested occurrence as it is found: the nested type, its levels and its
 /// arguments over the block's uniform parameters.
@@ -774,7 +801,7 @@ pub(crate) fn nested_occurrences(sig: &Signature, block: &[DataId]) -> std::resu
                 let env = env.fold(Env::with_levels(levels.clone()), |env, v| env.extend(v));
                 let ty = quote(sig, (u + i) as Lvl, &eval(sig, &env, &field.ty));
                 let target = classify_field(sig, &ty, &members, &mut keys, u, (u + i) as u32);
-                if target.is_none() && mentions_block(&ty) {
+                if target.is_none() && mentions_block(&ty) && !effectful_field(sig, &ty, &members, u, (u + i) as u32) {
                     return Err(format!(
                         "`{name}` holds its parameter other than as the result of a field's type, so it cannot nest the block of `{}`",
                         sig.global(first.global).name
@@ -847,6 +874,38 @@ fn uniform_params(params: &[Param], ctors: &[RawConstructor]) -> usize {
 // translation to a mutual family, and are rejected for now (#467). Anything
 // that is not positive must be rejected for consistency: a negative
 // occurrence gives a fixpoint combinator.
+
+// Note [Computations are strictly positive]
+//
+// The elaborator writes a function with effects, `A -> <r> D`, as
+// `A -> @Comp r D`, where `@Comp` is `D` at the empty row and the postulate
+// `@Eff r D` otherwise.
+// See Note [Effects as opaque computations].
+// So a type whose constructors hold the rest of a
+// computation, `Step` in ARESxASYNC, alec's `Pull`, the launcher's `Scan`,
+// has itself as the second argument of `@Comp`, and the restricted check
+// above would refuse it. The kernel accepts the field
+// `(a: A) -> @Comp r (D params ys)`, or `@Eff r (D params ys)`, when neither
+// `A` nor `r` mentions the block (#569). The model of `@Eff r` is the free
+// monad over the operations of `r`, a container in Abbott, Altenkirch and
+// Ghani's sense: `@Eff r X` is a well-founded tree of operations with `X`
+// at its leaves, and `X` occurs in it strictly positively. With an
+// operation's arguments and results fixed by `r`, a row that does not
+// mention `D` leaves `D` in leaf position only; a row that does (an effect
+// whose operation returns a `D`) may put it to the left of an arrow, so it
+// is refused.
+//
+// The field is a plain field for the recursor: it has no induction
+// hypothesis, since the kernel cannot look inside an `@Eff` to recurse on the
+// leaves, and a match on such a value sees the computation alone. The two
+// formers are recognised by name and kind, `@Comp` a definition and `@Eff`
+// a postulate, and never unfolded for the check: the names are the
+// elaborator's own, since a script cannot name a global that starts with
+// `@` and the elaborator puts every global of a module under its module's
+// name. Interaction trees, the coinductive form of the same model, keep
+// `X` strictly positive too, so the rule stands once computations may
+// diverge, as `@Di` ones will (#546, #572). The Lean model has no branching fields yet (#467),
+// so the rule is a deviation. See Rule [Positivity-Eff].
 
 // ## Bidirectional checking
 
