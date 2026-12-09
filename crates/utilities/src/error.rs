@@ -96,6 +96,8 @@ pub enum Code {
     BuildScript,
     IntLiteralRange,
     NonExhaustiveMatch,
+    /// A declared type occurs in its own fields other than strictly positively.
+    NonPositiveType,
     UnreachableArm,
     /// A value named like a type: a convention, so a warning (#535).
     CapitalizedValue,
@@ -143,6 +145,7 @@ impl Code {
             BuildScript => "BUILD_SCRIPT",
             IntLiteralRange => "INT_LITERAL_RANGE",
             NonExhaustiveMatch => "NON_EXHAUSTIVE_MATCH",
+            NonPositiveType => "NON_POSITIVE_TYPE",
             UnreachableArm => "UNREACHABLE_ARM",
             CapitalizedValue => "CAPITALIZED_VALUE",
             RuntimeFault => "RUNTIME_FAULT",

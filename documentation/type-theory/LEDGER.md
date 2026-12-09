@@ -233,7 +233,7 @@ reported for it (#582, Note [The axiom report is complete] in
 | Positivity-Restricted | Dyb94 | not checked: not vendored; a nested occurrence is a member of the block (Data-Nested), so every recursive field is still `D params ys` of a member | deviation | Lean Consistency | #467 | yes |
 | Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency | #467 | yes |
 | Positivity-Eff | AAG05, XZHH20, PLT25 | AAG05 and XZHH20 not checked: not vendored; the free monad over a container, and its coinductive form the interaction trees, hold their result type strictly positively; PLT25 Section 4.1, recursive calls in strictly positive positions. A field `(a: A) -> @Comp r (D params ys)` or `@Eff r (D params ys)`, with `A` and `r` free of the block, is a plain field, without induction hypothesis | deviation | - | #467 | yes |
-| Effect-Postulates | PP09, AAG05 | not checked: not vendored; PP09, a handler as the homomorphism out of the free model of an effect's operations; AAG05, that free model as a container. The elaborator postulates `@Label`, `@Eff r B` at `B`'s level, the operations and the handlers, and defines `@Row`, `@Member`, `@Sub`, `@Comp` and `@pure`, `@bind`, `@lift` by a match on the row over the postulates `@Eff.pure`, `@Eff.bind` and `@Eff.lift`; none computes on an effectful computation | deviation | - | #569 | yes |
+| Effect-Postulates | PP09, AAG05 | not checked: not vendored; PP09, a handler as the homomorphism out of the free model of an effect's operations; AAG05, that free model as a container. The elaborator postulates `@Label`, `@Eff r B` at `B`'s level, the operations and the handlers, with each effect label's reach (the declared types its operations mention, through the module's declarations), and defines `@Row`, `@Member`, `@Sub`, `@Comp` and `@pure`, `@bind`, `@lift` by a match on the row over the postulates `@Eff.pure`, `@Eff.bind` and `@Eff.lift`; none computes on an effectful computation. The machine types `@TVar a` and `@Chan a` are postulated locations, whose parameter types the store an effect reads and writes, so in the model they hold no `a` | deviation | - | #569 | yes |
 | Quot-Form | PT22 | Section 4.1, A/(R, Rr, Rs, Rt) | published | PT22 Quotients, Lean Consistency | - | yes |
 | Quot-Intro | PT22 | Section 4.1, π(t) | published | PT22 Quotients, Lean Consistency | - | yes |
 | Quot-Elim | PT22, PLT25 | PT22 Section 4.1, Q-elim; the respect premise in PLT25 Section 7.6's direction | published | PT22 Quotients, Lean Consistency | - | yes |
@@ -241,6 +241,7 @@ reported for it (#582, Note [The axiom report is complete] in
 | Frontend-Univ | PT23 | Fig. 2, Univ with 𝒜(𝒰ᵢ, 𝒰ᵢ₊₁); the frontend checker's mirror of Univ, without cumulativity | published | PT23 Consistency | - | yes |
 | Frontend-Level-Polymorphism | ST14 | not checked: not vendored; the frontend checker's mirror of Level-Polymorphism, with constraints between levels stated by an `if` or inferred from the body | published-uncovered | - | - | yes |
 | Frontend-Data-Level | PLT25 | Section 4.1, the fields of an inductive definition in its universe; the frontend checker's mirror of Data-Form and Data-Ctor, for structs and unions | published | PLT25 Consistency | - | yes |
+| Frontend-Positivity | PLT25, Dyb94, AAG05, Lean4-inductive | PLT25 Section 4.1, recursive calls in strictly positive positions; Dyb94 and AAG05 not checked: not vendored; inductive.cpp:973-1166, a nested occurrence through a type whose parameter is positive. The frontend checker's mirror of Positivity-Restricted, Positivity-Branching, Data-Nested, Data-Mutual and Positivity-Eff, read compositionally: a struct or union, with the types and effects declared through it, occurs in its fields only as a field, in a tuple or record, as the result of an arrow whose domain is free of the block, as the result of a computation whose domain and row are free of it (an effect counts as mentioning what its operations mention), or as an argument of a type that holds that parameter strictly positively, by a greatest fixpoint over its fields or by the builtin table; never in an index or in an argument of its own recursive occurrence | deviation | - | #569 | yes |
 | Frontend-Effect-Level | - | an effect, of kind `@Effect` and in no universe, has the level of the largest of its parameters' and its operations' types, and an effectful arrow's level includes its effects' arguments and the level of each effect variable, equated with its effect's when solved | conjecture | - | #544 | yes |
 | Frontend-Effect-Label-Var | - | a variable of kind `@Effect` in a row is one effect: rigid in the body that binds it, and at a use solved only when one effect of the other row can be it, the equation postponed until then and an error if still postponed when the definition is checked | conjecture | - | #585 | yes |
 | Frontend-Eq-Form | PT23 | Fig. 2, ∼-Form in Ω; the frontend checker's mirror of Eq-Form, for sides that are sizes, booleans or types, of one sort, two types at one level | published | PT23 Consistency | - | yes |
@@ -296,7 +297,9 @@ How the deviations differ from their sources:
   is the free monad over `r`'s operations, a container in AAG05's sense,
   which holds `X` at its leaves only. A row that mentions the block may
   put it in an operation's result, to the left of an arrow in that model,
-  so it is refused. The field has no induction hypothesis, so the recursor
+  so it is refused; a row mentions the block when its term does or when the
+  operations of one of its labels reach a member, which the elaborator
+  records since a label is postulated without them. The field has no induction hypothesis, so the recursor
   is the one a plain field gives. Interaction trees (XZHH20), the model
   once computations may diverge (`@Di`, #546, #572), hold `X` strictly
   positively too. PLT25's model admits such fields once `@Eff` is that
@@ -330,6 +333,34 @@ general by never choosing among several: a step that would pick one label
 of a row for a label variable waits, as a size equation that is not a
 pattern waits (Note [Effect label variables] in
 `crates/frontend/src/typing/unify/rows.rs`).
+
+Frontend-Positivity (#569) is the frontend's side of the kernel's
+positivity rules, checked on every struct and union a module declares, so a
+type the kernel cannot accept is refused where it is written
+(Note [Strict positivity] in `crates/frontend/src/typing/positivity.rs`). It
+is the semantic reading the kernel's syntactic shapes approximate, and it is
+wider than the kernel in three places, where the kernel names the
+declaration instead of checking it: an occurrence under a builtin container
+(`@Vec D`, which the kernel postulates), in a tuple (pairs the kernel builds
+directly), and nested under a computation (`A -> <r> List D`, where
+Positivity-Eff wants `D` itself). Both read a row's effect by what its
+operations reach: the kernel postulates a label without its operations, so
+the elaborator records, for each effect, the declared types its operations
+reach (Note [Computations are strictly positive] in
+`crates/kernel/src/check.rs`). Until #569 the kernel did not, and accepted the
+launcher's `Scan`, resumed in an effect whose operation returns the `Model`
+that holds it. A non-uniform recursive occurrence (`Nest a` holding
+`Nest {a, a}`) is strictly positive and accepted; the kernel wants the
+parameters passed through. The rule is a deviation for the reasons
+Positivity-Eff is one, and because the builtin table is a judgement about
+postulated types that no model in the ledger states: `@Vec`, `@Tensor` and
+`@Future` hold their parameter as containers do, and `@Chan` and `@TVar` are
+locations. To pure code a location is an address, read and written only
+through the operations of `<STM>` and `<Async>`, which the kernel takes as
+opaque computations, so in its model a `@TVar a` holds no `a`: the parameter
+types the store at that address. A type may then hold a location of itself
+anywhere; the circle through the store gives at most a computation that does
+not end, inside effectful code, as general recursion does (#546).
 
 The proposition rows (#539) are the frontend checker's equality. Its sides
 are the values the checker evaluates while it checks a type: sizes (modular

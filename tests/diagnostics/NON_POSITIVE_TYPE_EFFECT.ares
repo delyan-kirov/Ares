@@ -1,0 +1,6 @@
+$ @mod NON_POSITIVE_TYPE_EFFECT
+
+# `get` hands a `T` to the computation that performs it, which then takes it
+# as an argument would.
+$ Get : @Effect = get : {} -> T
+$ T : @Type = @union More: { {} -> <Get> T }, Done: {}  #~ error[NON_POSITIVE_TYPE]: `Get` occurs in the effects of an arrow in the declaration of `T`

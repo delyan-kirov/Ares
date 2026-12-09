@@ -113,6 +113,14 @@ impl<'s> Items<'s> {
         self.checker.check_block(items)
     }
 
+    /// Record the declared types, by name, that the operations of the
+    /// effect label `label` reach. A row that names the label mentions
+    /// them. See Note [Computations are strictly positive].
+    pub fn set_label_reach(&mut self, label: &str, names: Vec<Name>) {
+        let id = self.checker.sig.lookup(label).unwrap_or_else(|| panic!("the label `{label}` is not declared"));
+        self.checker.sig.set_label_reach(id, names);
+    }
+
     /// Whether a global is named `name`, the prelude's included.
     pub fn defines(&self, name: &str) -> bool {
         self.checker.sig.lookup(name).is_some()
@@ -671,7 +679,8 @@ pub(crate) fn recursive_field(ty: &Term, members: &[(GlobalId, usize)], uniform:
 /// before it (`depth` binders in all), is a computation that returns a
 /// member of the block: `(a_1: A_1) -> ... -> (a_k: A_k) -> @Comp r X`, or
 /// `@Eff r X`, with `X` a recursive occurrence (`recursive_field`) and no
-/// member of the block in any `A_i` or in the row `r`. `@Comp` and `@Eff`
+/// member of the block in any `A_i` or in the row `r`, nor reached by the
+/// operations of a label of `r`. `@Comp` and `@Eff`
 /// are recognised by name and never unfolded. Such a field is a plain field
 /// for the recursor. See Note [Computations are strictly positive].
 pub(crate) fn effectful_field(sig: &Signature, ty: &Term, members: &[(GlobalId, usize)], uniform: usize, depth: u32) -> bool {
@@ -688,8 +697,21 @@ pub(crate) fn effectful_field(sig: &Signature, ty: &Term, members: &[(GlobalId, 
     is_former
         && args.len() == 2
         && !mentions_block(args[0])
+        && !row_reaches(sig, args[0], members)
         && !binders.iter().any(|b| mentions_block(&b.dom))
         && recursive_field(args[1], members, uniform, depth + binders.len() as u32).is_some()
+}
+
+/// Whether a label of the row `row` has operations that reach a member of
+/// the block `members`, by the reach the elaborator records for it.
+/// See Note [Computations are strictly positive].
+fn row_reaches(sig: &Signature, row: &Term, members: &[(GlobalId, usize)]) -> bool {
+    let mut labels = std::collections::BTreeSet::new();
+    crate::term::globals(row, &mut labels);
+    labels.into_iter().any(|l| {
+        let reach = sig.label_reach(l);
+        members.iter().any(|(m, _)| reach.contains(&sig.global(*m).name))
+    })
 }
 
 // Rule [Data-Nested]
@@ -893,7 +915,14 @@ fn uniform_params(params: &[Param], ctors: &[RawConstructor]) -> usize {
 // operation's arguments and results fixed by `r`, a row that does not
 // mention `D` leaves `D` in leaf position only; a row that does (an effect
 // whose operation returns a `D`) may put it to the left of an arrow, so it
-// is refused.
+// is refused. A label is a postulate without its operations, so its term
+// alone does not say what they mention: the elaborator records, for each
+// effect it declares, the declared types its operations reach through the
+// module's declarations (`Signature::label_reach`), and a row mentions the
+// block when one of its labels reaches a member. The launcher's `Scan` once
+// resumed in `Ui`, whose `model` returns the `Model` that holds a `Scan`;
+// the row `<Ui, @IO>` did not mention `Scan` as a term, and the kernel
+// accepted it until the reach was recorded.
 //
 // The field is a plain field for the recursor: it has no induction
 // hypothesis, since the kernel cannot look inside an `@Eff` to recurse on the

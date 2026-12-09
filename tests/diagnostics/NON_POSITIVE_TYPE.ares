@@ -1,0 +1,5 @@
+$ @mod NON_POSITIVE_TYPE
+
+# A type that takes itself as a function's argument would loop without
+# recursion: `\b => is b | .Mk.{ f } => f b` applied to `Mk` of itself.
+$ Bad : @Type = @union Mk: { Bad -> Bad }  #~ error[NON_POSITIVE_TYPE]: `Bad` occurs to the left of an arrow in its own declaration

@@ -1,0 +1,4 @@
+$ @mod NON_POSITIVE_TYPE_OWN_ARGUMENT
+
+# A recursive occurrence takes arguments free of its own type.
+$ Bush : (a: @Type) -> @Type = @union Leaf: {}, Fork: { a, Bush (Bush a) }  #~ error[NON_POSITIVE_TYPE]: `Bush` occurs in an argument of `Bush` in its own declaration

@@ -1,0 +1,4 @@
+$ @mod SINK
+
+# `Sink` takes its parameter: a value goes in and nothing comes out.
+$ Sink : (a: @Type) -> @Type = @struct push: a -> {}

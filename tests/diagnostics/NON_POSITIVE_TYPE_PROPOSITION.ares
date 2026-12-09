@@ -1,0 +1,4 @@
+$ @mod NON_POSITIVE_TYPE_PROPOSITION
+
+# A proposition shows no fields: `~` compares its sides, which takes them.
+$ T : @Type = @union Mk: { T ~ T }, Done: {}  #~ error[NON_POSITIVE_TYPE]: `T` occurs in a proposition in its own declaration

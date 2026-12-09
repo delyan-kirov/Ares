@@ -1,0 +1,8 @@
+$ @mod NON_POSITIVE_TYPE_EFFECT_STATE
+
+# The launcher's scan before #569: a paused scan resumed in `Ui`, whose
+# `model` hands back the `Model` that holds the scan. `Ui` never names `Scan`,
+# but its operation reaches it.
+$ Scan : @Type = @union Paused: { Bool -> <Ui> Scan }, Done: {}  #~ error[NON_POSITIVE_TYPE]: `Ui` occurs in the effects of an arrow in the declaration of `Scan`
+$ Model : @Type = @struct scan: Scan, count: @Int
+$ Ui : @Effect = model : {} -> Model, set : Model -> {}

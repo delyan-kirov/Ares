@@ -1,0 +1,5 @@
+$ @mod NON_POSITIVE_TYPE_EFFECT_ARGUMENT
+
+# An effect given `T` may return one from an operation.
+$ State : (s: @Type) -> @Effect = get : {} -> s, put : s -> {}
+$ T : @Type = @union More: { {} -> <State T> T }, Done: {}  #~ error[NON_POSITIVE_TYPE]: `T` occurs in the effects of an arrow in its own declaration

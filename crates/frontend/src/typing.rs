@@ -36,6 +36,7 @@ mod ctx_fields;
 mod ctx_sizes;
 mod instances;
 mod patterns;
+mod positivity;
 mod propositions;
 mod proving;
 pub mod resolved;
@@ -968,6 +969,7 @@ impl<'a> Checker<'a> {
         self.check_decl_kinds(program)?;
         self.check_decl_levels(program)?;
         self.check_alias_levels(program)?;
+        self.check_positivity(program)?;
 
         let defs: Vec<Def> = self
             .ast

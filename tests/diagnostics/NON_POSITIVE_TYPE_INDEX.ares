@@ -1,0 +1,7 @@
+$ @mod NON_POSITIVE_TYPE_INDEX
+
+# An index is fixed by the family's constructors, not built from a value.
+$ Expr : @Type -> @Type = @union
+    Num: { @Int } -> Expr @Int,
+    Flag: { Bool } -> Expr Bool
+$ T : @Type = @union Mk: Expr T, Done: {}  #~ error[NON_POSITIVE_TYPE]: `T` occurs in an index of `Expr` in its own declaration
