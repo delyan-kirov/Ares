@@ -280,3 +280,71 @@ fn the_kernel_states_effects_written_without_their_arguments() {
         ("library/ARESxASYNC.ares", &["run_io"]),
     ]);
 }
+
+#[test]
+fn the_kernel_states_types_nothing_fixes() {
+    // A variable the checker leaves open where nothing fixes it is closed:
+    // the element type of an empty sequence (`ck_empty`), a slice size
+    // (`ck_slc`), the result of an operation whose continuation is dropped
+    // (`r_abort`, `ck_wait_blocked`). See Note [Types nothing fixes].
+    assert_checked(&[
+        ("examples/STDLIB_LIST.ares", &["ck_empty"]),
+        ("examples/STDLIB_VEC.ares", &["ck_empty"]),
+        ("examples/TENSORS.ares", &["ck_slc"]),
+        ("library/ARESxLA.ares", &["par_map_chunks"]),
+        ("examples/FINALE.ares", &["r_abort"]),
+        ("examples/STDLIB_ASYNC.ares", &["ck_wait_blocked"]),
+    ]);
+}
+
+#[test]
+fn the_kernel_states_fields_read_off_operators_and_instances() {
+    // An operator's fields are read off its application's type (`++` in
+    // `all_paths`, `::` in `list`), and a field only an instance's class
+    // mentions off the type the checker required of the instance (`when`'s
+    // `e`). See Note [Operators solved by their result].
+    // See Note [Fields only an instance fixes].
+    assert_checked(&[
+        ("examples/AMB.ares", &["all_paths"]),
+        ("examples/ARRAY.ares", &["list"]),
+        ("examples/WHEN.ares", &["ck_option", "ck_result"]),
+    ]);
+}
+
+#[test]
+fn the_kernel_states_calls_in_effectful_code() {
+    // An integer cast of an effectful operand (`reader`), and of a pure one
+    // in effectful code (`poll_ready`); an operation several effects declare,
+    // picked by its arguments (`readEnv`).
+    assert_checked(&[
+        ("examples/STDLIB_ASYNC_IO.ares", &["reader"]),
+        ("library/ARESxASYNC.ares", &["poll_ready"]),
+        ("examples/EFFECT_OVERLOAD.ares", &["readEnv"]),
+    ]);
+}
+
+#[test]
+fn the_kernel_checks_recursive_lets_lifted() {
+    // A recursive local `let` is a constant over the locals it captures: the
+    // parameters (`to`, `let_sum`), a `&` type (`len`), instances and a size
+    // (`ref_dot`), one that escapes (`make_counter`) and one behind another
+    // `let` (`count_down`). So is a definition whose self-reference has a
+    // field read off it (`impl_ICat_for_List`), and one that casts the
+    // result of an effectful call (`drain`). See Note [Recursive lets lifted].
+    let assumed = |name: &str| format!("kernel: checked {name}, assuming its recursion terminates (#546)");
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/FIB.ares", &["len", "to"]),
+        ("examples/LET_IN.ares", &["count_down", "make_counter"]),
+        ("examples/TAIL_CALLS.ares", &["let_sum"]),
+        ("examples/TENSORS.ares", &["ref_dot"]),
+        ("examples/STDLIB_ASYNC_IO.ares", &["drain"]),
+        ("library/CORE.ares", &["impl_ICat_for_List"]),
+    ];
+    for (file, names) in cases {
+        let (ok, text) = check(&root().join(file));
+        assert!(ok, "{file}:\n{text}");
+        for name in *names {
+            assert!(text.lines().any(|l| l == assumed(name)), "{file}: `{name}` is not checked:\n{text}");
+        }
+    }
+}

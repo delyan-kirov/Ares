@@ -524,6 +524,10 @@ pub struct Checker<'a> {
     /// Each expression's inferred type, kept only when an editor asks
     /// ([`Self::set_record_types`]): hover reads it after the check.
     expr_types: Option<HashMap<Aol<Expr>, Type>>,
+    /// The type each use requires of its instance fields (a tuple for
+    /// several), kept with [`Self::expr_types`]: the kernel's re-check reads
+    /// the type fields only an instance fixes off it.
+    ctx_reqs: HashMap<Aol<Expr>, Type>,
     /// What each handler handles, kept with [`Self::expr_types`]: the
     /// kernel's re-check states a handler by the effects it removes.
     handlers: HashMap<Aol<Expr>, Handled>,
@@ -828,6 +832,7 @@ impl<'a> Checker<'a> {
             import_anchor: None,
             import_hints: Rc::new(HashMap::new()),
             expr_types: None,
+            ctx_reqs: HashMap::new(),
             handlers: HashMap::new(),
             holes: Vec::new(),
             extern_tys: HashMap::new(),
@@ -1546,6 +1551,11 @@ impl<'a> Checker<'a> {
         self.unifier.var_level(id).map(|l| self.unifier.zonk(l))
     }
 
+    /// Whether variable `id` is a size, of kind `@Nat`.
+    pub fn is_size_var(&self, id: VarId) -> bool {
+        self.unifier.is_nat_var(id)
+    }
+
     /// `ty` with every solved variable replaced, its levels included.
     pub fn zonk(&self, ty: Type) -> Type {
         self.unifier.zonk(ty)
@@ -1642,6 +1652,12 @@ impl<'a> Checker<'a> {
     pub fn expr_ty(&self, e: Aol<Expr>) -> Option<Type> {
         let t = *self.expr_types.as_ref()?.get(&e)?;
         Some(self.unifier.zonk(t))
+    }
+
+    /// The type use `site` requires of its instance fields, zonked: the
+    /// class applied to the use's types, or a tuple of them for several.
+    pub fn ctx_req(&self, site: Aol<Expr>) -> Option<Type> {
+        Some(self.unifier.zonk(*self.ctx_reqs.get(&site)?))
     }
 
     /// The scrutinee type of literal, range, record or sequence pattern
