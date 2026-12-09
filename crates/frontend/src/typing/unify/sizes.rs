@@ -56,7 +56,7 @@ impl Unifier {
         }
     }
 
-    pub(super) fn is_nat_var(&self, id: VarId) -> bool {
+    pub(crate) fn is_nat_var(&self, id: VarId) -> bool {
         self.nat_vars.contains(&id)
     }
 

@@ -221,6 +221,9 @@ impl<'a> Checker<'a> {
         req: Type,
         sig: Option<Aol<Ty>>,
     ) -> Result<()> {
+        if self.expr_types.is_some() {
+            self.ctx_reqs.insert(site, req);
+        }
         let mut given = Vec::new();
         if let Some(uses) = self.ctx_override.remove(&site) {
             given = self.use_given(fname, req, sig, &uses)?;

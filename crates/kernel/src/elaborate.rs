@@ -49,8 +49,10 @@
 //!
 //! General recursion is assumed to terminate (#546): a recursive definition
 //! the kernel does not see as structural is a constant at its type, and its
-//! body is checked against that type with the constant in scope.
+//! body is checked against that type with the constant in scope. A recursive
+//! local `let` is lifted to such a constant over the locals it captures.
 //! See Note [Recursion assumed to terminate].
+//! See Note [Recursive lets lifted].
 //!
 //! Levels are the checker's: each level variable a definition's type
 //! generalises is a level parameter of its own, a declared type is at the
@@ -127,7 +129,7 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
             Ok(_) => {
                 if let Some(reason) = elab.axioms.get(&key) {
                     elab.report.opaque.push((shown, reason.clone()));
-                } else if elab.assumed.get(&key) == Some(&true) {
+                } else if elab.assumed.get(&key) == Some(&true) || elab.lifted.contains(&key) {
                     elab.report.assumed.push(shown);
                 } else if !elab.rejected.contains_key(&key) {
                     elab.report.checked.push(shown);
@@ -359,6 +361,7 @@ const NAT_INSTANCES: &[(&str, &str)] =
 const PRELUDE_OPERATORS: &[&str] = &["+", "-", "*", "<", ">", "<=", ">=", "==", "!=", "not"];
 
 const CORE: &str = "CORE";
+const LEFT_OPEN: &str = "a type the checker left open";
 const ROW: &str = "@Row";
 const LABEL: &str = "@Label";
 const EFF: &str = "@Eff";
@@ -414,6 +417,14 @@ struct Elab<'c, 'a, 's> {
     /// each argument the checker generalised.
     /// See Note [Effect arguments left to inference].
     hidden: HashMap<Key, Hidden>,
+    /// Whether a checker variable nothing fixes is closed rather than
+    /// refused. See Note [Types nothing fixes].
+    closing: bool,
+    /// The expression a field is being read off, when it is one.
+    projected: Option<Aol<Expr>>,
+    /// The definitions with a recursive `let` lifted to a constant, whose
+    /// recursion is assumed to terminate. See Note [Recursive lets lifted].
+    lifted: std::collections::HashSet<Key>,
 }
 
 /// The checker's type for a definition, `ty` in unit `unit`, and the kernel
@@ -455,6 +466,9 @@ struct Scope {
     /// type, `n` after `let n = 3` is the `@Nat` 3, and `b` after
     /// `let b = n < 4` is the prelude's `3 < 4` (Frontend-Let-Transparent).
     statics: Vec<(usize, Raw)>,
+    /// The kernel type of each local whose type the elaboration states, by
+    /// its kernel name. See Note [Recursive lets lifted].
+    types: Vec<(Name, std::rc::Rc<Raw>)>,
 }
 
 // Note [One namespace]
@@ -510,6 +524,16 @@ impl Scope {
     fn let_static(&self, name: StrId) -> Option<&Raw> {
         let at = self.locals.iter().rposition(|(n, _)| *n == name)?;
         self.statics.iter().find(|(i, _)| *i == at).map(|(_, r)| r)
+    }
+
+    /// Record that local `name` has kernel type `ty`.
+    fn typed(&mut self, name: &Name, ty: &Raw) {
+        self.types.push((name.clone(), std::rc::Rc::new(ty.clone())));
+    }
+
+    /// The kernel type recorded for local `name`.
+    fn type_of_local(&self, name: &str) -> Option<&Raw> {
+        self.types.iter().rev().find(|(n, _)| &**n == name).map(|(_, t)| &**t)
     }
 
     fn with(&self, names: impl IntoIterator<Item = StrId>) -> Scope {
@@ -640,6 +664,59 @@ fn sort(level: u32, span: Span) -> Raw {
 // definition was before. A constant at an empty type would prove anything;
 // the frontend allows `loop : Void = loop`, and #546 is what rules it out.
 
+// Note [Recursive lets lifted]
+//
+// A recursive local `let f : T = v`, which `v` mentions, is lifted out and
+// taken as a recursive global is: a constant `owner#let.f%n : (x1: T1) ->
+// .. -> (xk: Tk) -> T` over the locals `v` and `T` capture, closed under the
+// locals their types mention and in the order they were bound, and beside it
+// the definition `owner#let.f%n#body = \x1 .. xk => let f : T =
+// owner#let.f%n x1 .. xk in v`, which the kernel checks. The `let` is then
+// `let f : T = owner#let.f%n x1 .. xk`. A captured local needs a type the
+// elaboration states: a lambda parameter's, a `let`'s or a `&` field's,
+// which `Scope::types` keeps. One without, such as a pattern's binder, leaves
+// the definition named. The owner's level parameters are the constant's too,
+// and the owner is reported as checked assuming its recursion terminates.
+// See Note [Recursion assumed to terminate].
+
+// Note [Types nothing fixes]
+//
+// The checker may leave a variable unsolved where nothing fixes it: the
+// element type of `[]` in `is_empty []`, the result of an operation whose
+// continuation is dropped (`Exn.throw "x"; 100`), a slice size nothing reads.
+// The frontend's judgement holds at any instance of such a variable, so the
+// kernel may be given any closed type there. A definition the kernel refuses
+// for an argument it cannot infer, or whose elaboration meets a type the
+// checker left open, is elaborated again with each such variable closed: a
+// size is `0`, a type at level `n + 1` is `@Type n`, and any other type is
+// `@Unit`. The second elaboration is taken only when the kernel checks it,
+// because the checker's recorded types are not always zonked through every
+// path (a constructor in a struct update can keep a copy of a variable the
+// field's type solved, and a dependent field's size can be one the checker
+// does not relate to the pattern's binder), and closing such a variable
+// gives an ill-typed term.
+
+// Note [Operators solved by their result]
+//
+// The checker records at a binary or unary operator the type of its
+// application, not of the operator. So the `&` fields of `(++) : &{t: @Type,
+// d: ICat t} -> t -> t -> t` at `k true ++ k false` are read off by walking
+// the signature past its operands, `t` beside the application's type, and the
+// use is not ascribed that type. A field only an operand fixes is a `_`, as
+// before, and the kernel infers it from the operand.
+
+// Note [Fields only an instance fixes]
+//
+// A `&` type field that only an instance field's class mentions, as `e` in
+// `when : &{c t e: @Type, r: @Row, d: IToResult c t e} -> c -> (t -> <r> {})
+// -> <r> {}`, is not in the use's type, so walking the signature beside it
+// cannot find it, and the kernel infers no field under the instance it is
+// passed with. The checker keeps, for each use, the type
+// it required of the use's instance fields (`Checker::ctx_req`), `IToResult
+// (Opt @Int) @Int {}` there, a tuple for several, and each instance field's
+// written class is walked beside it.
+// See Note [Solutions read off the use's type].
+
 // Note [Sizes the normaliser equates]
 //
 // The frontend compares sizes by normalising them to polynomials (Z/2^64), so
@@ -706,6 +783,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             root,
             fresh: 0,
             hidden: HashMap::new(),
+            closing: false,
+            projected: None,
+            lifted: Default::default(),
         }
     }
 
@@ -777,7 +857,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         };
         self.state.insert(key, State::Busy);
         self.stack.push(key);
+        let closing = std::mem::replace(&mut self.closing, false);
         let done = self.elaborate(key, unit, item, span);
+        self.closing = closing;
         self.stack.pop();
         self.low.remove(&key);
         match &done {
@@ -799,7 +881,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     fn elaborate(&mut self, key: Key, unit: usize, item: &'a AstItem, span: Span) -> Out<Name> {
         let name = Self::kernel_name(key);
         let vars = std::rc::Rc::new(self.comp.units[unit].checker.sig_names(key.1));
-        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, levels: Default::default(), refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
+        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, levels: Default::default(), refined: false, labels: Vec::new(), row: None, statics: Vec::new(), types: Vec::new() };
         let hidden = match item {
             AstItem::Def { sig: Some(sig), .. } => self.hidden_args(key, *sig, &scope)?,
             _ => None,
@@ -825,52 +907,37 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 let own = unit == self.root;
                 let mut inner = scope.with(ctx_names.iter().copied());
                 inner.labels = labels;
-                let body_raw = match (item, self.ast().expr(*body)) {
-                    _ if key.0.as_str() == CORE && NAT_INSTANCES.iter().any(|(n, _)| *n == key.1.as_str()) => self.nat_instance(key, span),
-                    (_, Expr::Extern { .. } | Expr::Builtin) => Err("an extern".to_string()),
-                    // A type-level function's body is read as a type.
-                    (AstItem::Alias { params, ty: body_ty, .. }, _) => {
-                        let params = self.ast().slice(*params).to_vec();
-                        self.ty(*body_ty, &inner.with(params.iter().copied())).map(|b| {
-                            params.iter().rev().fold(b, |b, p| raw(RawKind::Lam(p.as_str().into(), None, Box::new(b)), span))
-                        })
-                    }
-                    _ => self.expr(*body, &inner),
+                let mut cur = &ty;
+                for n in &ctx_names {
+                    let RawKind::Pi(_, dom, cod) = &cur.kind else { break };
+                    inner.typed(&n.as_str().into(), dom);
+                    cur = cod;
+                }
+                let mut checked = match self.def_body(key, item, *body, &ctx_names, &inner, span) {
+                    Ok(b) => Ok(self.define(key, &name, b, &ty, &level_params, span)),
+                    Err(why) => Err(why),
                 };
-                let body_raw = body_raw
-                    .map(|b| ctx_names.iter().rev().fold(b, |b, n| raw(RawKind::Lam(n.as_str().into(), None, Box::new(b)), span)));
+                // See Note [Types nothing fixes].
+                let open = match &checked {
+                    Ok(Err(d)) => Self::cannot_infer(d),
+                    Err(why) => why == LEFT_OPEN,
+                    Ok(Ok(())) => false,
+                };
+                if open && !self.closing {
+                    self.closing = true;
+                    let closed = self.def_body(key, item, *body, &ctx_names, &inner, span);
+                    self.closing = false;
+                    if let Ok(b) = closed {
+                        if let Ok(()) = self.define(key, &name, b, &ty, &level_params, span) {
+                            checked = Ok(Ok(()));
+                        }
+                    }
+                }
                 self.pending.remove(&key);
                 let axiom = |ty: Raw| Item { name: name.clone(), span, level_params: level_params.clone(), ty, body: ItemBody::Axiom };
-                // See Note [Recursion assumed to terminate].
-                let body_name: Name = format!("{name}#body").into();
-                let body_item = |b: Raw| Item { name: body_name.clone(), span, level_params: level_params.clone(), ty: ty.clone(), body: ItemBody::Definition(b) };
-                let constant = self.assumed.contains_key(&key);
-                let why = match body_raw {
-                    Ok(b) => {
-                        let recursive = self.raw_mentions(&b, &name);
-                        let checked = if constant {
-                            self.emit(body_item(b.clone()))
-                        } else {
-                            let def = Item { name: name.clone(), span, level_params: level_params.clone(), ty: ty.clone(), body: ItemBody::Definition(b.clone()) };
-                            self.emit(def)
-                        };
-                        let Err(mut d) = checked else {
-                            if constant {
-                                self.assumed.insert(key, true);
-                            }
-                            return Ok(name);
-                        };
-                        if !constant && recursive && Self::is_recursion_error(&d, &name) {
-                            self.emit(axiom(ty.clone())).map_err(|d| self.type_rejected(key, d))?;
-                            self.assumed.insert(key, false);
-                            match self.emit(body_item(b)) {
-                                Ok(()) => {
-                                    self.assumed.insert(key, true);
-                                    return Ok(name);
-                                }
-                                Err(e) => d = e,
-                            }
-                        }
+                let why = match checked {
+                    Ok(Ok(())) => return Ok(name),
+                    Ok(Err(d)) => {
                         if Self::is_recursion_error(&d, &name) {
                             "recursion the kernel does not see as structural (#546)".to_string()
                         } else if Self::is_kernel_limit(&d) {
@@ -925,6 +992,56 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             AstItem::Effect { sig, .. } => self.effect(key, span, *sig, &scope),
             _ => unreachable!("only named items are indexed"),
         }
+    }
+
+    /// The body of definition `key`, `item`, under its `&` binders.
+    fn def_body(&mut self, key: Key, item: &'a AstItem, body: Aol<Expr>, ctx_names: &[StrId], inner: &Scope, span: Span) -> Out<Raw> {
+        let body_raw = match (item, self.ast().expr(body)) {
+            _ if key.0.as_str() == CORE && NAT_INSTANCES.iter().any(|(n, _)| *n == key.1.as_str()) => self.nat_instance(key, span),
+            (_, Expr::Extern { .. } | Expr::Builtin) => Err("an extern".to_string()),
+            // A type-level function's body is read as a type.
+            (AstItem::Alias { params, ty: body_ty, .. }, _) => {
+                let params = self.ast().slice(*params).to_vec();
+                self.ty(*body_ty, &inner.with(params.iter().copied()))
+                    .map(|b| params.iter().rev().fold(b, |b, p| raw(RawKind::Lam(p.as_str().into(), None, Box::new(b)), span)))
+            }
+            _ => self.expr(body, inner),
+        };
+        body_raw.map(|b| ctx_names.iter().rev().fold(b, |b, n| raw(RawKind::Lam(n.as_str().into(), None, Box::new(b)), span)))
+    }
+
+    /// Give definition `key`, named `name`, to the kernel with body `b`: as
+    /// itself, or, when it recurses other than structurally or is already a
+    /// constant, as the constant and `name#body` beside it.
+    /// See Note [Recursion assumed to terminate].
+    fn define(&mut self, key: Key, name: &Name, b: Raw, ty: &Raw, level_params: &[(Name, Span)], span: Span) -> Result<(), Diagnostic> {
+        let body_item = |b: Raw| Item { name: format!("{name}#body").into(), span, level_params: level_params.to_vec(), ty: ty.clone(), body: ItemBody::Definition(b) };
+        if self.assumed.contains_key(&key) {
+            self.emit(body_item(b))?;
+            self.assumed.insert(key, true);
+            return Ok(());
+        }
+        let recursive = self.raw_mentions(&b, name);
+        let def = Item { name: name.clone(), span, level_params: level_params.to_vec(), ty: ty.clone(), body: ItemBody::Definition(b.clone()) };
+        let d = match self.emit(def) {
+            Ok(()) => return Ok(()),
+            Err(d) => d,
+        };
+        if !recursive || !Self::is_recursion_error(&d, name) {
+            return Err(d);
+        }
+        let axiom = Item { name: name.clone(), span, level_params: level_params.to_vec(), ty: ty.clone(), body: ItemBody::Axiom };
+        self.emit(axiom)?;
+        self.assumed.insert(key, false);
+        self.emit(body_item(b))?;
+        self.assumed.insert(key, true);
+        Ok(())
+    }
+
+    /// Whether the kernel refused a definition for an argument it could not
+    /// infer.
+    fn cannot_infer(d: &Diagnostic) -> bool {
+        d.root().code == Code::TypeAnnotationRequired
     }
 
     /// Whether the kernel rejected definition `name` for calling itself other
@@ -1848,6 +1965,51 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
     }
 
+    /// Recursive `let f : ty = value`, lifted to a constant over the locals
+    /// it captures: the constant applied to them, which stands for `value`.
+    /// See Note [Recursive lets lifted].
+    fn lift_let(&mut self, f: &Name, ty: &Raw, value: Raw, scope: &Scope, span: Span) -> Out<Raw> {
+        let free = |r: &Raw, out: &mut Vec<Name>| {
+            walk_raw(r, &mut |r| {
+                if let RawKind::Var(n, _) = &r.kind {
+                    if n != f && scope.locals.iter().any(|(_, k)| k == n) && !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                }
+            });
+        };
+        let mut captured = Vec::new();
+        free(&value, &mut captured);
+        free(ty, &mut captured);
+        let mut i = 0;
+        while i < captured.len() {
+            let t = scope
+                .type_of_local(&captured[i])
+                .ok_or_else(|| format!("a recursive `let` that captures `{}`, whose type the elaboration does not state", captured[i]))?
+                .clone();
+            free(&t, &mut captured);
+            i += 1;
+        }
+        // In the order they were bound, so each type sees the locals it uses.
+        captured.sort_by_key(|n| scope.locals.iter().rposition(|(_, k)| k == n));
+        let tag = self.fresh();
+        let name: Name = format!("{}.{}#let.{f}{tag}", scope.owner.0, scope.owner.1).into();
+        let level_params = self.level_params.get(&scope.owner).cloned().unwrap_or_default();
+        let pi = captured.iter().rev().fold(ty.clone(), |cod, n| {
+            raw(RawKind::Pi(n.clone(), Box::new(scope.type_of_local(n).expect("typed above").clone()), Box::new(cod)), span)
+        });
+        let levels: Vec<LevelArg> = level_params.iter().map(|(l, _)| LevelArg { name: l.clone(), level: RawLevel::Name(l.clone(), span), span }).collect();
+        let applied = captured.iter().fold(raw(RawKind::Var(name.clone(), levels), span), |acc, n| app(acc, var(n, span)));
+        let body = raw(RawKind::Let(f.clone(), Some(Box::new(ty.clone())), Box::new(applied.clone()), Box::new(value)), span);
+        let body = captured.iter().rev().fold(body, |b, n| raw(RawKind::Lam(n.clone(), None, Box::new(b)), span));
+        let constant = Item { name: name.clone(), span, level_params: level_params.clone(), ty: pi.clone(), body: ItemBody::Axiom };
+        let body_item = Item { name: format!("{name}#body").into(), span, level_params, ty: pi, body: ItemBody::Definition(body) };
+        let lifted = self.emit(constant).and_then(|()| self.emit(body_item));
+        lifted.map_err(|d| format!("a recursive `let` the kernel does not check lifted: {}", d.root().msg))?;
+        self.lifted.insert(scope.owner);
+        Ok(applied)
+    }
+
     fn raw_mentions(&self, r: &Raw, name: &str) -> bool {
         let mut found = false;
         walk_raw(r, &mut |r| {
@@ -2041,6 +2203,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             labels: Vec::new(),
             row: None,
             statics: Vec::new(),
+            types: Vec::new(),
         };
         for (p, a) in params.iter().zip(args) {
             let value = self.ty(*a, scope)?;
@@ -2222,10 +2385,14 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 };
                 let mut inner = scope.clone();
                 let kernel = inner.bind(name);
-                let value = self.expr(binding.value, &inner)?;
+                if let Some(t) = &ann {
+                    inner.typed(&kernel, t);
+                }
+                let mut value = self.expr(binding.value, &inner)?;
                 self.remember_static(binding.value, &mut inner, scope);
                 if self.raw_mentions(&value, &kernel) {
-                    return Err("a recursive `let` (#546)".into());
+                    let ty = ann.as_deref().ok_or("a recursive `let` whose type the checker did not record")?;
+                    value = self.lift_let(&kernel, ty, value, scope, span)?;
                 }
                 let body = self.expr(*body, &inner)?;
                 Ok(raw(RawKind::Let(kernel, ann, Box::new(value), Box::new(body)), span))
@@ -2249,7 +2416,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 Ok(self.annotate(e, tuple, scope))
             }
             Expr::Field { record, name } => {
-                let r = self.expr(*record, scope)?;
+                let outer = self.projected.replace(*record);
+                let r = self.expr(*record, scope);
+                self.projected = outer;
+                let r = r?;
                 // A tuple written out is a pair only against a type.
                 let r = if matches!(self.ast().expr(*record), Expr::Tuple(_)) { self.annotate(*record, r, scope) } else { r };
                 match name.as_str().parse::<usize>() {
@@ -2546,14 +2716,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             _ => var(&kname, span),
         };
         let unified = profile.iter().any(|(_, s)| *s == Solved::Unified);
+        // The checker's type at an operator is its application's, so the
+        // walk starts past the operands. See Note [Operators solved by their result].
+        let operands = match self.ast().expr(site) {
+            Expr::Var { .. } => Some(0),
+            Expr::UnOp { .. } => Some(1),
+            Expr::BinOp { .. } => Some(2),
+            _ => None,
+        };
         // A call of the definition itself stays bare, for the kernel to see
-        // as structural recursion.
-        let solving = unified && key != scope.owner && matches!(self.ast().expr(site), Expr::Var { .. });
-        let (solutions, record_rows) = if solving { self.solutions(key, site, &profile, scope) } else { Default::default() };
+        // as structural recursion, unless a field is read off it.
+        let solving = unified && (key != scope.owner || self.projected == Some(site)) && operands.is_some();
+        let operands = operands.unwrap_or(0);
+        let (solutions, record_rows) = if solving { self.solutions(key, site, operands, &profile, scope) } else { Default::default() };
         let applied = self.with_ctx(head, &profile, &solutions, ctx, scope, span)?;
         // What the walk did not reach, the checker's type for the reference
-        // fixes (an operator's type is that of its application).
-        if !solving {
+        // fixes.
+        if !solving || operands > 0 {
             return Ok(applied);
         }
         // See Note [Records as nested pairs].
@@ -2571,7 +2750,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// See Note [Solutions read off the use's type].
     /// Also each record row field solved, with the names of the fields it
     /// stands for.
-    fn solutions(&mut self, key: Key, site: Aol<Expr>, profile: &[(StrId, Solved)], scope: &Scope) -> (HashMap<StrId, Raw>, HashMap<StrId, Vec<StrId>>) {
+    /// With `operands`, `site` is an operator applied to that many, and its
+    /// type is the result's.
+    fn solutions(&mut self, key: Key, site: Aol<Expr>, operands: usize, profile: &[(StrId, Solved)], scope: &Scope) -> (HashMap<StrId, Raw>, HashMap<StrId, Vec<StrId>>) {
         let mut out = HashMap::new();
         let mut record_rows = HashMap::new();
         let Some(&(_, AstItem::Def { sig: Some(sig), .. } | AstItem::Alias { sig, .. }, _)) = self.index.get(&key) else { return (out, record_rows) };
@@ -2579,14 +2760,38 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let wanted: Vec<StrId> = profile.iter().filter(|(_, s)| *s == Solved::Unified).map(|(n, _)| *n).collect();
         let mut found: Vec<(StrId, Type)> = Vec::new();
         let mut rows: Vec<WalkedRow> = Vec::new();
-        self.walk_solutions(*sig, t, &wanted, scope, &mut found, &mut rows);
+        let mut written = *sig;
+        for _ in 0..operands {
+            match self.ast().ty(written) {
+                Ty::Arrow { to, .. } => written = *to,
+                _ => return (out, record_rows),
+            }
+        }
+        self.walk_solutions(written, t, &wanted, scope, &mut found, &mut rows);
+        // See Note [Fields only an instance fixes].
+        let checker = self.comp.units[scope.unit].checker;
+        if let Some(req) = checker.ctx_req(site).filter(|_| wanted.iter().any(|w| !found.iter().any(|(n, _)| n == w))) {
+            let instances: Vec<Aol<Ty>> = self.ast().ctx_params.get(*sig).map_or_else(Vec::new, |f| {
+                self.ast().slice(*f).iter().filter(|f| profile.iter().any(|(n, s)| *n == f.name && *s == Solved::Instance)).map(|f| f.ty).collect()
+            });
+            let parts = match (instances.len(), checker.types().node(req)) {
+                (1, _) => vec![req],
+                (_, TypeNode::Tuple(items)) => checker.types().items(items),
+                _ => Vec::new(),
+            };
+            if parts.len() == instances.len() {
+                for (field, part) in instances.into_iter().zip(parts) {
+                    self.walk_solutions(field, part, &wanted, scope, &mut found, &mut Vec::new());
+                }
+            }
+        }
         for (name, t) in found {
             if let (false, Ok(r)) = (out.contains_key(&name), self.frontend_type(t, scope)) {
                 out.insert(name, r);
             }
         }
         // See Note [Effect arguments left to inference].
-        if let Some(h) = self.hidden.get(&key).cloned() {
+        if let Some(h) = self.hidden.get(&key).cloned().filter(|_| operands == 0) {
             let mut args = Vec::new();
             self.walk_hidden(&h, h.ty, t, scope, &mut args);
             for (name, t) in args {
@@ -2878,27 +3083,38 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             ("@transp", 5) => Primitive::Transp,
             ("@cast", 4) => Primitive::Cast,
             ("@cast", 1) => {
-                // A cast checked against its target records no type at its
-                // head, only at its operand and at itself.
-                let checker = self.comp.units[scope.unit].checker;
-                let (from, to) = match checker.expr_ty(head).map(|t| checker.types().node(t)) {
-                    Some(TypeNode::Arrow(from, to, _)) => (from, to),
-                    _ => (
-                        checker.expr_ty(args[0]).ok_or("an integer cast whose operand the checker did not type")?,
-                        checker.expr_ty(site).ok_or("an integer cast the checker did not type")?,
-                    ),
-                };
-                if let TypeNode::Var(_) = checker.types().node(from) {
-                    return Err("an integer cast of an operand whose type the checker left open".into());
-                }
-                let ty = raw(RawKind::Pi("_".into(), Box::new(self.frontend_type(from, scope)?), Box::new(self.frontend_type(to, scope)?)), span);
-                let cast = self.postulate(&format!("@cast {} -> {}", checker.show(from), checker.show(to)), ty, span)?;
+                let cast = self.int_cast(site, head, args[0], scope, span)?;
                 return Ok(Some(app(cast, self.expr(args[0], scope)?)));
             }
             _ => return Ok(None),
         };
         let args = args.iter().map(|a| self.expr(*a, scope)).collect::<Out<Vec<_>>>()?;
         Ok(Some(raw(RawKind::Prim(prim, args), span)))
+    }
+
+    /// Whether `head` applied to `args` is the integer cast `@cast x`.
+    fn is_int_cast(&self, head: Aol<Expr>, args: &[Aol<Expr>], scope: &Scope) -> bool {
+        args.len() == 1 && matches!(self.ast().expr(head), Expr::Var { module: None, name } if name.as_str() == "@cast" && !scope.is_local(*name))
+    }
+
+    /// The integer cast `@cast` at `site`, of `operand`: a postulate from the
+    /// checker's type for the operand to the one it casts to.
+    fn int_cast(&mut self, site: Aol<Expr>, head: Aol<Expr>, operand: Aol<Expr>, scope: &Scope, span: Span) -> Out<Raw> {
+        // A cast checked against its target records no type at its head,
+        // only at its operand and at itself.
+        let checker = self.comp.units[scope.unit].checker;
+        let (from, to) = match checker.expr_ty(head).map(|t| checker.types().node(t)) {
+            Some(TypeNode::Arrow(from, to, _)) => (from, to),
+            _ => (
+                checker.expr_ty(operand).ok_or("an integer cast whose operand the checker did not type")?,
+                checker.expr_ty(site).ok_or("an integer cast the checker did not type")?,
+            ),
+        };
+        if let TypeNode::Var(_) = checker.types().node(from) {
+            return Err("an integer cast of an operand whose type the checker left open".into());
+        }
+        let ty = raw(RawKind::Pi("_".into(), Box::new(self.frontend_type(from, scope)?), Box::new(self.frontend_type(to, scope)?)), span);
+        self.postulate(&format!("@cast {} -> {}", checker.show(from), checker.show(to)), ty, span)
     }
 
     /// The machine type the checker gave literal `e`, unless it is the
@@ -2961,7 +3177,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         match types.node(t) {
             TypeNode::Var(id) => match scope.vars.get(&id) {
                 Some(name) if scope.is_local(StrId::intern(name)) => Ok(var(name, span)),
-                _ => Err("a type the checker left open".into()),
+                // See Note [Types nothing fixes].
+                _ if self.closing => self.closed_default(id, scope, span),
+                _ => Err(LEFT_OPEN.into()),
             },
             TypeNode::Con(name) if name.as_str() == "{}" => self.unit_type(span),
             // The checker's spine for `@Tensor n a`.
@@ -3000,6 +3218,25 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Sigma("_".into(), Box::new(t), Box::new(acc)), span)))
             }
             _ => Err("a type the kernel cannot state yet".into()),
+        }
+    }
+
+    /// The closed type the elaboration puts for checker variable `id`, which
+    /// nothing in the definition fixes: `0` for a size, and for a type the
+    /// least one at its level, `@Unit` at level 1 and `@Type n` at `n + 1`.
+    /// See Note [Types nothing fixes].
+    fn closed_default(&mut self, id: VarId, scope: &Scope, span: Span) -> Out<Raw> {
+        let checker = self.comp.units[scope.unit].checker;
+        if checker.is_size_var(id) {
+            return Ok(raw(RawKind::Nat(0), span));
+        }
+        let level = checker.var_level(id).and_then(|l| match checker.types().node(l) {
+            TypeNode::Nat(n) => Some(n),
+            _ => None,
+        });
+        match level {
+            Some(n) if n > 1 => Ok(sort(u32::try_from(n - 1).map_err(|_| "a universe too large")?, span)),
+            _ => self.unit_type(span),
         }
     }
 
@@ -3253,15 +3490,21 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 Some(t) if !self.written_hole(t) => Some(Box::new(self.ty(t, &inner)?)),
                 _ => inferred.and_then(|t| self.frontend_type(t, &inner).ok()).map(Box::new),
             };
-            anns.push(ann);
             match self.binder(p.pat) {
-                Ok(name) => names.push(inner.bind(name)),
+                Ok(name) => {
+                    let kernel = inner.bind(name);
+                    if let Some(t) = &ann {
+                        inner.typed(&kernel, t);
+                    }
+                    names.push(kernel);
+                }
                 Err(_) => {
                     let name = self.fresh();
                     apart.push((name.clone(), p.pat));
                     names.push(name);
                 }
             }
+            anns.push(ann);
         }
         // See Note [Effectful code as computations].
         let rows = self.arrow_rows(site, params.len(), &inner)?;

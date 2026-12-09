@@ -415,6 +415,10 @@ impl<'a> Elab<'_, 'a, '_> {
         match self.ast().expr(e) {
             Expr::App(..) => {
                 let (head, args) = self.spine(e);
+                if self.is_int_cast(head, &args, scope) {
+                    let x = self.value(args[0], scope, bound)?;
+                    return Ok(Step::Value(app(self.int_cast(e, head, args[0], scope, span)?, x)));
+                }
                 self.call(head, &args, scope, bound)
             }
             Expr::BinOp { op, lhs, rhs } if op.as_str() == "|>" || op.as_str() == "<|" => {
@@ -562,6 +566,9 @@ impl<'a> Elab<'_, 'a, '_> {
         match self.ast().expr(e) {
             Expr::App(..) => {
                 let (head, args) = self.spine(e);
+                if self.is_int_cast(head, &args, scope) {
+                    return self.effectful(args[0], scope);
+                }
                 match self.arrows(head, &args, scope) {
                     Some(arrows) => arrows.iter().any(|(_, _, row)| performs(*row)) || self.effectful(head, scope) || any(&args),
                     None => true,
@@ -785,7 +792,7 @@ impl<'a> Elab<'_, 'a, '_> {
     fn effect_scope(&mut self, key: Key, tag: &str) -> Out<(Scope, Vec<(Name, Raw)>, Vec<Name>)> {
         let (unit, sig, _) = self.effect_decl(key).ok_or("an effect")?;
         let vars = Rc::new(self.comp.units[unit].checker.sig_names(key.1));
-        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, levels: Default::default(), refined: false, labels: Vec::new(), row: None, statics: Vec::new() };
+        let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, levels: Default::default(), refined: false, labels: Vec::new(), row: None, statics: Vec::new(), types: Vec::new() };
         let mut params = Vec::new();
         let mut cur = sig;
         let span = self.ty_span(sig);

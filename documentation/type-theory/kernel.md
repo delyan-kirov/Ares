@@ -126,9 +126,20 @@ decided:
 - A `&{..}` field is an explicit binder. At a use, a type, size or row
   field is what the checker solved it to, read off the use's type against
   the callee's written signature, else a `_`; the use is ascribed its type
-  too: `(cons @Int 2 : @Int -> Vec @Int 2 -> Vec @Int 3)`. An instance
+  too: `(cons @Int 2 : @Int -> Vec @Int 2 -> Vec @Int 3)`. At an operator
+  the checker's type is its application's, so the walk starts past the
+  operands, and a field only an instance's class mentions, `e` in
+  `when : &{c t e: @Type, .., d: IToResult c t e} -> ..`, is read off the
+  type the checker required of the instance at that use. An instance
   field is the instance the checker resolved, and a blessed interface
   (`.[i]`, `1.2i`) its field.
+- A variable the checker leaves unsolved because nothing fixes it, the
+  element type of `[]` in `is_empty []` or the result of an operation
+  whose continuation is dropped, may be any closed type. A definition the
+  kernel refuses for an argument it cannot infer, or whose elaboration
+  meets such a variable, is elaborated again with each one closed: a size
+  is `0`, a type `@Unit`, or `@Type n` at level `n + 1`. That elaboration
+  is kept only when the kernel checks it.
 - A union is an inductive type, its constructors' `&` fields leading their
   fields; a struct is a one-constructor inductive with a projection `D.f` per
   field, so `e.f` is `D.f ps e`. A match is the kernel's match, lowered to the
@@ -216,8 +227,10 @@ decided:
   constant at its type, and its body is checked against that type with the
   constant in scope. Of definitions that recurse through each other, the
   one used while its body is being elaborated is the constant and the rest
-  are ordinary definitions. `ares check --kernel` prints such a definition
-  as checked, assuming its recursion terminates.
+  are ordinary definitions. A recursive local `let` is lifted to such a
+  constant, over the locals its value and type capture, each at the type
+  the elaboration states for it. `ares check --kernel` prints such a
+  definition as checked, assuming its recursion terminates.
 - Levels are the checker's. A frontend level is 1 or more and a kernel
   level 0 or more, so a frontend level variable `v` is the kernel's
   `v + 1` over a level parameter: each level variable a definition's type
@@ -249,9 +262,9 @@ annotation now waits for the parameter's type, so the parameter is the
 struct it meets, not a record bridged to it. `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2550 definitions
-in full, about 130 of them assuming their recursion terminates, and names
-about 360. The re-check has found two frontend gaps so
+Over the examples and the library the kernel checks about 2630 definitions
+in full, about 150 of them assuming their recursion terminates, and names
+about 300. The re-check has found two frontend gaps so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
 index of a family at a bare `@Type` that took a type at any level, which
 the frontend now refuses. Next: the constraints between levels, the other

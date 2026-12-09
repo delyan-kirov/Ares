@@ -2614,9 +2614,7 @@ impl<'a> Checker<'a> {
         match self.match_overload(candidates, args, result) {
             Match::Unique(idx) => {
                 let cand = candidates[idx].clone();
-                self.apply_overload(cand.ty, args, result)?;
-                let module = candidates[idx].module;
-                self.record_call(site, module);
+                self.choose_overload(site, &cand, args, result)?;
                 Ok(result)
             }
             // In a lenient expansion round the matching overload may be injected
@@ -2681,9 +2679,7 @@ impl<'a> Checker<'a> {
                 match self.match_overload(&p.candidates, &p.args, p.result) {
                     Match::Unique(idx) => {
                         let cand = p.candidates[idx].clone();
-                        self.apply_overload(cand.ty, &p.args, p.result)?;
-                        let module = p.candidates[idx].module;
-                        self.record_call(p.site, module);
+                        self.choose_overload(p.site, &cand, &p.args, p.result)?;
                         progress = true;
                     }
                     // Lenient round: a still-unmatched overload may be satisfied by
@@ -2766,10 +2762,8 @@ impl<'a> Checker<'a> {
             }
             if pinned {
                 if let Match::Unique(idx) = self.match_overload(&p.candidates, &p.args, p.result) {
-                    let cand_ty = p.candidates[idx].ty;
-                    self.apply_overload(cand_ty, &p.args, p.result)?;
-                    let module = p.candidates[idx].module;
-                    self.record_call(p.site, module);
+                    let cand = p.candidates[idx].clone();
+                    self.choose_overload(p.site, &cand, &p.args, p.result)?;
                     progress = true;
                     continue;
                 }
@@ -2794,8 +2788,22 @@ impl<'a> Checker<'a> {
         d
     }
 
-    pub(super) fn apply_overload(&mut self, candidate: Type, args: &[Type], result: Type) -> Result<()> {
-        let mut f = self.unifier.instantiate(candidate);
+    /// Apply candidate `cand`, the one the arguments select at `site`, and
+    /// record its module and its type there.
+    fn choose_overload(&mut self, site: Option<Aol<Expr>>, cand: &Cand, args: &[Type], result: Type) -> Result<()> {
+        let f = self.apply_overload(cand.ty, args, result)?;
+        self.record_call(site, cand.module);
+        if let Some(site) = site {
+            self.record_expr_type(site, f);
+        }
+        Ok(())
+    }
+
+    /// Unify `candidate`, instantiated, with a function from `args` to
+    /// `result`, and return it instantiated.
+    pub(super) fn apply_overload(&mut self, candidate: Type, args: &[Type], result: Type) -> Result<Type> {
+        let instantiated = self.unifier.instantiate(candidate);
+        let mut f = instantiated;
         for a in args {
             let next = self.unifier.fresh();
             let eff = self.unifier.fresh();
@@ -2807,7 +2815,8 @@ impl<'a> Checker<'a> {
             self.unifier.subrow(eff, amb, "in an overloaded application")?;
             f = next;
         }
-        self.unifier.unify(f, result, "in an overloaded application")
+        self.unifier.unify(f, result, "in an overloaded application")?;
+        Ok(instantiated)
     }
 }
 
