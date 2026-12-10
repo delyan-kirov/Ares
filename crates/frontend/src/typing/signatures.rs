@@ -174,19 +174,36 @@ impl<'a> Checker<'a> {
     /// nothing binds is reported unbound, and the first other error met is
     /// the result.
     pub(super) fn written_reporting(&mut self, e: Aol<Expr>, size: bool) -> Result<Type> {
+        self.reporting(|c, tvars| {
+            let t = match size {
+                true => c.size_ty_of_ast(Written::Expr(e), tvars),
+                false => c.elaborate(Written::Expr(e), tvars),
+            };
+            c.mark_sizes(t);
+            Some(t)
+        })
+    }
+
+    /// Elaborate an expression standing where an effect label is expected,
+    /// as [`Checker::written_reporting`] does a type: what an explicit
+    /// `&{.l = e}` argument gives a field `l: @Effect`.
+    pub(super) fn label_reporting(&mut self, e: Aol<Expr>, span: Span) -> Result<(Type, Type)> {
+        self.reporting(|c, tvars| c.label_of(Written::Expr(e), span, tvars))
+    }
+
+    /// Run `elaborate` under the scope's variables, reporting the names
+    /// nothing binds; the first other error met is the result.
+    fn reporting<T>(&mut self, elaborate: impl FnOnce(&mut Self, &mut HashMap<StrId, Type>) -> Option<T>) -> Result<T> {
         let mut tvars = self.scoped_tvars.clone();
         let outer = self.unknown_type.take();
         let saved = std::mem::replace(&mut self.free_names, FreeNames::Report);
-        let t = match size {
-            true => self.size_ty_of_ast(Written::Expr(e), &mut tvars),
-            false => self.elaborate(Written::Expr(e), &mut tvars),
-        };
+        let t = elaborate(self, &mut tvars);
         self.free_names = saved;
-        self.mark_sizes(t);
         self.report_unbound(None);
-        match std::mem::replace(&mut self.unknown_type, outer) {
-            Some(d) => Err(d),
-            None => Ok(t),
+        match (std::mem::replace(&mut self.unknown_type, outer), t) {
+            (Some(d), _) => Err(d),
+            (None, Some(t)) => Ok(t),
+            (None, None) => unreachable!("an elaboration that gives nothing defers its error"),
         }
     }
 }
@@ -262,7 +279,19 @@ impl<'a> Checker<'a> {
             _ => self.unifier.fresh(),
         };
         tvars.insert(name, t);
-        if self.free_names == FreeNames::Report {
+        if self.free_names == FreeNames::Report && self.checking_def.is_some() && self.scopes[0].contains_key(&name) {
+            let what = match kind {
+                ParamKind::Type => "a type",
+                ParamKind::Nat => "a size",
+                ParamKind::Row => "a row",
+                ParamKind::Effect => "an effect",
+            };
+            let mut d = diag!(Code::TypeMismatch, span.unwrap_or(Span::at(0)), 0, "`{name}` is a value, not {what}");
+            if kind == ParamKind::Type {
+                d = d.with_note("a type is a type name, a type-level function applied to its arguments, or a size");
+            }
+            self.defer_type_error(d);
+        } else if self.free_names == FreeNames::Report {
             self.unbound.push(Unbound { name, span, ty: t, row: kind == ParamKind::Row });
         }
         t
@@ -385,9 +414,10 @@ impl<'a> Checker<'a> {
             })
             .collect();
         let fields = ctx_fields(&names);
-        let binder = match sig {
-            Some(s) => Binder::Signature(self.ctx_insertion(s, &fields)),
-            None => Binder::Body,
+        let binder = match (sig, self.checking_def.zip(self.checking_sig)) {
+            (Some(s), _) => Binder::Signature(self.ctx_insertion(s, &fields)),
+            (None, Some((def, s))) => Binder::Body(Some((def, self.ctx_insertion(s, &fields)))),
+            (None, None) => Binder::Body(None),
         };
         let d = unbound_names(&names, binder);
         self.errors.push(d);
@@ -395,7 +425,7 @@ impl<'a> Checker<'a> {
 
     /// The edit adding `fields` to the `&` that opens `sig`, or a new one
     /// in front of it.
-    fn ctx_insertion(&self, sig: Aol<Ty>, fields: &[String]) -> Option<Edit> {
+    fn ctx_insertion(&self, sig: Aol<Ty>, fields: &[String]) -> CtxEdit {
         let mut bound: Vec<UseField> = Vec::new();
         for map in [&self.ast.level_params, &self.ast.ctx_params] {
             if let Some(fs) = map.get(sig) {
@@ -404,11 +434,11 @@ impl<'a> Checker<'a> {
         }
         let leading = bound.iter().filter(|f| f.before == 0).map(|f| f.span.end).max();
         match leading {
-            Some(end) => Some(Edit::new(Span::at(end), format!(", {}", fields.join(", ")))),
-            None => {
-                let start = self.ast.ty_span(sig)?.start;
-                Some(Edit::new(Span::at(start), format!("&{{{}}} -> ", fields.join(", "))))
-            }
+            Some(end) => CtxEdit { extends: true, edit: Some(Edit::new(Span::at(end), format!(", {}", fields.join(", ")))) },
+            None => CtxEdit {
+                extends: false,
+                edit: self.ast.ty_span(sig).map(|s| Edit::new(Span::at(s.start), format!("&{{{}}} -> ", fields.join(", ")))),
+            },
         }
     }
 
@@ -569,57 +599,47 @@ impl<'a> Checker<'a> {
     /// The size a `@Nat` constant unfolds to, glued to its name so errors
     /// show it as written. Only what conversion can decide unfolds: a literal,
     /// another constant, and `+`/`*` of them. See Note [Glued aliases].
-    fn nat_const(&mut self, name: StrId, span: Option<Span>) -> Type {
+    pub(super) fn nat_const(&mut self, name: StrId, span: Option<Span>) -> Result<Type> {
+        if self.unfolding.contains(&name) {
+            return Err(diag!(Code::TypeCycle, Span::at(0), 0, "the size `{name}` unfolds to itself"));
+        }
         let body = self.nat_consts[&name];
-        let mut visiting = vec![name];
-        let value = match self.size_of_expr(body, &mut visiting) {
-            Ok(v) => v,
-            Err(what) => {
-                let d = match what {
-                    SizeError::Cycle => diag!(
-                        Code::TypeCycle, span.unwrap_or(Span::at(0)), 0,
-                        "the size `{name}` unfolds to itself"
-                    ),
-                    SizeError::Term(at) => dependent_only(self.ast.expr_span(at).or(span), UNEVALUATED_SIZE)
-                        .with_note(format!("`{name}` stands in a type, so the checker evaluates its definition")),
-                };
-                self.defer_type_error(d);
-                return self.unifier.fresh_nat();
-            }
-        };
-        self.unifier.types.alias(name, Vec::new(), value)
+        let outer = self.unknown_type.take();
+        self.unfolding.push(name);
+        let value = self.size_ty_of_ast(Written::Expr(body), &mut HashMap::new());
+        self.unfolding.pop();
+        match std::mem::replace(&mut self.unknown_type, outer) {
+            Some(d) if self.unfolding.is_empty() => Err(d.fill_span(span.unwrap_or(Span::at(0)))),
+            Some(d) => Err(d),
+            None => Ok(self.unifier.types.alias(name, Vec::new(), value)),
+        }
     }
 
-    /// Evaluate a `@Nat` constant's body to a size.
-    pub(super) fn size_of_expr(&mut self, e: Aol<Expr>, visiting: &mut Vec<StrId>) -> std::result::Result<Type, SizeError> {
-        match self.node(e) {
-            Expr::Int(n) if *n >= 0 => Ok(self.unifier.types.add(TypeNode::Nat(*n as u64))),
-            // A `let` of a size at the use site, never inside a constant's body.
-            // Rule [Frontend-Let-Transparent]
-            Expr::Var { module: None, name } if visiting.is_empty() && self.let_size(*name).is_some() => {
-                Ok(self.let_size(*name).expect("guarded"))
+    /// A `@Nat` constant's body, which conversion evaluates: a literal,
+    /// another constant, or `+`/`*` of them.
+    fn const_size_of_ast(&mut self, ty: Written, span: Option<Span>, tvars: &mut HashMap<StrId, Type>) -> Type {
+        match self.shape(ty) {
+            Shape::Nat(n) => self.unifier.types.add(TypeNode::Nat(n)),
+            Shape::Var(name) if self.nat_consts.contains_key(&name) => self.nat_const(name, span).unwrap_or_else(|d| {
+                self.defer_type_error(d);
+                self.unifier.fresh_nat()
+            }),
+            Shape::SizeAdd(a, b) => {
+                let (x, y) = (self.size_ty_of_ast(a, tvars), self.size_ty_of_ast(b, tvars));
+                self.unifier.types.add(TypeNode::NatAdd(x, y))
             }
-            Expr::Var { module: None, name } if self.nat_consts.contains_key(name) => {
-                let name = *name;
-                if visiting.contains(&name) {
-                    return Err(SizeError::Cycle);
+            Shape::SizeMul(a, b) => {
+                let (x, y) = (self.size_ty_of_ast(a, tvars), self.size_ty_of_ast(b, tvars));
+                self.unifier.types.add(TypeNode::NatMul(x, y))
+            }
+            _ => {
+                let mut d = dependent_only(span, UNEVALUATED_SIZE);
+                if let Some(outer) = self.unfolding.first() {
+                    d = d.with_note(format!("`{outer}` stands in a type, so the checker evaluates its definition"));
                 }
-                visiting.push(name);
-                let v = self.size_of_expr(self.nat_consts[&name], visiting)?;
-                visiting.pop();
-                Ok(v)
+                self.defer_type_error(d);
+                self.unifier.fresh_nat()
             }
-            // A `@Nat` field or `(n: @Nat)` parameter in scope holds its size.
-            Expr::Var { module: None, name } if self.lookup(*name).and_then(|t| self.size_of_req(t)).is_some() => {
-                let t = self.lookup(*name).expect("looked up");
-                Ok(self.size_of_req(t).expect("a size field"))
-            }
-            Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*") => {
-                let (add, lhs, rhs) = (op.as_str() == "+", *lhs, *rhs);
-                let (a, b) = (self.size_of_expr(lhs, visiting)?, self.size_of_expr(rhs, visiting)?);
-                Ok(self.unifier.types.add(if add { TypeNode::NatAdd(a, b) } else { TypeNode::NatMul(a, b) }))
-            }
-            _ => Err(SizeError::Term(e)),
         }
     }
 
@@ -870,31 +890,10 @@ impl<'a> Checker<'a> {
                 tails.push(self.unifier.fresh());
                 continue;
             }
-            let name = entry.name;
-            if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) {
-                if let Some(l) = self.label_var_of(name, entry, tvars) {
-                    let args = self.unifier.label_args(l);
-                    labels.push((l, args));
-                }
-                continue;
+            let args: Vec<Written> = ast.slice(entry.args).iter().map(|&a| a.into()).collect();
+            if let Some(label) = self.label_of_name(entry.name, &args, entry.span, foreign, tvars) {
+                labels.push(label);
             }
-            if self.aliases.contains_key(&name) {
-                self.defer_type_error(diag!(
-                    Code::TypeMismatch, entry.span, 0,
-                    "type alias `{name}` is not an effect";
-                    help: "an effect row names effects; a set of them is a `@Code` global \
-                           spliced as `<!name>`"
-                ));
-                continue;
-            }
-            if !foreign {
-                if let Some(d) = self.not_an_effect(name, entry.span) {
-                    self.defer_type_error(d);
-                    continue;
-                }
-            }
-            let args = self.effect_label_args(name, ast.slice(entry.args), entry.span, tvars);
-            labels.push((self.unifier.types.con_id(name), args));
         }
         let mut row = match tails.split_first() {
             None => self.unifier.types.row_empty(),
@@ -913,52 +912,81 @@ impl<'a> Checker<'a> {
         row
     }
 
-    /// The label variable a lowercase row entry `name` names: one of kind
+    /// The label variable a lowercase label `name` names: one of kind
     /// `@Effect` the signature binds, or a new one reported unbound. `None`,
-    /// with the error deferred, for a variable of another kind. The parser
-    /// gives a label variable no arguments. See Note [Effect label variables].
-    fn label_var_of(&mut self, name: StrId, entry: &RowEntry, tvars: &mut HashMap<StrId, Type>) -> Option<Type> {
+    /// with the error deferred, for a variable of another kind.
+    /// See Note [Effect label variables].
+    fn label_var_of(&mut self, name: StrId, span: Span, tvars: &mut HashMap<StrId, Type>) -> Option<Type> {
         match tvars.get(&name).copied() {
             Some(l) if self.unifier.is_label(l) => Some(l),
             Some(t) => {
                 let what = if self.unifier.is_size_var(t) { "a size" } else { "a row or a type" };
                 self.defer_type_error(diag!(
-                    Code::TypeMismatch, entry.span, 0,
+                    Code::TypeMismatch, span, 0,
                     "`{name}` is {what}, not an effect";
                     note: "a row's entries are effects; a variable standing for one is bound `{name}: @Effect`"
                 ));
                 None
             }
-            None => Some(self.free_name(name, Some(entry.span), tvars, ParamKind::Effect)),
+            None => Some(self.free_name(name, Some(span), tvars, ParamKind::Effect)),
         }
     }
 
-    /// An expression read as an effect label and its arguments: an effect
-    /// applied to types (`State @Int`), or a label variable in scope. What an
-    /// explicit `&{.l = State}` gives a field `l: @Effect`.
-    pub(super) fn label_of_expr(&mut self, e: Aol<Expr>, span: Span) -> Result<(Type, Type)> {
-        let mut args = Vec::new();
-        let mut head = e;
-        while let Expr::App(f, a) = *self.node(head) {
-            args.push(a);
-            head = f;
+    /// An effect label `name` applied to `args`, and the arguments its row
+    /// entry carries: a declared effect, or a label variable in scope. `None`,
+    /// with the error deferred, for anything else. A `foreign` label, one an
+    /// import's declarations wrote, may name effects this module does not see.
+    fn label_of_name(
+        &mut self,
+        name: StrId,
+        args: &[Written],
+        span: Span,
+        foreign: bool,
+        tvars: &mut HashMap<StrId, Type>,
+    ) -> Option<(Type, Type)> {
+        if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) {
+            if !args.is_empty() {
+                self.defer_type_error(diag!(
+                    Code::TypeMismatch, span, 0,
+                    "an effect variable takes no arguments";
+                    note: "a variable of kind `@Effect` stands for a whole effect, its arguments included"
+                ));
+                return None;
+            }
+            let l = self.label_var_of(name, span, tvars)?;
+            return Some((l, self.unifier.label_args(l)));
         }
-        args.reverse();
-        let Some(name) = self.type_name_of_expr(head) else {
-            return Err(diag!(Code::TypeMismatch, span, 0, "an effect is named, as in `State` or `State @Int`"));
-        };
-        if !name.as_str().starts_with(|c: char| c.is_ascii_uppercase() || c == '@') {
-            return match self.scoped_tvars.get(&name).copied() {
-                Some(l) if args.is_empty() && self.unifier.is_label(l) => Ok((l, self.unifier.label_args(l))),
-                _ => Err(diag!(Code::TypeMismatch, span, 0, "`{name}` is not an effect")),
-            };
+        if self.aliases.contains_key(&name) {
+            self.defer_type_error(diag!(
+                Code::TypeMismatch, span, 0,
+                "type alias `{name}` is not an effect";
+                help: "an effect row names effects; a set of them is a `@Code` global \
+                       spliced as `<!name>`"
+            ));
+            return None;
         }
-        if let Some(d) = self.not_an_effect(name, span) {
-            return Err(d);
+        if !foreign {
+            if let Some(d) = self.not_an_effect(name, span) {
+                self.defer_type_error(d);
+                return None;
+            }
         }
-        let tys = args.into_iter().map(|a| self.expr_as_type(a)).collect::<Result<Vec<_>>>()?;
+        let tys: Vec<Type> = args.iter().map(|&a| self.elaborate(a, tvars)).collect();
         let args = self.effect_label_tys(name, tys, span);
-        Ok((self.unifier.types.con_id(name), args))
+        Some((self.unifier.types.con_id(name), args))
+    }
+
+    /// An effect label written as an expression, and its arguments: what an
+    /// explicit `&{.l = State @Int}` gives a field `l: @Effect`.
+    fn label_of(&mut self, at: Written, span: Span, tvars: &mut HashMap<StrId, Type>) -> Option<(Type, Type)> {
+        let (head, args) = self.written_spine(at);
+        match self.shape(head) {
+            Shape::Con { name, .. } | Shape::Var(name) => self.label_of_name(name, &args, span, false, tvars),
+            _ => {
+                self.defer_type_error(diag!(Code::TypeMismatch, span, 0, "an effect is named, as in `State` or `State @Int`"));
+                None
+            }
+        }
     }
 
     /// Why the row label `name` is not an effect: it is a type, or nothing
@@ -981,22 +1009,6 @@ impl<'a> Checker<'a> {
             Some(n) => d.with_fix(format!("did you mean `{n}`?"), vec![Edit::new(span, n)], Applicability::MaybeIncorrect),
             None => d.with_note("an effect is declared `$ Name : @Effect = op : Type, ...` here or in an imported module"),
         })
-    }
-
-    /// The type arguments of effect label `name` written with `args`. Omitted
-    /// arguments of a parameterized effect are fresh variables, except inside
-    /// that effect's own declaration, where they are its parameters. A label
-    /// whose effect is not visible here keeps what was written, or matches any
-    /// arguments when nothing was.
-    pub(super) fn effect_label_args(
-        &mut self,
-        name: StrId,
-        args: &[Aol<Ty>],
-        span: Span,
-        tvars: &mut HashMap<StrId, Type>,
-    ) -> Type {
-        let tys: Vec<Type> = args.iter().map(|&a| self.ty_of_ast(a, tvars)).collect();
-        self.effect_label_tys(name, tys, span)
     }
 
     /// The row arguments of the effect `name` given the elaborated `tys`,
@@ -1064,13 +1076,18 @@ impl<'a> Checker<'a> {
     pub(super) fn size_ty_of_ast(&mut self, ty: Written, tvars: &mut HashMap<StrId, Type>) -> Type {
         let ty = self.written(ty);
         let span = self.written_span(ty);
+        if !self.unfolding.is_empty() {
+            return self.const_size_of_ast(ty, span, tvars);
+        }
         match self.shape(ty) {
             Shape::Nat(n) => self.unifier.types.add(TypeNode::Nat(n)),
             // Rule [Frontend-Let-Transparent]
             Shape::Var(name) if matches!(self.let_bound(name, tvars), Some(propositions::Static::Size(_))) => {
                 self.let_bound(name, tvars).expect("guarded").ty()
             }
-            Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => self.nat_const(name, span),
+            Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => {
+                self.const_size_of_ast(ty, span, tvars)
+            }
             // A `@Nat` field or `(n: @Nat)` parameter in scope holds its size.
             Shape::Var(name) if !tvars.contains_key(&name) && self.lookup_local(name).and_then(|t| self.size_of_req(t)).is_some() => {
                 let t = self.lookup_local(name).expect("looked up");
@@ -1229,58 +1246,40 @@ impl<'a> Checker<'a> {
         self.unifier.types.con(name)
     }
 
-    /// Elaborate the level of `@Type l`: a number, a level `tvars` binds, a
-    /// level plus a number, or `@max a b`. See Note [Level parameters].
-    fn level_of_ast(&mut self, ty: Written, tvars: &HashMap<StrId, Type>) -> Type {
+    /// Elaborate a level: a number, a level `tvars` binds, a level plus a
+    /// number, or `@max a b`. The level of `@Type l`, of an explicit
+    /// `&{.u = l}` argument and of the sides of a level constraint.
+    /// See Note [Level parameters].
+    pub(super) fn level_of_ast(&mut self, ty: Written, tvars: &HashMap<StrId, Type>) -> Result<Type> {
         let is_max = |c: &Self, t: Written| matches!(c.shape(t), Shape::Con { module: None, name } if name.as_str() == "@max");
         let span = self.written_span(ty).unwrap_or(Span::at(0));
+        let bad = || diag!(Code::TypeMismatch, span, 0, "a level is a number, a level name, `l + n` or `@max a b`");
         match self.shape(ty) {
             Shape::Nat(n) => match u32::try_from(n) {
-                Ok(n) => self.unifier.types.add(TypeNode::Level(n)),
-                Err(_) => {
-                    self.defer_type_error(diag!(
-                        Code::TypeMismatch, span, 0,
-                        "the level {n} is too large";
-                        note: "a level is below 2^32"
-                    ));
-                    self.unifier.fresh()
-                }
+                Ok(n) => Ok(self.unifier.types.add(TypeNode::Level(n))),
+                Err(_) => Err(diag!(
+                    Code::TypeMismatch, span, 0,
+                    "the level {n} is too large";
+                    note: "a level is below 2^32"
+                )),
             },
-            Shape::Var(name) => {
-                match tvars.get(&name) {
-                    Some(&l) if self.level_names.contains(&l) => l,
-                    _ => {
-                        let d = self.unbound_level(name, span, tvars);
-                        self.defer_type_error(d);
-                        self.unifier.fresh()
-                    }
-                }
-            }
+            Shape::Var(name) => match tvars.get(&name) {
+                Some(&l) if self.level_names.contains(&l) => Ok(l),
+                _ => Err(self.unbound_level(name, span, tvars)),
+            },
             Shape::SizeAdd(l, k) => {
-                let l = self.level_of_ast(l, tvars);
+                let l = self.level_of_ast(l, tvars)?;
                 match self.shape(k) {
-                    Shape::Nat(k) if u32::try_from(k).is_ok() => self.unifier.types.add(TypeNode::LevelAdd(l, k as u32)),
-                    _ => {
-                        self.defer_type_error(diag!(
-                            Code::TypeMismatch, span, 0,
-                            "a level is a number, a level name, `l + n` or `@max a b`"
-                        ));
-                        self.unifier.fresh()
-                    }
+                    Shape::Nat(k) if u32::try_from(k).is_ok() => Ok(self.unifier.types.add(TypeNode::LevelAdd(l, k as u32))),
+                    _ => Err(bad()),
                 }
             }
             Shape::App(f, b) if matches!(self.shape(f), Shape::App(m, _) if is_max(self, m)) => {
                 let Shape::App(_, a) = self.shape(f) else { unreachable!("matched above") };
-                let (a, b) = (self.level_of_ast(a, tvars), self.level_of_ast(b, tvars));
-                self.unifier.types.add(TypeNode::LevelMax(a, b))
+                let (a, b) = (self.level_of_ast(a, tvars)?, self.level_of_ast(b, tvars)?);
+                Ok(self.unifier.types.add(TypeNode::LevelMax(a, b)))
             }
-            _ => {
-                self.defer_type_error(diag!(
-                    Code::TypeMismatch, span, 0,
-                    "a level is a number, a level name, `l + n` or `@max a b`"
-                ));
-                self.unifier.fresh()
-            }
+            _ => Err(bad()),
         }
     }
 
@@ -1329,14 +1328,19 @@ impl<'a> Checker<'a> {
             // definition's scheme generalises. See Note [Universe levels].
             Shape::Con { module: None, name } if name.as_str() == ty::UNIVERSE => self.unifier.fresh_universe(),
             Shape::App(head, level) if matches!(self.shape(head), Shape::Con { module: None, name } if name.as_str() == ty::UNIVERSE) => {
-                let level = self.level_of_ast(level, tvars);
+                let level = self.level_of_ast(level, tvars).unwrap_or_else(|d| {
+                    self.defer_type_error(d);
+                    self.unifier.fresh()
+                });
                 self.unifier.types.universe(level)
             }
             Shape::Con { .. } => {
                 self.check_type_arity(ty, true);
                 self.con_of_ast(ty)
             }
-            Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => self.nat_const(name, span),
+            Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => {
+                self.const_size_of_ast(ty, span, tvars)
+            }
             Shape::Var(name) if tvars.get(&name).is_some_and(|t| self.level_names.contains(t)) => {
                 self.defer_type_error(diag!(
                     Code::TypeMismatch, span.unwrap_or(Span::at(0)), 0,
@@ -1506,13 +1510,6 @@ impl<'a> Checker<'a> {
 /// constants, `+` and `*`; anything else waits for the elaborator of #406.
 const UNEVALUATED_SIZE: &str = "a size other than literals, size variables, `@Nat` constants, `+` and `*`";
 
-/// Why a `@Nat` constant does not unfold to a size.
-pub(super) enum SizeError {
-    Cycle,
-    /// A subterm conversion cannot evaluate (a call, a negative literal).
-    Term(Aol<Expr>),
-}
-
 /// The `name: @Kind` fields that bind `names` in a `&`.
 pub(super) fn ctx_fields(names: &[(StrId, Option<Span>, ParamKind)]) -> Vec<String> {
     names.iter().map(|(n, _, k)| format!("{n}: {}", k.written())).collect()
@@ -1522,11 +1519,19 @@ pub(super) fn ctx_fields(names: &[(StrId, Option<Span>, ParamKind)]) -> Vec<Stri
 /// that binds them there if one can be made.
 pub(super) enum Binder {
     /// A global's or effect operation's signature, whose leading `&` takes them.
-    Signature(Option<Edit>),
+    Signature(CtxEdit),
     /// A constructor's `&`.
-    Constructor(Option<Edit>),
-    /// An annotation inside a body: the enclosing definition's signature.
-    Body,
+    Constructor(CtxEdit),
+    /// An annotation inside a body: the signature of the enclosing definition,
+    /// by name, when there is one.
+    Body(Option<(StrId, CtxEdit)>),
+}
+
+/// The edit binding names in a `&`: one that `extends` the `&` already
+/// opening the signature, or one that adds a `&` in front of it.
+pub(super) struct CtxEdit {
+    pub(super) extends: bool,
+    pub(super) edit: Option<Edit>,
 }
 
 /// The error for type variables nothing binds, `names` in order of first use,
@@ -1552,18 +1557,23 @@ pub(super) fn unbound_names(names: &[(StrId, Option<Span>, ParamKind)], binder: 
             d = d.with_label(*span, "");
         }
     }
-    let (whose, edit) = match binder {
-        Binder::Signature(edit) => ("signature", edit),
-        Binder::Constructor(edit) => ("constructor", edit),
-        Binder::Body => {
-            return d.with_help(format!(
-                "bind {shown} in the enclosing definition's `&`, or write `_` for a type left to inference"
-            ))
-        }
+    let (whose, ctx, applicability) = match binder {
+        Binder::Signature(ctx) => ("the signature".to_string(), ctx, Applicability::MachineApplicable),
+        Binder::Constructor(ctx) => ("the constructor".to_string(), ctx, Applicability::MachineApplicable),
+        Binder::Body(Some((def, ctx))) => (format!("the signature of `{def}`"), ctx, Applicability::MaybeIncorrect),
+        Binder::Body(None) => return d.with_help("write `_` for a type left to inference"),
     };
-    let fix = format!("bind {shown} in the {whose}'s `&`");
-    match edit {
-        Some(edit) => d.with_fix(fix, vec![edit], Applicability::MachineApplicable),
+    let fix = match ctx.extends {
+        true => format!("bind {shown} in the `&` opening {whose}"),
+        false => format!("bind {shown} in a new `&` opening {whose}"),
+    };
+    d = match ctx.edit {
+        Some(edit) => d.with_fix(fix, vec![edit], applicability),
         None => d.with_help(format!("{fix}: `&{{{}}} -> ...`", fields.join(", "))),
+    };
+    let inferable = names.iter().any(|(_, _, k)| matches!(k, ParamKind::Type | ParamKind::Nat));
+    match applicability {
+        Applicability::MaybeIncorrect if inferable => d.with_help("or write `_` for a type left to inference"),
+        _ => d,
     }
 }

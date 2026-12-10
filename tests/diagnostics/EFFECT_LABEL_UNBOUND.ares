@@ -4,3 +4,7 @@ $ Ask : @Effect = ask : {} -> @Int,
 
 # A lowercase entry of a row is a variable of kind `@Effect`, bound in `&`.
 $ m : ({} -> <q, Ask> @Int) -> @Int = \_ => 1  #~ error[TYPE_UNBOUND]: `q` is not bound
+
+# So is a lowercase effect in an explicit `&` argument (#630).
+$ run : &{l: @Effect} -> ({} -> <l> @Int) -> <l> @Int = \g => g {}
+$ a : {} -> <Ask> @Int = run &{.l = r} (\_ => 1)  #~ error[TYPE_UNBOUND]: `r` is not bound

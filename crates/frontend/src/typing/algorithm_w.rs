@@ -72,7 +72,7 @@ impl<'a> Checker<'a> {
             let outer = std::mem::take(&mut self.opaque_vars);
             self.var_names.insert(def.name, tvars.iter().map(|(n, t)| (*t, *n)).collect());
             let scoped = std::mem::replace(&mut self.scoped_tvars, tvars.clone());
-            let checking = self.checking_def.replace(def.name);
+            let checking = (self.checking_def.replace(def.name), self.checking_sig.replace(sig));
             self.bind_size_fields(def.name, sig, def.body, &tvars);
             let against = match ctx {
                 Some(ctx) if !foreign => {
@@ -83,7 +83,7 @@ impl<'a> Checker<'a> {
             };
             let r = self.check(def.body, against).map_err(|d| self.sig_bound_mismatch(def, sig).unwrap_or(d));
             self.leave_scope();
-            self.checking_def = checking;
+            (self.checking_def, self.checking_sig) = checking;
             self.scoped_tvars = scoped;
             let opaque = std::mem::replace(&mut self.opaque_vars, outer);
             self.current_sig = saved_sig;

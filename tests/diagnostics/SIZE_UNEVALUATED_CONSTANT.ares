@@ -1,0 +1,8 @@
+$ @mod SIZE_UNEVALUATED_CONSTANT
+
+# A `@Nat` constant given as a size unfolds as one in a type does: what its
+# body computes with a function stays unevaluated (#630).
+$ double : @Nat -> @Nat = \n => n * 2
+$ count : @Nat = double 1  #~ error[UNSUPPORTED]: a size other than literals, size variables
+$ first : &{n: @Nat} -> @Tensor n @Int -> @Int = \_ => 0
+$ w : @Int = first &{.n = count} [1, 2]

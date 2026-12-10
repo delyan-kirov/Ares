@@ -124,16 +124,6 @@ impl<'a> Checker<'a> {
         self.written_reporting(e, false)
     }
 
-    /// The name an expression gives a type or an effect: `T`, `M.T`, or a
-    /// lowercase global that computes one.
-    pub(super) fn type_name_of_expr(&self, e: Aol<Expr>) -> Option<StrId> {
-        match *self.node(e) {
-            Expr::Var { name, .. } => Some(name),
-            Expr::Variant { module: None, ty: Some(_), tag, fields } if self.ast.slice(fields).is_empty() => Some(tag),
-            _ => None,
-        }
-    }
-
     /// An expression read as a size: a literal, a size in scope (a `@Nat`
     /// field, parameter or transparent `let`), a `@Nat` constant, or `+` and
     /// `*` of sizes.

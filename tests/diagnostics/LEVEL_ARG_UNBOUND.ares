@@ -1,0 +1,7 @@
+$ @mod LEVEL_ARG_UNBOUND
+
+# A level an explicit `&` argument gives reads as a level in a signature
+# does: a name there is one the enclosing signature binds (#630).
+$ size : &{u: @l} -> (t: @Type u) -> @Int = 0
+$ d : @Int = size &{.u = w} @Int  #~ error[TYPE_UNBOUND]: the level `w` is not bound
+$ e : @Int = size &{.u = 1 + w} @Int  #~ error[TYPE_MISMATCH]: a level is a number, a level name, `l + n` or `@max a b`

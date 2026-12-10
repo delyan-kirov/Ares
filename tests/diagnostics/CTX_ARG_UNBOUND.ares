@@ -6,3 +6,7 @@ $ first : &{t: @Type} -> t -> t -> t = \x _ => x
 $ ident : (t: @Type) -> t -> t = \x => x
 $ a : @Int = first &{.t = elem} 1 2  #~ error[TYPE_UNBOUND]: `elem` is not bound
 $ b : @Int = ident elem 1  #~ error[TYPE_UNBOUND]: `elem` is not bound
+
+# A lowercase global standing for a type is a value, not a variable (#630).
+$ same : &{t: @Type} -> t -> t = \x => x
+$ c : @Int = first &{.t = same} 1 2  #~ error[TYPE_MISMATCH]: `same` is a value, not a type

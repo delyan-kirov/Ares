@@ -281,11 +281,7 @@ impl<'a> Checker<'a> {
                 .with_note(format!("the checker evaluates what a type compares, and `{name}` is known only at run time")));
         }
         if self.nat_consts.contains_key(&name) {
-            let mut visiting = Vec::new();
-            return match self.size_of_expr(e, &mut visiting) {
-                Ok(t) => Ok(Static::Size(t)),
-                Err(_) => Err(not_evaluated(span)),
-            };
+            return Ok(Static::Size(self.nat_const(name, span)?));
         }
         match name.as_str() {
             ty::TRUE => return Ok(Static::Bool(self.unifier.types.bool_lit(true))),
@@ -413,15 +409,6 @@ impl<'a> Checker<'a> {
             return None;
         }
         self.lookup_local(name).and_then(|t| self.let_statics.get(&t).copied())
-    }
-
-    /// The size a `let`-bound local `name` holds, as after `let n = 3`.
-    // Rule [Frontend-Let-Transparent]
-    pub(super) fn let_size(&self, name: StrId) -> Option<Type> {
-        match self.lookup_local(name).and_then(|t| self.let_statics.get(&t)) {
-            Some(Static::Size(t)) => Some(*t),
-            _ => None,
-        }
     }
 
     /// Remember the value of `let name = value` for the types in its body,
