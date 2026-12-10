@@ -349,13 +349,17 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let written = self.ast.ty_span(f.ty).unwrap_or(f.span);
+            let shown = self.ast.ty_source(f.ty).unwrap_or_else(|| ty::UNIVERSE.to_string());
+            let mut d = diag!(
+                Code::TypeMismatch, f.span, 0,
+                "`{}` is a `{shown}`, but the signature uses it as a size", f.name
+            );
+            if shown != ty::UNIVERSE {
+                d = d.with_note(format!("`{shown}` stands for `{}`", ty::UNIVERSE));
+            }
             self.errors.push(
-                diag!(
-                    Code::TypeMismatch, f.span, 0,
-                    "`{}` is a `@Type`, but the signature uses it as a size", f.name;
-                    note: "a size is a `@Nat`"
-                )
-                .with_fix(format!("make `{}` a `@Nat`", f.name), vec![Edit::new(written, "@Nat")], Applicability::MachineApplicable),
+                d.with_note("a size is a `@Nat`")
+                    .with_fix(format!("make `{}` a `@Nat`", f.name), vec![Edit::new(written, "@Nat")], Applicability::MachineApplicable),
             );
         }
     }
@@ -413,6 +417,13 @@ impl<'a> Checker<'a> {
     /// an effect.
     pub(super) fn check_ctx_fields(&mut self, sig: Aol<Ty>, labels: bool) {
         for f in self.sort_fields(sig) {
+            // A sort written through a type-level global, `n: Size`, is
+            // elaborated for its own errors: a `@Type` field's is already.
+            let bare = matches!(self.ast.ty(f.ty), Ty::Con { module: None, name } if name.as_str().starts_with('@'));
+            if !bare && self.kind_of_ast(f.ty) != Some(ParamKind::Type) {
+                let mut tvars = self.level_tvars(sig);
+                self.ty_of_ast(f.ty, &mut tvars);
+            }
             if self.kind_of_ast(f.ty).is_some() {
                 continue;
             }
@@ -780,7 +791,9 @@ impl<'a> Checker<'a> {
         }
         // An argument is elaborated before the body shows where it lands, so a
         // variable passed to a size parameter (`Matrix m n a`) is marked `Nat` here.
+        let outer = std::mem::replace(&mut self.in_type_global, true);
         let expanded = self.ty_of_ast(body, &mut sub);
+        self.in_type_global = outer;
         self.unifier.note_tensor_sizes(expanded);
         if args.len() != params.len() {
             return Some(expanded);
@@ -1197,7 +1210,8 @@ impl<'a> Checker<'a> {
         let Shape::Con { name, .. } = self.shape(ty) else {
             unreachable!("con_of_ast on a non-constructor");
         };
-        if !self.is_known_type(name) && self.unknown_type.is_none() {
+        let sort = self.in_type_global && matches!(name.as_str(), "@Row" | "@Effect");
+        if !sort && !self.is_known_type(name) && self.unknown_type.is_none() {
             let mut d = match self.effect_arity.contains_key(&name) || BUILTIN_EFFECTS.contains(&name.as_str()) {
                 true => diag!(
                     Code::TypeMismatch, Span::at(0), 0,

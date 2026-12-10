@@ -479,6 +479,43 @@ impl Unifier {
         }
     }
 
+    /// The level variables `ty` mentions: those of its universes and of its
+    /// type and label variables' levels.
+    pub fn level_vars(&self, ty: Type, out: &mut HashSet<VarId>) {
+        if let Some(l) = self.types.universe_level(self.resolve(ty)) {
+            self.collect_vars(l, out);
+            return;
+        }
+        match self.head(ty) {
+            TypeNode::Var(id) => {
+                if let Some(l) = self.var_level(id) {
+                    self.collect_vars(l, out);
+                }
+                if let Some(&args) = self.label_args.get(&id) {
+                    self.level_vars(args, out);
+                }
+            }
+            TypeNode::Level(_) | TypeNode::LevelAdd(..) | TypeNode::LevelMax(..) => self.collect_vars(ty, out),
+            TypeNode::App(a, b) | TypeNode::RowField(_, a, b) => {
+                self.level_vars(a, out);
+                self.level_vars(b, out);
+            }
+            TypeNode::Arrow(a, b, c) | TypeNode::RowExtend(a, b, c) => {
+                self.level_vars(a, out);
+                self.level_vars(b, out);
+                self.level_vars(c, out);
+            }
+            TypeNode::Tuple(items) => {
+                for t in self.types.items(items) {
+                    self.level_vars(t, out);
+                }
+            }
+            TypeNode::Record(row) => self.level_vars(row, out),
+            TypeNode::Con(_) | TypeNode::Nat(_) | TypeNode::NatAdd(..) | TypeNode::NatMul(..) | TypeNode::RowEmpty => {}
+            TypeNode::Alias(..) => unreachable!("`head` looks through aliases"),
+        }
+    }
+
     /// Drop the constraints added since `mark`, once settled for a
     /// declaration that has no scheme to keep them. Settling happens between
     /// definitions, never inside a trial, so it leaves no undo entry.

@@ -358,7 +358,13 @@ of a field's type decides how it is solved. The checker reads that sort with
 the type-level globals at the type's head unfolded (#590), so after
 `$ Ty : @Type 2 = @Type`, a field `t: Ty` is a type variable, and a class or
 proposition written through a type-level function is still an instance field
-or a precondition. A lowercase name in a type is whatever is in scope: a `&` field, a
+or a precondition. A global applied to arguments unfolds with its parameters
+bound to them, so after `$ Pick : (s: @Type 1) -> @Type 1 = s`, a field
+`n: Pick @Nat` is a size. The body of a type-level global may name `@Row`
+and `@Effect`, which are in `@Type 1`: after `$ Fields : @Type 1 = @Row`,
+`r: Fields` is a row variable. A field's type is checked as written, and
+errors about it name it as written (`n: Ty`), with what it stands for in a
+note (#630). A lowercase name in a type is whatever is in scope: a `&` field, a
 `(t: @Type)` parameter, or a global (3.10). A name nothing binds is a
 `TYPE_UNBOUND` error whose fix adds it to the signature's `&`, with the kind
 its uses give it. A field the signature uses as a size is a `@Nat`.
@@ -577,6 +583,14 @@ What the body needs of a `&` variable's level binds every use, also when
 the variable appears only in the `&`: with `$ countt : &{t: @Type} ->
 {} -> @Int = count t` for a `count` that takes a `(t: @Type 1)`, the use
 `countt &{.t = @Type 1} {}` is a universe error (#613).
+
+Inside its own recursive group a definition is polymorphic in its types but
+not in its levels, as Lean's mutual definitions are in their universe
+parameters: a recursive use, with or without an explicit `&`, meets the
+bounds the body puts on the signature's levels. With `count` as above,
+`$ rec : &{t: @Type} -> @Int -> @Int = \n => if n == 0 => count t else rec
+&{.t = @Type 1} (n - 1)` is a universe error, and `rec &{.t = @Int} (n - 1)`
+is not. Uses outside the group choose the levels afresh (#630).
 
 Without an `if`, the constraints between named levels are inferred as for a
 bare `@Type`. An `if` ending the `&` states them exactly: `<`, `<=`, `>`,

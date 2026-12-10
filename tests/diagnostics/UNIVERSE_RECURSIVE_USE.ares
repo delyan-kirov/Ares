@@ -1,0 +1,13 @@
+$ @mod UNIVERSE_RECURSIVE_USE
+
+# A use inside the definition's own component meets the level bounds its
+# body puts on the signature (#630): `rec` passes `t` where `@Type 1` is
+# wanted, so it may not recurse at `@Type 1`, whether the type is a `&`
+# field the exposed type does not mention or an explicit parameter, and
+# neither may a sibling of its group.
+$ count : (t: @Type 1) -> @Int = 0
+$ fine : &{t: @Type} -> @Int -> @Int = \n => if n == 0 => count t else fine &{.t = @Int} (n - 1)
+$ rec : &{t: @Type} -> @Int -> @Int = \n => if n == 0 => count t else rec &{.t = @Type 1} (n - 1)  #~ error[TYPE_MISMATCH]: universe level mismatch
+$ param : (t: @Type) -> @Int -> @Int = \n => if n == 0 => count t else param (@Type 1) (n - 1)  #~ error[TYPE_MISMATCH]: universe level mismatch
+$ ping : &{t: @Type} -> @Int -> @Int = \n => if n == 0 => count t else pong &{.t = @Type 1} (n - 1)  #~ error[TYPE_MISMATCH]: universe level mismatch
+$ pong : &{t: @Type} -> @Int -> @Int = \n => ping &{.t = t} n

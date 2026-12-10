@@ -64,6 +64,10 @@ impl<'a> Checker<'a> {
                 exposed,
                 &format!("against the signature of `{}`", def.name),
             )?;
+            // See Note [Recursive uses share levels].
+            if let Some(&scheme) = self.rec_schemes.get(&sig) {
+                self.meet_ctx_scheme(scheme, sig, exposed, &tvars, def.name)?;
+            }
             let saved_sig = self.current_sig.replace(sig_ty);
             let outer = std::mem::take(&mut self.opaque_vars);
             self.var_names.insert(def.name, tvars.iter().map(|(n, t)| (*t, *n)).collect());

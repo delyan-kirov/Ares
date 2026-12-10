@@ -12,12 +12,29 @@ $ @import ARESxALGO
 # Globals standing for sorts.
 $ Ty : @Type 2 = @Type
 $ Size : @Type 1 = @Nat
+$ Fields : @Type 1 = @Row
+$ One : @Type 1 = @Effect
+
+# A global applied to arguments reads on through them: `Pick Size` is a
+# size, `Of (@Type 2)` a type at level 2.
+$ Pick : (s: @Type 1) -> @Type 1 = s
+$ Of : (s: @Type 3) -> @Type 3 = s
 
 $ ident : &{ t: Ty } -> t -> t = \x => x
 
 $ size_of : &{ n: Size, a: Ty } -> @Tensor n a -> @Nat = \_ => n
 
 $ apply : &{ a b: Ty, e: @Row } -> (a -> <e> b) -> a -> <e> b = \f x => f x
+
+$ width : &{ n: Pick Size } -> @Tensor n @Int -> @Nat = \_ => n
+
+$ get_x : &{ r: Fields } -> { x: @Int | r } -> @Int = \p => p.x
+
+$ Ask : @Effect = ask : {} -> @Int,
+
+$ run_ask : &{ l: One } -> ({} -> <l> @Int) -> @Int = \_ => 0
+
+$ big : &{ a: Of (@Type 2) } -> @Int = 1
 
 # A class reached through a type-level function is still an instance field.
 $ OrdOf : @Type -> @Type = \t => IOrd t
@@ -50,6 +67,14 @@ $ test : @Int =
         6
     else if pred &{ .n = 3 } != 2 =>
         7
+    else if width v != 3 =>
+        8
+    else if get_x { .x = 9, .y = 1 } != 9 =>
+        9
+    else if run_ask &{ .l = Ask } (\_ => 1) != 0 =>
+        10
+    else if big &{ .a = @Type 1 } != 1 =>
+        11
     else
         0
 $ !assert (test == 0) "CTX_SORTS: a check failed"

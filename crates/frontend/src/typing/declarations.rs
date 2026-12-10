@@ -694,7 +694,9 @@ impl<'a> Checker<'a> {
                 cur = to;
             }
             let result = self.ty_of_ast(cur, &mut tvars.clone());
+            let outer = std::mem::replace(&mut self.in_type_global, true);
             let body = self.ty_of_ast(ty, &mut tvars);
+            self.in_type_global = outer;
             let body_error = std::mem::replace(&mut self.unknown_type, saved);
             let span = self.ast.ty_span(ty).or(at.name).unwrap_or(at.full);
             let equated = match self.unifier.types.universe_level(self.unifier.resolve(result)) {

@@ -43,8 +43,10 @@ type is the arrow without the context, so `to_string 1` is a complete call.
 The sort is read by the checker, with the type-level globals at the head of
 the field's type unfolded (#590): after `$ Ty : @Type 2 = @Type`, `t: Ty` is
 solved by unification, and `d: OrdOf t` with `$ OrdOf : @Type -> @Type = \t =>
-IOrd t` is an instance field. The parser files every field but the levels
-together, in the order written.
+IOrd t` is an instance field. A global may stand for a sort,
+`$ Fields : @Type 1 = @Row` included, and one applied to arguments reads on
+through them (#630). The parser files every field but the levels together,
+in the order written.
 
 `@Class` is an elaborator sort. Past the search a dictionary is a record, so the
 kernel sees `@Type`: no kernel rule, ledger row or Lean change goes with it.
