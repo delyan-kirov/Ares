@@ -1272,10 +1272,9 @@ impl<'a> Checker<'a> {
             // A type where a value stands is a value of `@Type`, as in
             // `f (@Int -> @Int)`. It is elaborated like an annotation, so an
             // unknown name in it is reported the same way.
-            Expr::Type(t) => {
-                let t = *t;
+            Expr::Arrow { .. } | Expr::RecordType { .. } => {
                 let mut tvars = self.scoped_tvars.clone();
-                let ty = self.ty_reporting(t, &mut tvars, None);
+                let ty = self.ty_reporting(Written::Expr(e), &mut tvars, None);
                 self.type_terms.insert(e);
                 Ok(self.universe_holding(ty))
             }

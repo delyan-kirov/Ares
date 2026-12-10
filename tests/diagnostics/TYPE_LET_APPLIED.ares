@@ -1,0 +1,5 @@
+$ @mod TYPE_LET_APPLIED
+
+# A name a `let` binds in a type stands for its value as a whole (#630).
+$ pair : @Type -> @Type = \t => {t, t}
+$ Head : @Type = let f = pair in f @Int  #~ error[TYPE_MISMATCH]: `f` names a type with `let`, and is applied to arguments here

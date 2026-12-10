@@ -560,7 +560,45 @@ impl<'a> Walk<'a> {
                     self.expr(value);
                 }
             }
-            Expr::Type(ty) => self.ty(ty),
+            Expr::Arrow { .. } | Expr::RecordType { .. } => self.type_expr(e),
+        }
+    }
+
+    /// An expression in type position, its names read as [`Walk::ty`] reads
+    /// them: a capitalized name is a type, a lowercase one a type variable.
+    fn type_expr(&mut self, e: Aol<Expr>) {
+        let span = self.ast.expr_span(e);
+        match self.ast.expr(e).clone() {
+            Expr::Var { module: None, name } if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) => {}
+            Expr::Var { module: None, name } => self.type_name(name, span),
+            Expr::Var { module: Some(m), .. } => self.qualified(m, span),
+            Expr::Variant { module: None, ty: Some(m), fields, .. } if self.ast.slice(fields).is_empty() => self.qualified(m, span),
+            Expr::App(a, b) => {
+                self.type_expr(a);
+                self.type_expr(b);
+            }
+            Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*") => {
+                self.type_expr(lhs);
+                self.type_expr(rhs);
+            }
+            Expr::Tuple(items) => {
+                for t in self.ast.slice(items).to_vec() {
+                    self.type_expr(t);
+                }
+            }
+            Expr::Arrow { from, effect, to, .. } => {
+                self.type_expr(from);
+                if let Some(row) = effect {
+                    self.row(&row);
+                }
+                self.type_expr(to);
+            }
+            Expr::RecordType { fields, .. } => {
+                for f in self.ast.slice(fields).to_vec() {
+                    self.type_expr(f.ty);
+                }
+            }
+            _ => self.expr(e),
         }
     }
 

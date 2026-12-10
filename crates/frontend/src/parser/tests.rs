@@ -1027,7 +1027,7 @@ fn types_are_expressions() {
     let p = prog("$ @mod M\n$ f = \\x => g &{.u = 1} (x -> x)");
     let Expr::Lambda { body, .. } = p.ast.expr(only_def_body(&p)) else { panic!("expected a lambda") };
     let Expr::App(head, arrow) = p.ast.expr(*body) else { panic!("expected an application") };
-    assert!(matches!(p.ast.expr(*arrow), Expr::Type(_)));
+    assert!(matches!(p.ast.expr(*arrow), Expr::Arrow { .. }));
     let Expr::App(_, levels) = p.ast.expr(*head) else { panic!("expected an application") };
     assert!(matches!(p.ast.expr(*levels), Expr::CtxArg(_)));
 }

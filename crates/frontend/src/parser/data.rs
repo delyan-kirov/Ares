@@ -42,6 +42,7 @@ pub struct Ast {
     field_decls: Store<FieldDecl>,
     entry_splices: Store<EntrySplice>,
     rec_fields: Store<RecField>,
+    record_type_fields: Store<RecordTypeField>,
     field_inits: Store<FieldInit>,
     field_pats: Store<FieldPat>,
     payload_fields: Store<PayloadField>,
@@ -78,6 +79,8 @@ pub struct Ast {
     pub pat_spans: SecondaryMap<Pattern, Span>,
     /// Source span of the name of each named-parameter arrow `(x: A) -> B`.
     pub binder_spans: SecondaryMap<Ty, Span>,
+    /// The same for an arrow read as an expression, [`Expr::Arrow`].
+    pub arrow_binder_spans: SecondaryMap<Expr, Span>,
     /// A definition body's lambda whose leading parameters the parser added for
     /// its signature (the instance fields and the parameters the signature binds),
     /// with how many: the written ones follow.
@@ -112,6 +115,7 @@ sliced! {
     FieldDecl => field_decls,
     EntrySplice => entry_splices,
     RecField => rec_fields,
+    RecordTypeField => record_type_fields,
     FieldInit => field_inits,
     FieldPat => field_pats,
     PayloadField => payload_fields,
@@ -173,38 +177,6 @@ impl Ast {
     }
     pub fn pat(&self, id: Aol<Pattern>) -> &Pattern {
         self.pats.lookup(id)
-    }
-
-    /// The first place `ty` names the type variable `name`. A `Ty::Term` is
-    /// not looked into.
-    pub fn ty_mention(&self, ty: Aol<Ty>, name: StrId) -> Option<Aol<Ty>> {
-        let row_mentions = |row: &Option<EffectRow>| row.as_ref().is_some_and(|row| row.tail == Some(name));
-        match self.ty(ty) {
-            Ty::Var(v) if *v == name => Some(ty),
-            Ty::Var(_) | Ty::Con { .. } | Ty::Nat(_) | Ty::Unit | Ty::MetaE(_) | Ty::Term(_) => None,
-            Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) | Ty::App(a, b) => {
-                self.ty_mention(*a, name).or_else(|| self.ty_mention(*b, name))
-            }
-            Ty::Sized { size, elem } => self.ty_mention(*size, name).or_else(|| self.ty_mention(*elem, name)),
-            Ty::Arrow { from, effect, to, .. } => {
-                if row_mentions(effect) {
-                    return Some(ty);
-                }
-                let args: Vec<Aol<Ty>> = effect.as_ref().map_or_else(Vec::new, |row| {
-                    self.slice(row.entries).iter().flat_map(|e| self.slice(e.args).to_vec()).collect()
-                });
-                self.ty_mention(*from, name)
-                    .or_else(|| self.ty_mention(*to, name))
-                    .or_else(|| args.into_iter().find_map(|a| self.ty_mention(a, name)))
-            }
-            Ty::Tuple(items) => self.slice(*items).iter().find_map(|t| self.ty_mention(*t, name)),
-            Ty::Record { fields, tail } => {
-                if *tail == Some(name) {
-                    return Some(ty);
-                }
-                self.slice(*fields).iter().find_map(|f| self.ty_mention(f.ty, name))
-            }
-        }
     }
 
     /// A declared type rendered back to source that parses as the same type, or
@@ -284,7 +256,6 @@ impl Ast {
             ),
             Expr::Int(n) => n.to_string(),
             Expr::Var { module: None, name } => name.to_string(),
-            Expr::Type(t) => self.ty_src(*t, if prec > 2 { 2 } else { 0 })?,
             _ => return None,
         })
     }
@@ -521,10 +492,10 @@ pub enum Ty {
     /// A tuple type `{ A, B, ... }` (n >= 1).
     Tuple(Slice<Aol<Ty>>),
     /// A type written as a term no other variant spells: a lambda, `a ~ b`, a
-    /// projection, a constructor, an `if`. Types are expressions (#406): a
-    /// `let` or an applied lambda that leaves a type is reduced as it is read,
-    /// the frontend's checker rejects what remains, and the kernel reads it
-    /// as any other term.
+    /// projection, a constructor, an `if`, a `let`, an applied lambda. Types
+    /// are expressions (#406): the frontend's checker reduces a `let` and an
+    /// applied lambda that leave a type, rejects what remains, and the kernel
+    /// reads it as any other term.
     Term(Aol<Expr>),
     /// A record type `{ x: A, y: B }` (closed) or `{ x: A | r }` (open, `tail` is
     /// the row variable). A closed record in parameter
@@ -794,10 +765,29 @@ pub enum Expr {
     /// fields of the callee, its levels, types, sizes and instances; the ones
     /// it omits are solved as usual.
     CtxArg(Slice<FieldInit>),
-    /// A type in term position: a function type `A -> B` or a record type
-    /// `{x: A}` where an expression stands, as in a lambda that returns a type.
-    /// Its type is `@Type`, and it erases to `{}`.
-    Type(Aol<Ty>),
+    /// A function type `A -> B`, optionally carrying an effect row. `binder`
+    /// names the parameter of `(x: A) -> B`, whose `from` is `A`. As a value
+    /// its type is a universe, and it erases to `{}`.
+    Arrow {
+        binder: Option<StrId>,
+        from: Aol<Expr>,
+        effect: Option<EffectRow>,
+        to: Aol<Expr>,
+    },
+    /// A record type `{x: A, y: B}` (closed) or `{x: A | r}` (open, `tail` is
+    /// the row variable). As a value its type is a universe, and it erases to
+    /// `{}`.
+    RecordType {
+        fields: Slice<RecordTypeField>,
+        tail: Option<StrId>,
+    },
+}
+
+/// A field `name: ty` of a record type written as an expression.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordTypeField {
+    pub name: StrId,
+    pub ty: Aol<Expr>,
 }
 
 /// A field initializer in a struct literal or variant payload.

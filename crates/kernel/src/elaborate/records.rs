@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use frontend::{Expr, FieldInit, RecField, Ty, Type, TypeNode};
+use frontend::{Expr, FieldInit, Ty, Type, TypeNode};
 use utilities::{Aol, Span, StrId};
 
 use super::{app, level_above, raw, sort, var, Elab, Out, Scope, STRUCT_TAG};
@@ -263,11 +263,7 @@ impl<'a> Elab<'_, 'a, '_> {
     }
 
     /// A record type as written, `{x: A, y: B | r}`.
-    pub(super) fn written_record(&mut self, fields: &[RecField], tail: Option<StrId>, scope: &Scope, span: Span) -> Out<Raw> {
-        let mut entries = Vec::new();
-        for f in fields {
-            entries.push((f.name, self.ty(f.ty, scope)?));
-        }
+    pub(super) fn written_record(&mut self, entries: Vec<(StrId, Raw)>, tail: Option<StrId>, scope: &Scope, span: Span) -> Out<Raw> {
         let tail = match tail {
             Some(t) if scope.is_local(t) => Some(scope.local(t).expect("a local").clone()),
             Some(t) => return Err(format!("the row variable `{t}`, which nothing binds")),

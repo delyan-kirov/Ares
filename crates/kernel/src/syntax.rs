@@ -411,16 +411,9 @@ impl Lower<'_> {
             }
             Ty::Record { fields, tail: None } => {
                 let fields = self.ast.slice(*fields);
-                let mut fields: Vec<(Name, Raw)> =
+                let fields: Vec<(Name, Raw)> =
                     fields.iter().map(|f| Ok((f.name.as_str().into(), self.ty(f.ty)?))).collect::<Result<_>>()?;
-                let Some((_, mut acc)) = fields.pop() else { unreachable!("a record type has a field") };
-                if fields.is_empty() {
-                    return Err(self.error(span, "a dependent pair type has two fields or more"));
-                }
-                for (name, dom) in fields.into_iter().rev() {
-                    acc = raw(RawKind::Sigma(name, Box::new(dom), Box::new(acc)), span);
-                }
-                return Ok(acc);
+                return self.sigma(fields, span);
             }
             Ty::Nat(n) => RawKind::Nat(*n),
             Ty::SizeAdd(a, b) => return Ok(self.operator("+", self.ty(*a)?, self.ty(*b)?, span)),
@@ -430,6 +423,18 @@ impl Lower<'_> {
             }
         };
         Ok(raw(kind, span))
+    }
+
+    /// The dependent pair type a record type `{x: A, y: B x}` is.
+    fn sigma(&self, mut fields: Vec<(Name, Raw)>, span: Span) -> Result<Raw> {
+        let Some((_, mut acc)) = fields.pop() else { unreachable!("a record type has a field") };
+        if fields.is_empty() {
+            return Err(self.error(span, "a dependent pair type has two fields or more"));
+        }
+        for (name, dom) in fields.into_iter().rev() {
+            acc = raw(RawKind::Sigma(name, Box::new(dom), Box::new(acc)), span);
+        }
+        Ok(acc)
     }
 
     fn ty_spine(&self, ty: Aol<Ty>) -> Result<Raw> {
@@ -453,7 +458,20 @@ impl Lower<'_> {
     fn expr(&self, e: Aol<Expr>) -> Result<Raw> {
         let span = self.expr_span(e);
         let kind = match self.ast.expr(e) {
-            Expr::Type(ty) => return self.ty(*ty),
+            Expr::Arrow { binder, from, effect, to } => {
+                if effect.is_some() {
+                    return Err(self.error(span, "a kernel function type carries no effect row"));
+                }
+                let name: Name = binder.map_or("_".into(), |b| b.as_str().into());
+                RawKind::Pi(name, Box::new(self.expr(*from)?), Box::new(self.expr(*to)?))
+            }
+            Expr::RecordType { fields, tail: None } => {
+                let fields = self.ast.slice(*fields);
+                let fields: Vec<(Name, Raw)> =
+                    fields.iter().map(|f| Ok((f.name.as_str().into(), self.expr(f.ty)?))).collect::<Result<_>>()?;
+                return self.sigma(fields, span);
+            }
+            Expr::RecordType { .. } => return Err(self.error(span, "not a type of the kernel")),
             Expr::Var { module: None, name } => return self.name(name.as_str(), span),
             Expr::Var { module: Some(m), name } => RawKind::Var(format!("{m}.{name}").into(), Vec::new()),
             Expr::App(..) => {
@@ -751,7 +769,6 @@ impl Lower<'_> {
             Arg::Expr(e) => {
                 let span = self.expr_span(e);
                 match self.ast.expr(e) {
-                    Expr::Type(t) => self.level(Arg::Ty(*t)),
                     Expr::Int(n) => u32::try_from(*n).map(RawLevel::Num).map_err(|_| bad(span)),
                     Expr::Var { module: None, name } if !name.as_str().starts_with('@') => Ok(RawLevel::Name(name.as_str().into(), span)),
                     Expr::BinOp { op, lhs, rhs } if op.as_str() == "+" => match self.ast.expr(*rhs) {

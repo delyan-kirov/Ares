@@ -503,7 +503,7 @@ $ Square : @Nat -> @Type -> @Type = \n t => @Tensor n (@Tensor n t)
 ```
 
 A type may be computed where it is written. A `let` names a part of it, and
-an applied lambda reduces to its body:
+a lambda applied to one argument for each parameter reduces to its body:
 ```ares
 $ endo : @Type -> @Type = \t => let p = {t, t} in p -> p
 $ Point : @Type = (\t => {x y: t}) @Float64

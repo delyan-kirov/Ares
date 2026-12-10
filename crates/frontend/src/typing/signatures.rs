@@ -13,7 +13,6 @@
 
 use super::*;
 use super::unify::levels::ParamLevel;
-use crate::parser::data::RecField;
 
 // ## Binding type variables
 
@@ -53,8 +52,18 @@ impl From<Aol<Ty>> for Written {
     }
 }
 
-/// What a written type is, with its parts still written. An arrow and a
-/// record type are type syntax only: an expression spells them `Expr::Type`.
+/// A name a type-level `let` or an applied lambda binds, while its body is
+/// elaborated. `value` is what it stands for, written where the first
+/// `depth` bindings of [`Checker::type_env`] are in scope; `None` is an arrow's
+/// parameter shadowing an outer binding.
+#[derive(Clone, Copy)]
+pub(super) struct TypeBinding {
+    name: StrId,
+    value: Option<Written>,
+    depth: usize,
+}
+
+/// What a written type is, with its parts still written.
 pub(super) enum Shape {
     Con { module: Option<StrId>, name: StrId },
     Var(StrId),
@@ -64,27 +73,21 @@ pub(super) enum Shape {
     Sized { size: Written, elem: Written },
     App(Written, Written),
     MetaE(Aol<Expr>),
-    Arrow { binder: Option<StrId>, from: Aol<Ty>, effect: Option<EffectRow>, to: Aol<Ty> },
+    Arrow { binder: Option<StrId>, from: Written, effect: Option<EffectRow>, to: Written },
     Unit,
     Tuple(Vec<Written>),
     /// An expression no other shape spells: a proposition, `_`, or a value.
     Term(Aol<Expr>),
-    Record { fields: Slice<RecField>, tail: Option<StrId> },
+    /// `let name = value in body`, which reads as `body` with `name`
+    /// standing for `value`.
+    Let { name: StrId, value: Written, body: Written },
+    /// A lambda applied to one argument for each parameter, `(\t => {t, t})
+    /// @Int`: its body with each parameter standing for its argument.
+    Beta { params: Vec<StrId>, body: Written, args: Vec<Written> },
+    Record { fields: Vec<(StrId, Written)>, tail: Option<StrId> },
 }
 
 impl<'a> Checker<'a> {
-    /// `at` with an expression that is a type written as one (`Expr::Type`)
-    /// read as that type syntax.
-    pub(super) fn written(&self, at: Written) -> Written {
-        match at {
-            Written::Expr(e) => match *self.node(e) {
-                Expr::Type(t) => Written::Ty(t),
-                _ => at,
-            },
-            Written::Ty(_) => at,
-        }
-    }
-
     pub(super) fn written_span(&self, at: Written) -> Option<Span> {
         match at {
             Written::Ty(t) => self.ast.ty_span(t),
@@ -109,12 +112,15 @@ impl<'a> Checker<'a> {
                     Ty::App(h, a) => Shape::App((*h).into(), (*a).into()),
                     Ty::MetaE(e) => Shape::MetaE(*e),
                     Ty::Arrow { binder, from, effect, to } => {
-                        Shape::Arrow { binder: *binder, from: *from, effect: effect.clone(), to: *to }
+                        Shape::Arrow { binder: *binder, from: (*from).into(), effect: effect.clone(), to: (*to).into() }
                     }
                     Ty::Unit => Shape::Unit,
                     Ty::Tuple(items) => Shape::Tuple(self.ast.slice(*items).iter().map(|&t| t.into()).collect()),
-                    Ty::Term(e) => Shape::Term(*e),
-                    Ty::Record { fields, tail } => Shape::Record { fields: *fields, tail: *tail },
+                    Ty::Term(e) => self.shape(Written::Expr(*e)),
+                    Ty::Record { fields, tail } => Shape::Record {
+                        fields: self.ast.slice(*fields).iter().map(|f| (f.name, f.ty.into())).collect(),
+                        tail: *tail,
+                    },
                 };
             }
             Written::Expr(e) => e,
@@ -124,7 +130,13 @@ impl<'a> Checker<'a> {
         }
         let is_tensor = |c: &Self, h: Aol<Expr>| matches!(c.node(h), Expr::Var { module: None, name } if name.as_str() == "@Tensor");
         match *self.node(e) {
-            Expr::Type(t) => self.shape(Written::Ty(t)),
+            Expr::Arrow { binder, from, ref effect, to } => {
+                Shape::Arrow { binder, from: Written::Expr(from), effect: effect.clone(), to: Written::Expr(to) }
+            }
+            Expr::RecordType { fields, tail } => Shape::Record {
+                fields: self.ast.slice(fields).iter().map(|f| (f.name, Written::Expr(f.ty))).collect(),
+                tail,
+            },
             Expr::Var { module: None, name } if name.as_str() == "_" || name.as_str() == "@Tensor" => Shape::Term(e),
             Expr::Var { module: None, name } if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) => Shape::Var(name),
             Expr::Var { module, name } => Shape::Con { module, name },
@@ -143,7 +155,7 @@ impl<'a> Checker<'a> {
                         Shape::Sized { size: Written::Expr(size), elem: Written::Expr(x) }
                     }
                     _ if args < 2 && is_tensor(self, head) => Shape::Term(e),
-                    _ if matches!(self.node(head), Expr::Lambda { .. }) => Shape::Term(e),
+                    _ if matches!(self.node(head), Expr::Lambda { .. }) => self.beta(head, e),
                     _ => Shape::App(Written::Expr(f), Written::Expr(x)),
                 }
             }
@@ -153,8 +165,72 @@ impl<'a> Checker<'a> {
             Expr::Unit => Shape::Unit,
             Expr::Tuple(items) => Shape::Tuple(self.ast.slice(items).iter().map(|&t| Written::Expr(t)).collect()),
             Expr::Splice(x) => Shape::MetaE(x),
+            Expr::Let { binding, body } => match self.type_binder(binding.pat) {
+                Some(name) => Shape::Let { name, value: Written::Expr(binding.value), body: Written::Expr(body) },
+                None => Shape::Term(e),
+            },
             _ => Shape::Term(e),
         }
+    }
+
+    /// The name a `let` or lambda binds in a type: one lowercase variable.
+    fn type_binder(&self, pat: Aol<Pattern>) -> Option<StrId> {
+        match self.pnode(pat) {
+            Pattern::Var(v) if v.as_str().starts_with(|c: char| c.is_ascii_lowercase()) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// The head of the application spine `e`.
+    fn app_head(&self, e: Aol<Expr>) -> Aol<Expr> {
+        let mut head = e;
+        while let Expr::App(f, _) = *self.node(head) {
+            head = f;
+        }
+        head
+    }
+
+    /// The application `e` of the lambda `head`, as a redex when the lambda
+    /// binds plain names and has one argument for each.
+    fn beta(&self, head: Aol<Expr>, e: Aol<Expr>) -> Shape {
+        let Expr::Lambda { params, body } = *self.node(head) else { unreachable!("a lambda") };
+        let params: Option<Vec<StrId>> = self.ast.slice(params).iter().map(|p| self.type_binder(p.pat)).collect();
+        let mut args = Vec::new();
+        let mut cur = e;
+        while let Expr::App(f, a) = *self.node(cur) {
+            args.push(Written::Expr(a));
+            cur = f;
+        }
+        args.reverse();
+        match params {
+            Some(params) if params.len() == args.len() => Shape::Beta { params, body: Written::Expr(body), args },
+            _ => Shape::Term(e),
+        }
+    }
+
+    /// What `name` stands for, when a type-level `let` or an applied lambda
+    /// being elaborated binds it: the value and the depth it was written at.
+    fn type_bound(&self, name: StrId) -> Option<(Written, usize)> {
+        let b = self.type_env.iter().rev().find(|b| b.name == name)?;
+        Some((b.value?, b.depth))
+    }
+
+    /// Run `f` with only the first `depth` bindings of `type_env` in scope,
+    /// as where a bound value, or another definition's body, was written.
+    pub(super) fn type_env_at<T>(&mut self, depth: usize, f: impl FnOnce(&mut Self) -> T) -> T {
+        let inner = self.type_env.split_off(depth);
+        let t = f(self);
+        self.type_env.extend(inner);
+        t
+    }
+
+    /// Run `f` with `bound` in scope, each written at the current depth.
+    fn type_env_with<T>(&mut self, bound: &[(StrId, Option<Written>)], f: impl FnOnce(&mut Self) -> T) -> T {
+        let depth = self.type_env.len();
+        self.type_env.extend(bound.iter().map(|&(name, value)| TypeBinding { name, value, depth }));
+        let t = f(self);
+        self.type_env.truncate(depth);
+        t
     }
 
     /// The head of an application spine and its arguments, in order.
@@ -245,9 +321,9 @@ impl<'a> Checker<'a> {
     /// A fresh type variable ranging over the universe `universe` (`@Type`,
     /// `@Type n` or `@Type u` for a level `tvars` binds).
     /// See Note [Level constraints].
-    pub(super) fn leveled_var(&mut self, universe: Aol<Ty>, tvars: &HashMap<StrId, Type>) -> Type {
+    pub(super) fn leveled_var(&mut self, universe: impl Into<Written>, tvars: &HashMap<StrId, Type>) -> Type {
         let t = self.unifier.fresh();
-        let u = self.ty_of_ast(universe, &mut tvars.clone());
+        let u = self.elaborate(universe.into(), &mut tvars.clone());
         if let Some(l) = self.unifier.types.universe_level(self.unifier.resolve(u)) {
             self.unifier.set_var_level(t, l);
         }
@@ -300,11 +376,12 @@ impl<'a> Checker<'a> {
     /// Elaborate `ty` reporting the names nothing binds: `sig` is the
     /// signature it is, whose `&` the fix extends, or `None` for an
     /// annotation inside a body.
-    pub(super) fn ty_reporting(&mut self, ty: Aol<Ty>, tvars: &mut HashMap<StrId, Type>, sig: Option<Aol<Ty>>) -> Type {
+    pub(super) fn ty_reporting(&mut self, ty: impl Into<Written>, tvars: &mut HashMap<StrId, Type>, sig: Option<Aol<Ty>>) -> Type {
+        let ty = ty.into();
         let saved = std::mem::replace(&mut self.free_names, FreeNames::Report);
         let (ctx, t) = match sig {
-            Some(s) if s == ty => self.sig_and_ctx(s, tvars),
-            _ => (None, self.ty_of_ast(ty, tvars)),
+            Some(s) if Written::Ty(s) == ty => self.sig_and_ctx(s, tvars),
+            _ => (None, self.elaborate(ty, tvars)),
         };
         self.free_names = saved;
         if let Some(ctx) = ctx {
@@ -606,7 +683,7 @@ impl<'a> Checker<'a> {
         let body = self.nat_consts[&name];
         let outer = self.unknown_type.take();
         self.unfolding.push(name);
-        let value = self.size_ty_of_ast(Written::Expr(body), &mut HashMap::new());
+        let value = self.type_env_at(0, |c| c.size_ty_of_ast(Written::Expr(body), &mut HashMap::new()));
         self.unfolding.pop();
         match std::mem::replace(&mut self.unknown_type, outer) {
             Some(d) if self.unfolding.is_empty() => Err(d.fill_span(span.unwrap_or(Span::at(0)))),
@@ -696,6 +773,11 @@ impl<'a> Checker<'a> {
                 Code::TypeMismatch, Span::at(0), 0,
                 "a function stands where a type is expected";
                 help: "apply it to its arguments, or name it as a type-level function `$ f : @Type -> @Type = \\t => ...`"
+            ),
+            Expr::App(..) if matches!(self.ast.expr(self.app_head(e)), Expr::Lambda { .. }) => diag!(
+                Code::TypeMismatch, Span::at(0), 0,
+                "a lambda in a type is applied to one argument for each parameter";
+                note: "it then reduces to its body; a parameter that takes its argument apart, or an argument left over or missing, leaves a value"
             ),
             Expr::List(items) if self.ast.slice(*items).len() == 1 => {
                 let size = match self.ast.expr(self.ast.slice(*items)[0]) {
@@ -812,7 +894,7 @@ impl<'a> Checker<'a> {
         // An argument is elaborated before the body shows where it lands, so a
         // variable passed to a size parameter (`Matrix m n a`) is marked `Nat` here.
         let outer = std::mem::replace(&mut self.in_type_global, true);
-        let expanded = self.ty_of_ast(body, &mut sub);
+        let expanded = self.type_env_at(0, |c| c.ty_of_ast(body, &mut sub));
         self.in_type_global = outer;
         self.unifier.note_tensor_sizes(expanded);
         if args.len() != params.len() {
@@ -1074,8 +1156,12 @@ impl<'a> Checker<'a> {
     /// Elaborate a tensor size: a `Nat` literal, or a (Nat-kinded) size variable
     /// bound by name in `tvars` so `@Tensor n T -> @Tensor n U` shares the one size.
     pub(super) fn size_ty_of_ast(&mut self, ty: Written, tvars: &mut HashMap<StrId, Type>) -> Type {
-        let ty = self.written(ty);
         let span = self.written_span(ty);
+        if let Shape::Var(name) = self.shape(ty) {
+            if let Some((value, depth)) = self.type_bound(name) {
+                return self.type_env_at(depth, |c| c.size_ty_of_ast(value, tvars));
+            }
+        }
         if !self.unfolding.is_empty() {
             return self.const_size_of_ast(ty, span, tvars);
         }
@@ -1204,13 +1290,17 @@ impl<'a> Checker<'a> {
 
     /// `(x: A) -> B` whose result names `x`: a dependent function type, which
     /// needs the elaborator of #406. Until then `x` in `B` is a type variable.
-    fn dependent_arrow(&mut self, arrow: Aol<Ty>, binder: StrId, to: Aol<Ty>) {
-        let Some(at) = self.ast.ty_mention(to, binder) else { return };
+    fn dependent_arrow(&mut self, arrow: Written, binder: StrId, to: Written) {
+        let Some(at) = self.written_mention(to, binder) else { return };
         if self.unknown_type.is_some() {
             return;
         }
-        let name_span = self.ast.binder_spans.get(arrow).copied().unwrap_or(Span::at(0));
-        let span = self.ast.ty_span(at).unwrap_or(name_span);
+        let name_span = match arrow {
+            Written::Ty(t) => self.ast.binder_spans.get(t),
+            Written::Expr(e) => self.ast.arrow_binder_spans.get(e),
+        };
+        let name_span = name_span.copied().unwrap_or(Span::at(0));
+        let span = self.written_span(at).unwrap_or(name_span);
         self.unknown_type = Some(
             diag!(
                 Code::UnexpectedToken, span, 0,
@@ -1221,6 +1311,41 @@ impl<'a> Checker<'a> {
             )
             .with_label(name_span, "the parameter"),
         );
+    }
+
+    /// The first place `at` names the type variable `name`. A term is not
+    /// looked into.
+    fn written_mention(&self, at: Written, name: StrId) -> Option<Written> {
+        let row_mentions = |row: &Option<EffectRow>| row.as_ref().is_some_and(|row| row.tail == Some(name));
+        match self.shape(at) {
+            Shape::Var(v) if v == name => Some(at),
+            Shape::Var(_) | Shape::Con { .. } | Shape::Nat(_) | Shape::Unit | Shape::MetaE(_) | Shape::Term(_) => None,
+            Shape::Let { value, body, .. } => self.written_mention(value, name).or_else(|| self.written_mention(body, name)),
+            Shape::Beta { body, args, .. } => {
+                args.into_iter().find_map(|a| self.written_mention(a, name)).or_else(|| self.written_mention(body, name))
+            }
+            Shape::SizeAdd(a, b) | Shape::SizeMul(a, b) | Shape::App(a, b) | Shape::Sized { size: a, elem: b } => {
+                self.written_mention(a, name).or_else(|| self.written_mention(b, name))
+            }
+            Shape::Arrow { from, effect, to, .. } => {
+                if row_mentions(&effect) {
+                    return Some(at);
+                }
+                let args: Vec<Aol<Ty>> = effect.as_ref().map_or_else(Vec::new, |row| {
+                    self.ast.slice(row.entries).iter().flat_map(|e| self.ast.slice(e.args).to_vec()).collect()
+                });
+                self.written_mention(from, name)
+                    .or_else(|| self.written_mention(to, name))
+                    .or_else(|| args.into_iter().find_map(|a| self.written_mention(a.into(), name)))
+            }
+            Shape::Tuple(items) => items.into_iter().find_map(|t| self.written_mention(t, name)),
+            Shape::Record { fields, tail } => {
+                if tail == Some(name) {
+                    return Some(at);
+                }
+                fields.into_iter().find_map(|(_, t)| self.written_mention(t, name))
+            }
+        }
     }
 
     pub(super) fn con_of_ast(&mut self, ty: Written) -> Type {
@@ -1303,8 +1428,23 @@ impl<'a> Checker<'a> {
 
     /// Elaborate a written type: type syntax, or an expression read as one.
     pub(super) fn elaborate(&mut self, ty: Written, tvars: &mut HashMap<StrId, Type>) -> Type {
-        let ty = self.written(ty);
         let span = self.written_span(ty);
+        if let Shape::Var(name) = self.shape(ty) {
+            if let Some((value, depth)) = self.type_bound(name) {
+                return self.type_env_at(depth, |c| c.elaborate(value, tvars));
+            }
+        }
+        let (head, args) = self.written_spine(ty);
+        if let (Shape::Var(name), false) = (self.shape(head), args.is_empty()) {
+            if self.type_bound(name).is_some() {
+                self.defer_type_error(diag!(
+                    Code::TypeMismatch, span.unwrap_or(Span::at(0)), 0,
+                    "`{name}` names a type with `let`, and is applied to arguments here";
+                    help: "apply the type in the `let`'s value instead"
+                ));
+                return self.unifier.fresh();
+            }
+        }
         // A local `let` of a type, or of a boolean, is what it binds.
         // Rule [Frontend-Let-Transparent]
         if let Shape::Var(name) = self.shape(ty) {
@@ -1444,7 +1584,6 @@ impl<'a> Checker<'a> {
                 self.unifier.fresh()
             }
             Shape::Arrow { from, effect, to, binder } => {
-                let Written::Ty(ty) = ty else { unreachable!("an arrow is type syntax") };
                 // `(t: @Type) -> B` and `(n: @Nat) -> B`: `B` may name the
                 // parameter, whose argument fixes it at each call.
                 let singleton = match (binder, self.kind_of_ast(from)) {
@@ -1468,17 +1607,25 @@ impl<'a> Checker<'a> {
                 // An unannotated arrow is pure.
                 let eff = match effect {
                     Some(row) => {
-                        let foreign = self.foreign_tys.contains(&ty);
+                        let foreign = self.is_foreign(ty);
                         self.row_of_ast(row.entries, row.tail, row.tail_span, foreign, tvars)
                     }
                     None => self.unifier.types.row_empty(),
                 };
                 let f = match singleton {
                     Some(s) => s,
-                    None => self.ty_of_ast(from, tvars),
+                    None => self.elaborate(from, tvars),
                 };
-                let t = self.ty_of_ast(to, tvars);
+                let t = match binder {
+                    Some(b) if self.type_bound(b).is_some() => self.type_env_with(&[(b, None)], |c| c.elaborate(to, tvars)),
+                    _ => self.elaborate(to, tvars),
+                };
                 self.unifier.types.arrow_eff(f, t, eff)
+            }
+            Shape::Let { name, value, body } => self.type_env_with(&[(name, Some(value))], |c| c.elaborate(body, tvars)),
+            Shape::Beta { params, body, args } => {
+                let bound: Vec<_> = params.into_iter().zip(args).map(|(p, a)| (p, Some(a))).collect();
+                self.type_env_with(&bound, |c| c.elaborate(body, tvars))
             }
             Shape::Unit => self.unifier.types.con(ty::UNIT),
             Shape::Tuple(items) => {
@@ -1494,11 +1641,10 @@ impl<'a> Checker<'a> {
                     Some(tvar) => self.free_name(tvar, span, tvars, ParamKind::Row),
                     None => self.unifier.types.row_empty(),
                 };
-                let decls: Vec<_> = self.ast.slice(fields).to_vec();
                 let mut row = rest;
-                for f in decls.iter().rev() {
-                    let fty = self.ty_of_ast(f.ty, tvars);
-                    row = self.unifier.types.row_field(f.name, fty, row);
+                for &(name, written) in fields.iter().rev() {
+                    let fty = self.elaborate(written, tvars);
+                    row = self.unifier.types.row_field(name, fty, row);
                 }
                 self.unifier.types.record(row)
             }
