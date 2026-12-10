@@ -733,4 +733,3 @@ enum Head {
     Name(utilities::StrId, Span),
     Raw(Raw),
 }
-

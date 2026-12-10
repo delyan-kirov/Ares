@@ -18,6 +18,16 @@ $ Point : @Type = (\t => { x y: t }) @Float64
 
 $ origin : Point = { .x = 0.0, .y = 0.0 }
 
+# A lambda applied to more arguments than it binds applies its body to the
+# rest, and a name a `let` binds may be applied too.
+$ Doubled : @Type = (\f => f) pair @Int
+
+$ doubled : Doubled = { 3, 4 }
+
+$ Named : @Type = let f = pair in f @Int
+
+$ named : Named = { 5, 6 }
+
 # A `let` may name a size, and one `let` may name another.
 $ triple : @Type = let n = 3 in @Tensor n @Int
 
@@ -40,5 +50,6 @@ $ test : @Int =
     (if (swap { 1, 2 }).0 == 2 => 0 else 1) + (if origin.x == 0.0 => 0 else 2)
         + (if counted + products == 5 => 0 else 4)
         + (if (take { { 1, 2 }, { 3, 4 } }).1 == 2 => 0 else 8)
+        + (if doubled.1 + named.0 == 9 => 0 else 16)
 
 $ !assert (test == 0) "TYPES_AS_TERMS: a check failed"

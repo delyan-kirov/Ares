@@ -1,6 +1,5 @@
 $ @mod TYPE_LAMBDA_ARGUMENTS
 
-# A lambda in a type reduces when it has one argument for each parameter
-# (#630); one left over keeps it a value.
-$ pair : @Type -> @Type = \t => {t, t}
-$ Over : @Type = (\f => f) pair @Int  #~ error[TYPE_MISMATCH]: a lambda in a type is applied to one argument for each parameter
+# A lambda in a type reduces once it has an argument for each parameter
+# (#630); one short of them is a function, not a type.
+$ Short : @Type = (\a b => { a, b }) @Int  #~ error[TYPE_MISMATCH]: a function stands where a type is expected

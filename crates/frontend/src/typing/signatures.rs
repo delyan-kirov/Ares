@@ -36,15 +36,22 @@ pub(super) struct Unbound {
 // ## Written types
 
 /// A name a type-level `let` or an applied lambda binds, while its body is
-/// elaborated. `value` is what it stands for, written where the first
-/// `depth` bindings of [`Checker::type_env`] are in scope; `None` is an arrow's
-/// parameter shadowing an outer binding.
+/// elaborated. `value` is what it stands for, written where `scope` is in
+/// scope; `None` is an arrow's parameter shadowing an outer binding. `outer`
+/// is the binding in scope where this one is made.
 #[derive(Clone, Copy)]
 pub(super) struct TypeBinding {
     name: StrId,
-    value: Option<Aol<Expr>>,
-    depth: usize,
+    value: Option<(Aol<Expr>, TypeScope)>,
+    outer: TypeScope,
 }
+
+/// The bindings in scope at a place in a type: the innermost one, by its
+/// index in [`Checker::type_env`], or `None` for none.
+pub(super) type TypeScope = Option<usize>;
+
+/// An argument of a type application, with the scope it is written in.
+type Arg = (Aol<Expr>, TypeScope);
 
 /// What a written type is, with its parts still written.
 pub(super) enum Shape {
@@ -64,9 +71,9 @@ pub(super) enum Shape {
     /// `let name = value in body`, which reads as `body` with `name`
     /// standing for `value`.
     Let { name: StrId, value: Aol<Expr>, body: Aol<Expr> },
-    /// A lambda applied to one argument for each parameter, `(\t => {t, t})
-    /// @Int`: its body with each parameter standing for its argument.
-    Beta { params: Vec<StrId>, body: Aol<Expr>, args: Vec<Aol<Expr>> },
+    /// A lambda applied to arguments, `(\t => {t, t}) @Int`: its body with
+    /// each parameter standing for its argument, applied to any left over.
+    Beta { body: Aol<Expr>, args: Vec<Aol<Expr>> },
     Record { fields: Vec<(StrId, Aol<Expr>)>, tail: Option<StrId> },
 }
 
@@ -121,7 +128,7 @@ impl<'a> Checker<'a> {
             Expr::Tuple(items) => Shape::Tuple(self.ast.slice(items).iter().map(|&t| t).collect()),
             Expr::Splice(x) => Shape::MetaE(x),
             Expr::Let { binding, body } => match self.type_binder(binding.pat) {
-                Some(name) => Shape::Let { name, value: binding.value, body: body },
+                Some(name) => Shape::Let { name, value: binding.value, body },
                 None => Shape::Term(e),
             },
             _ => Shape::Term(e),
@@ -136,55 +143,134 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The head of the application spine `e`.
-    fn app_head(&self, e: Aol<Expr>) -> Aol<Expr> {
-        let mut head = e;
-        while let Expr::App(f, _) = *self.node(head) {
-            head = f;
-        }
-        head
-    }
-
-    /// The application `e` of the lambda `head`, as a redex when the lambda
-    /// binds plain names and has one argument for each.
+    /// The lambda `head` applied in `e`, as a redex when the lambda binds
+    /// plain names.
     fn beta(&self, head: Aol<Expr>, e: Aol<Expr>) -> Shape {
-        let Expr::Lambda { params, body } = *self.node(head) else { unreachable!("a lambda") };
-        let params: Option<Vec<StrId>> = self.ast.slice(params).iter().map(|p| self.type_binder(p.pat)).collect();
-        let mut args = Vec::new();
-        let mut cur = e;
-        while let Expr::App(f, a) = *self.node(cur) {
-            args.push(a);
-            cur = f;
-        }
-        args.reverse();
-        match params {
-            Some(params) if params.len() == args.len() => Shape::Beta { params, body: body, args },
-            _ => Shape::Term(e),
+        match self.beta_params(head) {
+            Some((_, body)) => Shape::Beta { body, args: self.ast.spine(e).1 },
+            None => Shape::Term(e),
         }
     }
 
     /// What `name` stands for, when a type-level `let` or an applied lambda
-    /// being elaborated binds it: the value and the depth it was written at.
-    fn type_bound(&self, name: StrId) -> Option<(Aol<Expr>, usize)> {
-        let b = self.type_env.iter().rev().find(|b| b.name == name)?;
-        Some((b.value?, b.depth))
+    /// being elaborated binds it: the value and the scope it was written in.
+    fn type_bound(&self, name: StrId) -> Option<(Aol<Expr>, TypeScope)> {
+        let mut at = self.type_scope;
+        while let Some(i) = at {
+            let b = self.type_env[i];
+            if b.name == name {
+                return b.value;
+            }
+            at = b.outer;
+        }
+        None
     }
 
-    /// Run `f` with only the first `depth` bindings of `type_env` in scope,
-    /// as where a bound value, or another definition's body, was written.
-    pub(super) fn type_env_at<T>(&mut self, depth: usize, f: impl FnOnce(&mut Self) -> T) -> T {
-        let inner = self.type_env.split_off(depth);
+    /// Run `f` in `scope`, as where a bound value, or another definition's
+    /// body (`None`), was written.
+    pub(super) fn type_env_at<T>(&mut self, scope: TypeScope, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.type_scope, scope);
         let t = f(self);
-        self.type_env.extend(inner);
+        self.type_scope = saved;
         t
     }
 
-    /// Run `f` with `bound` in scope, each written at the current depth.
-    fn type_env_with<T>(&mut self, bound: &[(StrId, Option<Aol<Expr>>)], f: impl FnOnce(&mut Self) -> T) -> T {
-        let depth = self.type_env.len();
-        self.type_env.extend(bound.iter().map(|&(name, value)| TypeBinding { name, value, depth }));
+    /// Run `f` with `bound` in scope, each value written in the scope it
+    /// carries.
+    fn type_env_with<T>(&mut self, bound: &[(StrId, Option<Arg>)], f: impl FnOnce(&mut Self) -> T) -> T {
+        let (len, saved) = (self.type_env.len(), self.type_scope);
+        for &(name, value) in bound {
+            self.type_env.push(TypeBinding { name, value, outer: self.type_scope });
+            self.type_scope = Some(self.type_env.len() - 1);
+        }
         let t = f(self);
-        self.type_env.truncate(depth);
+        self.type_scope = saved;
+        self.type_env.truncate(len);
+        t
+    }
+
+    /// Whether `head` reduces when applied in a type: a lambda binding plain
+    /// names, a `let`, or a name a `let` or a lambda binds.
+    fn reduces_applied(&self, head: Aol<Expr>) -> bool {
+        match self.node(head) {
+            Expr::Lambda { .. } => self.beta_params(head).is_some(),
+            Expr::Let { binding, .. } => self.type_binder(binding.pat).is_some(),
+            Expr::Var { module: None, name } => self.type_bound(*name).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The names the lambda `head` binds, when each is a plain name.
+    fn beta_params(&self, head: Aol<Expr>) -> Option<(Vec<StrId>, Aol<Expr>)> {
+        let Expr::Lambda { params, body } = *self.node(head) else { return None };
+        let params: Option<Vec<StrId>> = self.ast.slice(params).iter().map(|p| self.type_binder(p.pat)).collect();
+        Some((params?, body))
+    }
+
+    /// `head` applied to `args` in a type, `at` the whole application. A
+    /// lambda binds its parameters to the first arguments and its body takes
+    /// the rest (#630); a lambda short of arguments is a function, not a
+    /// type. A `let` and a bound name reduce the same way, and any other head
+    /// is applied to the arguments as written.
+    fn elaborate_applied(&mut self, at: Aol<Expr>, head: Aol<Expr>, mut args: Vec<Arg>, tvars: &mut HashMap<StrId, Type>) -> Type {
+        if args.is_empty() {
+            return self.elaborate(head, tvars);
+        }
+        match *self.node(head) {
+            Expr::App(..) => {
+                let (inner, own) = self.ast.spine(head);
+                let here = self.type_scope;
+                let mut all: Vec<Arg> = own.into_iter().map(|a| (a, here)).collect();
+                all.append(&mut args);
+                self.elaborate_applied(at, inner, all, tvars)
+            }
+            Expr::Var { module: None, name } if self.type_bound(name).is_some() => {
+                let (value, scope) = self.type_bound(name).expect("a bound name");
+                self.type_env_at(scope, |c| c.elaborate_applied(at, value, args, tvars))
+            }
+            Expr::Let { binding, body } if self.type_binder(binding.pat).is_some() => {
+                let name = self.type_binder(binding.pat).expect("a plain binder");
+                let value = Some((binding.value, self.type_scope));
+                self.type_env_with(&[(name, value)], |c| c.elaborate_applied(at, body, args, tvars))
+            }
+            Expr::Lambda { .. } if self.beta_params(head).is_some() => {
+                let (params, body) = self.beta_params(head).expect("a lambda of plain names");
+                if args.len() < params.len() {
+                    let d = self.not_a_type(at, head);
+                    self.defer_type_error(d);
+                    return self.unifier.fresh();
+                }
+                let rest = args.split_off(params.len());
+                let bound: Vec<(StrId, Option<Arg>)> = params.into_iter().zip(args).map(|(p, a)| (p, Some(a))).collect();
+                self.type_env_with(&bound, |c| c.elaborate_applied(at, body, rest, tvars))
+            }
+            _ => self.apply_written(at, head, args, tvars),
+        }
+    }
+
+    /// `head`, which does not reduce, applied to `args`: an alias expands
+    /// with them, and any other head takes them one at a time.
+    fn apply_written(&mut self, at: Aol<Expr>, head: Aol<Expr>, args: Vec<Arg>, tvars: &mut HashMap<StrId, Type>) -> Type {
+        if let Some(name) = self.alias_head(head, tvars) {
+            self.check_hidden_type(head, name);
+            let arity = self.aliases[&name].0.len();
+            if args.len() > arity {
+                let d = diag!(
+                    Code::TypeMismatch, self.written_span(at).unwrap_or(Span::at(0)), 0,
+                    "type `{name}` takes {arity} parameter(s) but {} were given", args.len()
+                );
+                self.defer_type_error(d);
+            }
+            return self.expand_alias(name, &args, tvars);
+        }
+        let (mut t, kinds) = match self.shape(head) {
+            Shape::Con { name, .. } => (self.con_of_ast(head), self.param_kinds(name).unwrap_or_default()),
+            _ => (self.elaborate(head, tvars), Vec::new()),
+        };
+        for (i, (a, scope)) in args.into_iter().enumerate() {
+            let a = self.type_env_at(scope, |c| c.arg_of_ast(a, kinds.get(i), tvars));
+            t = self.unifier.types.app(t, a);
+        }
         t
     }
 
@@ -637,7 +723,7 @@ impl<'a> Checker<'a> {
         let body = self.nat_consts[&name];
         let outer = self.unknown_type.take();
         self.unfolding.push(name);
-        let value = self.type_env_at(0, |c| c.size_ty_of_ast(body, &mut HashMap::new()));
+        let value = self.type_env_at(None, |c| c.size_ty_of_ast(body, &mut HashMap::new()));
         self.unfolding.pop();
         match std::mem::replace(&mut self.unknown_type, outer) {
             Some(d) if self.unfolding.is_empty() => Err(d.fill_span(span.unwrap_or(Span::at(0)))),
@@ -728,10 +814,10 @@ impl<'a> Checker<'a> {
                 "a function stands where a type is expected";
                 help: "apply it to its arguments, or name it as a type-level function `$ f : @Type -> @Type = \\t => ...`"
             ),
-            Expr::App(..) if matches!(self.ast.expr(self.app_head(e)), Expr::Lambda { .. }) => diag!(
+            Expr::App(..) if self.ast.lambda_headed(e) => diag!(
                 Code::TypeMismatch, Span::at(0), 0,
-                "a lambda in a type is applied to one argument for each parameter";
-                note: "it then reduces to its body; a parameter that takes its argument apart, or an argument left over or missing, leaves a value"
+                "a lambda in a type reduces only when each parameter is a name";
+                note: "it then reduces to its body; a parameter that takes its argument apart leaves a value"
             ),
             Expr::List(items) if self.ast.slice(*items).len() == 1 => {
                 let size = match self.ast.expr(self.ast.slice(*items)[0]) {
@@ -812,31 +898,44 @@ impl<'a> Checker<'a> {
     /// the body under that binding. Returns None when the spine head is not an alias.
     pub(super) fn try_expand_alias(&mut self, ty: Aol<Expr>, tvars: &mut HashMap<StrId, Type>) -> Option<Type> {
         let (cur, args) = self.written_spine(ty);
-        // A lowercase name is a global in scope before it is a type variable,
-        // unless the type already binds it (a parameter, or a variable met
-        // earlier in the same signature).
+        let name = self.alias_head(cur, tvars)?;
+        self.check_hidden_type(cur, name);
+        self.check_type_arity(ty, false);
+        let here = self.type_scope;
+        let args: Vec<Arg> = args.into_iter().map(|a| (a, here)).collect();
+        Some(self.expand_alias(name, &args, tvars))
+    }
+
+    /// The alias `cur` names. A lowercase name is a global in scope before
+    /// it is a type variable, unless the type already binds it (a
+    /// parameter, or a variable met earlier in the same signature).
+    fn alias_head(&self, cur: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Option<StrId> {
         let name = match self.shape(cur) {
             Shape::Con { name, .. } => name,
             Shape::Var(name) if !tvars.contains_key(&name) => name,
             _ => return None,
         };
-        let (params, body) = self.aliases.get(&name)?.clone();
-        self.check_hidden_type(cur, name);
-        self.check_type_arity(ty, false);
+        self.aliases.contains_key(&name).then_some(name)
+    }
+
+    /// The alias `name` with its parameters bound to `args`, each read in
+    /// the scope it carries.
+    fn expand_alias(&mut self, name: StrId, args: &[Arg], tvars: &mut HashMap<StrId, Type>) -> Type {
+        let (params, body) = self.aliases[&name].clone();
         let mut sub: HashMap<StrId, Type> = HashMap::new();
         let mut written = Vec::new();
         let levels = self.alias_param_levels.get(&name).cloned().unwrap_or_default();
         let kinds = self.param_kinds(name).unwrap_or_default();
         for (i, p) in params.iter().enumerate() {
             let t = match args.get(i) {
-                Some(&a) => self.arg_of_ast(a, kinds.get(i), tvars),
+                Some(&(a, scope)) => self.type_env_at(scope, |c| c.arg_of_ast(a, kinds.get(i), tvars)),
                 None => self.unifier.fresh(),
             };
             if let Some(Some(n)) = levels.get(i) {
                 let own = self.unifier.level_of(t);
                 let at = self.unifier.types.add(TypeNode::Level(*n));
                 if let Err(d) = self.unifier.unify(at, own, "in a type argument") {
-                    let span = args.get(i).and_then(|a| self.written_span(*a)).unwrap_or(Span::at(0));
+                    let span = args.get(i).and_then(|a| self.written_span(a.0)).unwrap_or(Span::at(0));
                     self.universe_errors.push(d.fill_span(span));
                 }
             }
@@ -848,13 +947,13 @@ impl<'a> Checker<'a> {
         // An argument is elaborated before the body shows where it lands, so a
         // variable passed to a size parameter (`Matrix m n a`) is marked `Nat` here.
         let outer = std::mem::replace(&mut self.in_type_global, true);
-        let expanded = self.type_env_at(0, |c| c.elaborate(body, &mut sub));
+        let expanded = self.type_env_at(None, |c| c.elaborate(body, &mut sub));
         self.in_type_global = outer;
         self.unifier.note_tensor_sizes(expanded);
         if args.len() != params.len() {
-            return Some(expanded);
+            return expanded;
         }
-        Some(self.unifier.types.alias(name, written, expanded))
+        self.unifier.types.alias(name, written, expanded)
     }
 
     /// An argument of a declared type or an alias: a size where its
@@ -1112,8 +1211,8 @@ impl<'a> Checker<'a> {
     pub(super) fn size_ty_of_ast(&mut self, ty: Aol<Expr>, tvars: &mut HashMap<StrId, Type>) -> Type {
         let span = self.written_span(ty);
         if let Shape::Var(name) = self.shape(ty) {
-            if let Some((value, depth)) = self.type_bound(name) {
-                return self.type_env_at(depth, |c| c.size_ty_of_ast(value, tvars));
+            if let Some((value, scope)) = self.type_bound(name) {
+                return self.type_env_at(scope, |c| c.size_ty_of_ast(value, tvars));
             }
         }
         if !self.unfolding.is_empty() {
@@ -1376,20 +1475,14 @@ impl<'a> Checker<'a> {
     pub(super) fn elaborate(&mut self, ty: Aol<Expr>, tvars: &mut HashMap<StrId, Type>) -> Type {
         let span = self.written_span(ty);
         if let Shape::Var(name) = self.shape(ty) {
-            if let Some((value, depth)) = self.type_bound(name) {
-                return self.type_env_at(depth, |c| c.elaborate(value, tvars));
+            if let Some((value, scope)) = self.type_bound(name) {
+                return self.type_env_at(scope, |c| c.elaborate(value, tvars));
             }
         }
-        let (head, args) = self.written_spine(ty);
-        if let (Shape::Var(name), false) = (self.shape(head), args.is_empty()) {
-            if self.type_bound(name).is_some() {
-                self.defer_type_error(diag!(
-                    Code::TypeMismatch, span.unwrap_or(Span::at(0)), 0,
-                    "`{name}` names a type with `let`, and is applied to arguments here";
-                    help: "apply the type in the `let`'s value instead"
-                ));
-                return self.unifier.fresh();
-            }
+        let (head, args) = self.ast.spine(ty);
+        if !args.is_empty() && self.reduces_applied(head) {
+            let here = self.type_scope;
+            return self.elaborate_applied(ty, head, args.into_iter().map(|a| (a, here)).collect(), tvars);
         }
         // A local `let` of a type, or of a boolean, is what it binds.
         // Rule [Frontend-Let-Transparent]
@@ -1560,10 +1653,14 @@ impl<'a> Checker<'a> {
                 };
                 self.unifier.types.arrow_eff(f, t, eff)
             }
-            Shape::Let { name, value, body } => self.type_env_with(&[(name, Some(value))], |c| c.elaborate(body, tvars)),
-            Shape::Beta { params, body, args } => {
-                let bound: Vec<_> = params.into_iter().zip(args).map(|(p, a)| (p, Some(a))).collect();
-                self.type_env_with(&bound, |c| c.elaborate(body, tvars))
+            Shape::Let { name, value, body } => {
+                let value = Some((value, self.type_scope));
+                self.type_env_with(&[(name, value)], |c| c.elaborate(body, tvars))
+            }
+            Shape::Beta { .. } => {
+                let (head, args) = self.ast.spine(ty);
+                let here = self.type_scope;
+                self.elaborate_applied(ty, head, args.into_iter().map(|a| (a, here)).collect(), tvars)
             }
             Shape::Unit => self.unifier.types.con(ty::UNIT),
             Shape::Tuple(items) => {
