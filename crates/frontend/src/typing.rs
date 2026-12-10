@@ -229,6 +229,8 @@ pub struct Checker<'a> {
     /// a size means one of these before a size variable, and unfolds to its
     /// value (#535).
     nat_consts: HashMap<StrId, Aol<Expr>>,
+    /// The `@Nat` constants whose bodies are being unfolded, innermost last.
+    unfolding: Vec<StrId>,
     /// Each declared effect's operations, `effect -> op -> its `Arg -> Res`
     /// scheme. Used to type a handler clause head, which cannot be resolved by
     /// inference alone.
@@ -747,6 +749,7 @@ impl<'a> Checker<'a> {
             universe_errors: Vec::new(),
             level_names: HashSet::new(),
             nat_consts: HashMap::new(),
+            unfolding: Vec::new(),
             effect_ops: HashMap::new(),
             imported_effect_ops: HashMap::new(),
             effect_arity: HashMap::new(),

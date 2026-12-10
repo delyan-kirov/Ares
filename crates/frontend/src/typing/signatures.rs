@@ -599,57 +599,47 @@ impl<'a> Checker<'a> {
     /// The size a `@Nat` constant unfolds to, glued to its name so errors
     /// show it as written. Only what conversion can decide unfolds: a literal,
     /// another constant, and `+`/`*` of them. See Note [Glued aliases].
-    fn nat_const(&mut self, name: StrId, span: Option<Span>) -> Type {
+    pub(super) fn nat_const(&mut self, name: StrId, span: Option<Span>) -> Result<Type> {
+        if self.unfolding.contains(&name) {
+            return Err(diag!(Code::TypeCycle, Span::at(0), 0, "the size `{name}` unfolds to itself"));
+        }
         let body = self.nat_consts[&name];
-        let mut visiting = vec![name];
-        let value = match self.size_of_expr(body, &mut visiting) {
-            Ok(v) => v,
-            Err(what) => {
-                let d = match what {
-                    SizeError::Cycle => diag!(
-                        Code::TypeCycle, span.unwrap_or(Span::at(0)), 0,
-                        "the size `{name}` unfolds to itself"
-                    ),
-                    SizeError::Term(at) => dependent_only(self.ast.expr_span(at).or(span), UNEVALUATED_SIZE)
-                        .with_note(format!("`{name}` stands in a type, so the checker evaluates its definition")),
-                };
-                self.defer_type_error(d);
-                return self.unifier.fresh_nat();
-            }
-        };
-        self.unifier.types.alias(name, Vec::new(), value)
+        let outer = self.unknown_type.take();
+        self.unfolding.push(name);
+        let value = self.size_ty_of_ast(Written::Expr(body), &mut HashMap::new());
+        self.unfolding.pop();
+        match std::mem::replace(&mut self.unknown_type, outer) {
+            Some(d) if self.unfolding.is_empty() => Err(d.fill_span(span.unwrap_or(Span::at(0)))),
+            Some(d) => Err(d),
+            None => Ok(self.unifier.types.alias(name, Vec::new(), value)),
+        }
     }
 
-    /// Evaluate a `@Nat` constant's body to a size.
-    pub(super) fn size_of_expr(&mut self, e: Aol<Expr>, visiting: &mut Vec<StrId>) -> std::result::Result<Type, SizeError> {
-        match self.node(e) {
-            Expr::Int(n) if *n >= 0 => Ok(self.unifier.types.add(TypeNode::Nat(*n as u64))),
-            // A `let` of a size at the use site, never inside a constant's body.
-            // Rule [Frontend-Let-Transparent]
-            Expr::Var { module: None, name } if visiting.is_empty() && self.let_size(*name).is_some() => {
-                Ok(self.let_size(*name).expect("guarded"))
+    /// A `@Nat` constant's body, which conversion evaluates: a literal,
+    /// another constant, or `+`/`*` of them.
+    fn const_size_of_ast(&mut self, ty: Written, span: Option<Span>, tvars: &mut HashMap<StrId, Type>) -> Type {
+        match self.shape(ty) {
+            Shape::Nat(n) => self.unifier.types.add(TypeNode::Nat(n)),
+            Shape::Var(name) if self.nat_consts.contains_key(&name) => self.nat_const(name, span).unwrap_or_else(|d| {
+                self.defer_type_error(d);
+                self.unifier.fresh_nat()
+            }),
+            Shape::SizeAdd(a, b) => {
+                let (x, y) = (self.size_ty_of_ast(a, tvars), self.size_ty_of_ast(b, tvars));
+                self.unifier.types.add(TypeNode::NatAdd(x, y))
             }
-            Expr::Var { module: None, name } if self.nat_consts.contains_key(name) => {
-                let name = *name;
-                if visiting.contains(&name) {
-                    return Err(SizeError::Cycle);
+            Shape::SizeMul(a, b) => {
+                let (x, y) = (self.size_ty_of_ast(a, tvars), self.size_ty_of_ast(b, tvars));
+                self.unifier.types.add(TypeNode::NatMul(x, y))
+            }
+            _ => {
+                let mut d = dependent_only(span, UNEVALUATED_SIZE);
+                if let Some(outer) = self.unfolding.first() {
+                    d = d.with_note(format!("`{outer}` stands in a type, so the checker evaluates its definition"));
                 }
-                visiting.push(name);
-                let v = self.size_of_expr(self.nat_consts[&name], visiting)?;
-                visiting.pop();
-                Ok(v)
+                self.defer_type_error(d);
+                self.unifier.fresh_nat()
             }
-            // A `@Nat` field or `(n: @Nat)` parameter in scope holds its size.
-            Expr::Var { module: None, name } if self.lookup(*name).and_then(|t| self.size_of_req(t)).is_some() => {
-                let t = self.lookup(*name).expect("looked up");
-                Ok(self.size_of_req(t).expect("a size field"))
-            }
-            Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*") => {
-                let (add, lhs, rhs) = (op.as_str() == "+", *lhs, *rhs);
-                let (a, b) = (self.size_of_expr(lhs, visiting)?, self.size_of_expr(rhs, visiting)?);
-                Ok(self.unifier.types.add(if add { TypeNode::NatAdd(a, b) } else { TypeNode::NatMul(a, b) }))
-            }
-            _ => Err(SizeError::Term(e)),
         }
     }
 
@@ -1086,13 +1076,18 @@ impl<'a> Checker<'a> {
     pub(super) fn size_ty_of_ast(&mut self, ty: Written, tvars: &mut HashMap<StrId, Type>) -> Type {
         let ty = self.written(ty);
         let span = self.written_span(ty);
+        if !self.unfolding.is_empty() {
+            return self.const_size_of_ast(ty, span, tvars);
+        }
         match self.shape(ty) {
             Shape::Nat(n) => self.unifier.types.add(TypeNode::Nat(n)),
             // Rule [Frontend-Let-Transparent]
             Shape::Var(name) if matches!(self.let_bound(name, tvars), Some(propositions::Static::Size(_))) => {
                 self.let_bound(name, tvars).expect("guarded").ty()
             }
-            Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => self.nat_const(name, span),
+            Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => {
+                self.const_size_of_ast(ty, span, tvars)
+            }
             // A `@Nat` field or `(n: @Nat)` parameter in scope holds its size.
             Shape::Var(name) if !tvars.contains_key(&name) && self.lookup_local(name).and_then(|t| self.size_of_req(t)).is_some() => {
                 let t = self.lookup_local(name).expect("looked up");
@@ -1343,7 +1338,9 @@ impl<'a> Checker<'a> {
                 self.check_type_arity(ty, true);
                 self.con_of_ast(ty)
             }
-            Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => self.nat_const(name, span),
+            Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => {
+                self.const_size_of_ast(ty, span, tvars)
+            }
             Shape::Var(name) if tvars.get(&name).is_some_and(|t| self.level_names.contains(t)) => {
                 self.defer_type_error(diag!(
                     Code::TypeMismatch, span.unwrap_or(Span::at(0)), 0,
@@ -1512,13 +1509,6 @@ impl<'a> Checker<'a> {
 /// What conversion evaluates in a size is literals, size variables, `@Nat`
 /// constants, `+` and `*`; anything else waits for the elaborator of #406.
 const UNEVALUATED_SIZE: &str = "a size other than literals, size variables, `@Nat` constants, `+` and `*`";
-
-/// Why a `@Nat` constant does not unfold to a size.
-pub(super) enum SizeError {
-    Cycle,
-    /// A subterm conversion cannot evaluate (a call, a negative literal).
-    Term(Aol<Expr>),
-}
 
 /// The `name: @Kind` fields that bind `names` in a `&`.
 pub(super) fn ctx_fields(names: &[(StrId, Option<Span>, ParamKind)]) -> Vec<String> {
