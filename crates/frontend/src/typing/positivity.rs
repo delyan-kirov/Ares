@@ -12,7 +12,7 @@
 //!
 //! Entry point: [`Checker::check_positivity`].
 
-use super::signatures::{Shape, Written};
+use super::signatures::Shape;
 use super::*;
 
 // Note [Strict positivity]
@@ -136,8 +136,8 @@ struct Occurrence {
 /// constructor's stated result.
 struct DeclFields {
     params: Vec<Type>,
-    fields: Vec<(Type, Aol<Ty>)>,
-    indices: Vec<(Type, Aol<Ty>)>,
+    fields: Vec<(Type, Aol<Expr>)>,
+    indices: Vec<(Type, Aol<Expr>)>,
 }
 
 /// What one module's check remembers: each declaration's fields once
@@ -210,7 +210,7 @@ impl<'a> Checker<'a> {
             let targets = Targets { names: block.iter().copied().collect(), vars: Vec::new() };
             let mut found = None;
             for &(t, written) in &decl.fields {
-                if let Some(occ) = self.strict(t, Some(Written::Ty(written)), &targets, &mut st) {
+                if let Some(occ) = self.strict(t, Some(written), &targets, &mut st) {
                     found = Some((occ, written));
                     break;
                 }
@@ -218,7 +218,7 @@ impl<'a> Checker<'a> {
             if found.is_none() {
                 for &(t, written) in &decl.indices {
                     if self.mentions(t, &targets) {
-                        found = Some((Occurrence { part: t, at: self.ast.ty_span(written), why: Negative::ResultIndex }, written));
+                        found = Some((Occurrence { part: t, at: self.ast.expr_span(written), why: Negative::ResultIndex }, written));
                         break;
                     }
                 }
@@ -289,7 +289,7 @@ impl<'a> Checker<'a> {
     /// The first occurrence of `targets` in `t` that is not strictly
     /// positive, with `written` the type as written where it still lines up
     /// with `t`. See Note [Strict positivity].
-    fn strict(&mut self, t: Type, written: Option<Written>, targets: &Targets, st: &mut Positivity) -> Option<Occurrence> {
+    fn strict(&mut self, t: Type, written: Option<Aol<Expr>>, targets: &Targets, st: &mut Positivity) -> Option<Occurrence> {
         if !self.mentions(t, targets) {
             return None;
         }
@@ -323,7 +323,7 @@ impl<'a> Checker<'a> {
             }
             TypeNode::Tuple(items) => {
                 let items = self.unifier.types.items(items);
-                let written: Vec<Option<Written>> = match shape {
+                let written: Vec<Option<Aol<Expr>>> = match shape {
                     Some(Shape::Tuple(ws)) if ws.len() == items.len() => ws.into_iter().map(Some).collect(),
                     _ => vec![None; items.len()],
                 };
@@ -352,7 +352,7 @@ impl<'a> Checker<'a> {
             }
             TypeNode::App(..) => {
                 let (head, args) = self.type_spine(t);
-                let w_args: Vec<Option<Written>> = match written.filter(|_| !unfolded) {
+                let w_args: Vec<Option<Aol<Expr>>> = match written.filter(|_| !unfolded) {
                     Some(w) => {
                         let (_, ws) = self.written_spine(w);
                         match self.shape(w) {
@@ -481,7 +481,7 @@ impl<'a> Checker<'a> {
         if let Some(d) = st.decls.get(&name) {
             return Some(d.clone());
         }
-        let (params, kinds, members, results): (Vec<StrId>, Vec<ParamKind>, Vec<(Aol<Ty>, Vec<(StrId, ParamKind)>)>, Vec<(Aol<Ty>, Vec<(StrId, ParamKind)>)>) =
+        let (params, kinds, members, results): (Vec<StrId>, Vec<ParamKind>, Vec<(Aol<Expr>, Vec<(StrId, ParamKind)>)>, Vec<(Aol<Expr>, Vec<(StrId, ParamKind)>)>) =
             if let Some(info) = self.structs.get(&name) {
                 (info.params.clone(), info.kinds.clone(), info.fields.iter().map(|(_, t)| (*t, Vec::new())).collect(), Vec::new())
             } else if let Some(info) = self.unions.get(&name) {
@@ -499,7 +499,7 @@ impl<'a> Checker<'a> {
             tvars.insert(*p, v);
             vars.push(v);
         }
-        let own_vars = |c: &mut Self, own: &[(StrId, ParamKind)], written: Aol<Ty>| {
+        let own_vars = |c: &mut Self, own: &[(StrId, ParamKind)], written: Aol<Expr>| {
             let mut tv = tvars.clone();
             tv.extend(c.sig_tvars(written));
             for (n, k) in own {
@@ -511,17 +511,17 @@ impl<'a> Checker<'a> {
         let mut fields = Vec::new();
         for (written, own) in members {
             let mut tv = own_vars(self, &own, written);
-            fields.push((self.ty_of_ast(written, &mut tv), written));
+            fields.push((self.elaborate(written, &mut tv), written));
         }
         let mut indices = Vec::new();
         for (written, own) in results {
             let mut tv = own_vars(self, &own, written);
-            let t = self.ty_of_ast(written, &mut tv);
+            let t = self.elaborate(written, &mut tv);
             let (_, args) = self.type_spine(t);
-            let (_, written_args) = self.written_spine(Written::Ty(written));
+            let (_, written_args) = self.written_spine(written);
             for (j, a) in args.into_iter().enumerate().skip(uniform) {
                 let w = match written_args.get(j) {
-                    Some(Written::Ty(w)) => *w,
+                    Some(w) => *w,
                     _ => written,
                 };
                 indices.push((a, w));
@@ -535,8 +535,8 @@ impl<'a> Checker<'a> {
     /// The diagnostic for an occurrence of `name`'s block that is not
     /// strictly positive, naming the member that occurs.
     /// See Note [Strict positivity].
-    fn non_positive(&self, name: StrId, block: &[StrId], nodes: &[(StrId, bool)], occ: Occurrence, field: Aol<Ty>) -> Diagnostic {
-        let span = occ.at.or_else(|| self.ast.ty_span(field)).unwrap_or(Span::at(0));
+    fn non_positive(&self, name: StrId, block: &[StrId], nodes: &[(StrId, bool)], occ: Occurrence, field: Aol<Expr>) -> Diagnostic {
+        let span = occ.at.or_else(|| self.ast.expr_span(field)).unwrap_or(Span::at(0));
         let types: Vec<StrId> = nodes.iter().filter(|(n, e)| !e && block.contains(n)).map(|(n, _)| *n).collect();
         let effects: Vec<StrId> = nodes.iter().filter(|(n, e)| *e && block.contains(n)).map(|(n, _)| *n).collect();
         let mut named = Vec::new();

@@ -31,10 +31,10 @@ impl<'a> Checker<'a> {
     /// its spine, or `None` for a type that is no sort. A global applied to
     /// arguments unfolds with its parameters bound to them, so a parameter
     /// at the head of its body reads on through the argument.
-    pub(super) fn sort_of_ast(&self, ty: impl Into<Written>) -> Option<&'static str> {
+    pub(super) fn sort_of_ast(&self, ty: Aol<Expr>) -> Option<&'static str> {
         // Each argument is read in the binding of the global it was written
         // to, so a frame is the parameters bound and the frame they come from.
-        let mut frames: Vec<(HashMap<StrId, Option<Written>>, usize)> = vec![(HashMap::new(), 0)];
+        let mut frames: Vec<(HashMap<StrId, Option<Aol<Expr>>>, usize)> = vec![(HashMap::new(), 0)];
         let (mut cur, mut frame) = (ty.into(), 0);
         for _ in 0..UNFOLD_LIMIT {
             let (head, args) = self.written_spine(cur);
@@ -63,7 +63,7 @@ impl<'a> Checker<'a> {
 
     /// The parameters and body of a type-level global `name`: this module's
     /// own first, registered or not yet, then one an import brought in.
-    fn type_global_body(&self, name: StrId) -> Option<(Vec<StrId>, Aol<Ty>)> {
+    fn type_global_body(&self, name: StrId) -> Option<(Vec<StrId>, Aol<Expr>)> {
         self.own_alias_bodies.get(&name).cloned().or_else(|| self.aliases.get(&name).cloned())
     }
 
@@ -80,46 +80,46 @@ impl<'a> Checker<'a> {
 
     /// The `&` fields of `sig` that unification solves, those whose type
     /// is a sort, in the order written.
-    pub(super) fn sort_fields(&self, sig: Aol<Ty>) -> Vec<UseField> {
+    pub(super) fn sort_fields(&self, sig: Aol<Expr>) -> Vec<UseField> {
         self.ctx_fields(sig).filter(|f| self.sort_of_ast(f.ty).is_some()).collect()
     }
 
     /// The instance fields of `sig`, the `&` fields whose type is no sort,
     /// in the order written: the parts of its context parameter.
-    pub(super) fn use_fields(&self, sig: Aol<Ty>) -> Vec<UseField> {
+    pub(super) fn use_fields(&self, sig: Aol<Expr>) -> Vec<UseField> {
         self.ctx_fields(sig).filter(|f| self.sort_of_ast(f.ty).is_none()).collect()
     }
 
     /// Whether `sig` declares an instance field, so the definition takes a
     /// context parameter.
-    pub(super) fn has_uses(&self, sig: Aol<Ty>) -> bool {
+    pub(super) fn has_uses(&self, sig: Aol<Expr>) -> bool {
         self.ctx_fields(sig).any(|f| self.sort_of_ast(f.ty).is_none())
     }
 
-    fn ctx_fields(&self, sig: Aol<Ty>) -> impl Iterator<Item = UseField> + '_ {
+    fn ctx_fields(&self, sig: Aol<Expr>) -> impl Iterator<Item = UseField> + '_ {
         self.ast.ctx_params.get(sig).into_iter().flat_map(|fs| self.ast.slice(*fs).iter().copied())
     }
 
     /// The written types `sig` is elaborated from: its instance fields' and
     /// its own, for the walks that look for variables in a signature.
-    pub(super) fn sig_roots(&self, sig: Aol<Ty>) -> Vec<Aol<Ty>> {
+    pub(super) fn sig_roots(&self, sig: Aol<Expr>) -> Vec<Aol<Expr>> {
         self.use_fields(sig).iter().map(|f| f.ty).chain(std::iter::once(sig)).collect()
     }
 
     /// `sig` elaborated under `tvars`: its context parameter, the type of its
     /// one instance field or the tuple of several (`None` without any), and
     /// the type callers see. The context comes first, as it is written.
-    pub(super) fn sig_and_ctx(&mut self, sig: Aol<Ty>, tvars: &mut HashMap<StrId, Type>) -> (Option<Type>, Type) {
+    pub(super) fn sig_and_ctx(&mut self, sig: Aol<Expr>, tvars: &mut HashMap<StrId, Type>) -> (Option<Type>, Type) {
         let fields = self.use_fields(sig);
         let ctx = match fields.as_slice() {
             [] => None,
-            [one] => Some(self.ty_of_ast(one.ty, tvars)),
+            [one] => Some(self.elaborate(one.ty, tvars)),
             many => {
-                let parts: Vec<Type> = many.iter().map(|f| self.ty_of_ast(f.ty, tvars)).collect();
+                let parts: Vec<Type> = many.iter().map(|f| self.elaborate(f.ty, tvars)).collect();
                 Some(self.unifier.types.tuple(parts))
             }
         };
-        let exposed = self.ty_of_ast(sig, tvars);
+        let exposed = self.elaborate(sig, tvars);
         (ctx, exposed)
     }
 
@@ -139,7 +139,7 @@ impl<'a> Checker<'a> {
     /// body, each of its part of the context parameter `ctx`, in the scope
     /// open for the body, and record them for lowering, which binds them
     /// ahead of the body's own parameters.
-    pub(super) fn bind_use_fields(&mut self, sig: Aol<Ty>, body: Aol<Expr>, ctx: Type) {
+    pub(super) fn bind_use_fields(&mut self, sig: Aol<Expr>, body: Aol<Expr>, ctx: Type) {
         let fields = self.use_fields(sig);
         let parts = match fields.as_slice() {
             [_] => vec![ctx],

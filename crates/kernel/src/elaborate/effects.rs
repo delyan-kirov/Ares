@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use frontend::typing::Handled;
-use frontend::{Expr, FieldDecl, Handler, Item as AstItem, SliceSlot, Ty, Type, TypeNode, UseField};
+use frontend::{Expr, FieldDecl, Handler, Item as AstItem, SliceSlot, Type, TypeNode, UseField};
 use frontend::typing::unify::levels::ParamLevel;
 use utilities::{Aol, Span, StrId};
 
@@ -442,7 +442,7 @@ impl<'a> Elab<'_, 'a, '_> {
             Expr::Let { binding, body } => {
                 let name = self.binder(binding.pat)?;
                 let ann = match binding.sig {
-                    Some(t) if !self.written_hole(t) => Some(Box::new(self.ty(t, scope)?)),
+                    Some(t) if !self.written_hole(t) => Some(Box::new(self.type_expr(t, scope)?)),
                     _ => self.type_of(binding.value, scope).map(Box::new),
                 };
                 let value = self.value(binding.value, scope, bound)?;
@@ -723,7 +723,7 @@ impl<'a> Elab<'_, 'a, '_> {
     // ## Operations
 
     /// The effect declaration `key` and its unit, when `key` names one.
-    fn effect_decl(&self, key: Key) -> Option<(usize, Aol<Ty>, &'a [FieldDecl])> {
+    fn effect_decl(&self, key: Key) -> Option<(usize, Aol<Expr>, &'a [FieldDecl])> {
         match self.index.get(&key) {
             Some(&(unit, AstItem::Effect { sig, ops, .. }, _)) => Some((unit, *sig, self.ast().slice(*ops))),
             _ => None,
@@ -787,7 +787,7 @@ impl<'a> Elab<'_, 'a, '_> {
     }
 
     /// An operation's own `&` fields.
-    fn own_fields(&self, ty: Aol<Ty>) -> Vec<UseField> {
+    fn own_fields(&self, ty: Aol<Expr>) -> Vec<UseField> {
         self.ast().ctx_params.get(ty).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec())
     }
 
@@ -800,13 +800,13 @@ impl<'a> Elab<'_, 'a, '_> {
         let mut scope = Scope { unit, locals: Vec::new(), owner: key, vars, levels: Default::default(), refined: false, labels: Vec::new(), row: None, statics: Vec::new(), types: Vec::new() };
         let mut params = Vec::new();
         let mut cur = sig;
-        let span = self.ty_span(sig);
+        let span = self.expr_span(sig);
         let (types, levels) = self.effect_param_levels(key, sig, tag, span)?;
         let mut types = types.into_iter();
-        while let Ty::Arrow { binder, from, effect: None, to } = self.ast().ty(cur) {
+        while let Expr::Arrow { binder, from, effect: None, to } = self.ast().expr(cur) {
             let ty = match types.next().flatten() {
                 Some(ty) => ty,
-                None => self.ty(*from, &scope)?,
+                None => self.type_expr(*from, &scope)?,
             };
             let name: Name = format!("{}{tag}", binder.map_or("_".to_string(), |b| b.to_string())).into();
             if let Some(b) = binder {
@@ -821,14 +821,14 @@ impl<'a> Elab<'_, 'a, '_> {
     /// The universe of each parameter of effect `key` that takes types at
     /// any level, over level parameters of its own suffixed by `tag`, by the
     /// checker's closed form. See Note [Declared types at every level].
-    pub(super) fn effect_param_levels(&mut self, key: Key, sig: Aol<Ty>, tag: &str, span: Span) -> Out<(Vec<Option<Raw>>, Vec<Name>)> {
+    pub(super) fn effect_param_levels(&mut self, key: Key, sig: Aol<Expr>, tag: &str, span: Span) -> Out<(Vec<Option<Raw>>, Vec<Name>)> {
         let unit = self.index.get(&key).map(|e| e.0).ok_or("an effect")?;
         let Some(closed) = self.comp.units[unit].checker.declared_level(key.1).cloned() else { return Ok((Vec::new(), Vec::new())) };
         let mut types: Vec<Option<Raw>> = Vec::new();
         let mut levels: Vec<Name> = Vec::new();
         let mut cur = sig;
         let mut i = 0;
-        while let Ty::Arrow { binder, to, .. } = self.ast().ty(cur) {
+        while let Expr::Arrow { binder, to, .. } = self.ast().expr(cur) {
             let ty = match closed.params.get(i) {
                 Some(ParamLevel::Free { at_most: None }) => {
                     let l: Name = format!("u.{}{tag}", binder.map_or(i.to_string(), |b| b.to_string())).into();
@@ -854,24 +854,24 @@ impl<'a> Elab<'_, 'a, '_> {
         let mut own = Vec::new();
         for f in self.own_fields(decl.ty) {
             // An operation generic in a type takes it at any level.
-            let ty = match self.ast().ty(f.ty) {
-                Ty::Con { module: None, name } if name.as_str() == "@Type" => {
+            let ty = match self.ast().expr(f.ty) {
+                Expr::Var { module: None, name } if name.as_str() == "@Type" => {
                     let level: Name = format!("u.{}{tag}", f.name).into();
                     let ty = raw(RawKind::Sort(level_above(&level, f.span)), f.span);
                     levels.push(level);
                     ty
                 }
-                _ => self.ty(f.ty, scope)?,
+                _ => self.type_expr(f.ty, scope)?,
             };
             let name: Name = format!("{}{tag}", f.name).into();
             scope.locals.push((f.name, name.clone()));
             own.push((name, ty));
         }
-        let Ty::Arrow { from, effect: None, to, .. } = self.ast().ty(decl.ty) else {
+        let Expr::Arrow { from, effect: None, to, .. } = self.ast().expr(decl.ty) else {
             return Err(format!("operation `{op}` of a type other than `Arg -> Res`"));
         };
         let (from, to) = (*from, *to);
-        Ok((own, self.ty(from, scope)?, self.ty(to, scope)?))
+        Ok((own, self.type_expr(from, scope)?, self.type_expr(to, scope)?))
     }
 
     // Rule [Effect-Postulates]

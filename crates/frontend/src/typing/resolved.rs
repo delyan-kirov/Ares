@@ -454,7 +454,7 @@ impl Declarations {
         let module = checker.module_name;
         for &name in &checker.own_type_names {
             let mut pending = checker.pending_types.contains(&name);
-            let mut source = |ty: Aol<Ty>| {
+            let mut source = |ty: Aol<Expr>| {
                 checker.ast.ty_source(ty).unwrap_or_else(|| {
                     pending = true;
                     String::new()

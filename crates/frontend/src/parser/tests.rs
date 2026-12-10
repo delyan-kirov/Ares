@@ -182,12 +182,12 @@ fn declared_type_params() {
 fn sized_tensor_type_parses() {
     let p = prog("$ @mod M\n$ v : @Tensor 3 @Int = [1, 2, 3]\n$ f : &{n: @Nat, a: @Type} -> @Tensor n a -> a = \\t => t.[0]");
     match &p.ast.slice(p.program.items)[0] {
-        Item::Def { sig: Some(sig), .. } => match p.ast.ty(*sig) {
-            Ty::Sized { size, elem } => {
-                assert!(matches!(p.ast.ty(*size), Ty::Nat(3)));
-                assert!(matches!(p.ast.ty(*elem), Ty::Con { .. }));
+        Item::Def { sig: Some(sig), .. } => match p.ast.tensor_parts(*sig) {
+            Some((size, elem)) => {
+                assert!(matches!(p.ast.expr(size), Expr::Int(3)));
+                assert!(p.ast.type_con(elem).is_some());
             }
-            other => panic!("expected a sized type, got {other:?}"),
+            None => panic!("expected a sized type, got {:?}", p.ast.expr(*sig)),
         },
         other => panic!("expected a def, got {other:?}"),
     }
@@ -198,16 +198,16 @@ fn tensor_of_tensor_nests() {
     // A matrix is a tensor of tensors; a compound size is parenthesized.
     let p = prog("$ @mod M\n$ g : &{n: @Nat} -> @Tensor 2 (@Tensor (n + 1) @Int) -> @Int = \\t => 0");
     match &p.ast.slice(p.program.items)[0] {
-        Item::Def { sig: Some(sig), .. } => match p.ast.ty(*sig) {
-            Ty::Arrow { from, .. } => match p.ast.ty(*from) {
-                Ty::Sized { size, elem } => {
-                    assert!(matches!(p.ast.ty(*size), Ty::Nat(2)));
-                    match p.ast.ty(*elem) {
-                        Ty::Sized { size, .. } => assert!(matches!(p.ast.ty(*size), Ty::SizeAdd(..))),
-                        other => panic!("expected a nested Sized, got {other:?}"),
+        Item::Def { sig: Some(sig), .. } => match p.ast.expr(*sig) {
+            Expr::Arrow { from, .. } => match p.ast.tensor_parts(*from) {
+                Some((size, elem)) => {
+                    assert!(matches!(p.ast.expr(size), Expr::Int(2)));
+                    match p.ast.tensor_parts(elem) {
+                        Some((size, _)) => assert!(matches!(p.ast.expr(size), Expr::BinOp { op, .. } if op.as_str() == "+")),
+                        None => panic!("expected a nested tensor, got {:?}", p.ast.expr(elem)),
                     }
                 }
-                other => panic!("expected a sized type, got {other:?}"),
+                None => panic!("expected a sized type, got {:?}", p.ast.expr(*from)),
             },
             other => panic!("expected an arrow, got {other:?}"),
         },
@@ -327,7 +327,7 @@ fn cons_and_list_and_function_type() {
     let items = p.ast.slice(p.program.items);
     assert!(matches!(
         &items[0],
-        Item::Def { sig: Some(sig), .. } if matches!(p.ast.ty(*sig), Ty::Arrow { .. })
+        Item::Def { sig: Some(sig), .. } if matches!(p.ast.expr(*sig), Expr::Arrow { .. })
     ));
     match &items[1] {
         Item::Def { body, .. } => {
@@ -1012,17 +1012,16 @@ fn a_bare_ctx_parameter_fixes_to_a_named_use_field() {
 #[test]
 fn types_are_expressions() {
     // A type position reads an expression (#406): a named parameter the
-    // result mentions, a level binder, and `~`, which no `Ty` spells.
+    // result mentions, a level binder, and `~`.
     let p = prog("$ @mod M\n$ refl : &{u: @l} -> (t: @Type u) -> (x: t) -> x ~ x = @axiom");
     let Item::Def { sig: Some(sig), .. } = &p.ast.slice(p.program.items)[0] else { panic!("expected a def") };
     let levels = p.ast.level_params.get(*sig).expect("level parameters");
     assert_eq!(p.ast.slice(*levels).iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["u"]);
-    let Ty::Arrow { binder: Some(t), to, .. } = p.ast.ty(*sig) else { panic!("expected `(t: ..) ->`") };
+    let Expr::Arrow { binder: Some(t), to, .. } = p.ast.expr(*sig) else { panic!("expected `(t: ..) ->`") };
     assert_eq!(t.as_str(), "t");
-    let Ty::Arrow { binder: Some(x), to, .. } = p.ast.ty(*to) else { panic!("expected `(x: t) ->`") };
+    let Expr::Arrow { binder: Some(x), to, .. } = p.ast.expr(*to) else { panic!("expected `(x: t) ->`") };
     assert_eq!(x.as_str(), "x");
-    let Ty::Term(eq) = p.ast.ty(*to) else { panic!("expected a term") };
-    assert!(matches!(p.ast.expr(*eq), Expr::BinOp { op, .. } if op.as_str() == "~"));
+    assert!(matches!(p.ast.expr(*to), Expr::BinOp { op, .. } if op.as_str() == "~"));
     // A function type stands in a term, and level arguments in a call.
     let p = prog("$ @mod M\n$ f = \\x => g &{.u = 1} (x -> x)");
     let Expr::Lambda { body, .. } = p.ast.expr(only_def_body(&p)) else { panic!("expected a lambda") };

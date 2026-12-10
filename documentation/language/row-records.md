@@ -52,7 +52,7 @@ Implementation: `Type::Record(row)` + `Type::RowField(label, ty, rest)` (engine.
 unified by `unify_record_row` / `rewrite_field` (mirrors the effect
 `unify_row` / `rewrite_row`); `Unifier::struct_rows` (non-generic structs' closed
 rows, from `Checker::register_struct_rows`) is the `Con ~ Record` bridge; open/closed
-record types parse via `Ty::Record { fields, tail }` and `ty_of_ast`; `infer_field`
+record types parse as `Expr::RecordType { fields, tail }`, read by `elaborate`; `infer_field`
 is a struct's field or a row lookup, and on a type still unknown a constraint
 solved at the definition's boundary, an open row only if nothing else solved
 it (Note [Fields of a type not yet known] in `typing/algorithm_w.rs`); a closed-record parameter of a definition binds its fields by a

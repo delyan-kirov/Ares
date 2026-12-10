@@ -41,7 +41,7 @@
 //!
 //! Entry point: [`parse_script`].
 
-use frontend::{Arm, Ast, Expr, FieldInit, FieldPat, Item as AstItem, LamParam, Pattern, Payload, Ty};
+use frontend::{Arm, Ast, Expr, FieldInit, FieldPat, Item as AstItem, LamParam, Pattern, Payload};
 use utilities::{Aol, Code, Diagnostic, Result, Span};
 
 use crate::term::Name;
@@ -311,10 +311,6 @@ impl Lower<'_> {
         error(self.src, Code::Unsupported, span, msg)
     }
 
-    fn ty_span(&self, ty: Aol<Ty>) -> Span {
-        self.ast.ty_span(ty).unwrap_or(Span::at(0))
-    }
-
     fn expr_span(&self, e: Aol<Expr>) -> Span {
         self.ast.expr_span(e).unwrap_or(Span::at(0))
     }
@@ -331,7 +327,7 @@ impl Lower<'_> {
                     name: name.as_str().into(),
                     span,
                     level_params: self.level_params(*sig),
-                    ty: self.ty(*sig)?,
+                    ty: self.expr(*sig)?,
                     body,
                 })
             }
@@ -343,7 +339,7 @@ impl Lower<'_> {
                     return Err(self.error(span, "a kernel union is written out, without `!` entries"));
                 }
                 self.only_levels(*sig)?;
-                let (ty, level_params) = (self.ty(*sig)?, self.level_params(*sig));
+                let (ty, level_params) = (self.expr(*sig)?, self.level_params(*sig));
                 let ctors = self.ast.slice(*variants).iter().map(|v| self.constructor(v, span)).collect::<Result<_>>()?;
                 Ok(Item { name: name.as_str().into(), span, level_params, ty, body: ItemBody::Data(ctors) })
             }
@@ -355,7 +351,7 @@ impl Lower<'_> {
     }
 
     /// The kernel's `&` binds levels only: a type is an explicit binder.
-    fn only_levels(&self, sig: Aol<Ty>) -> Result<()> {
+    fn only_levels(&self, sig: Aol<Expr>) -> Result<()> {
         if let Some(cond) = self.ast.level_constraints.get(sig) {
             return Err(self.error(self.expr_span(*cond), "the kernel takes no `if` on levels: a level parameter ranges over every level"));
         }
@@ -364,7 +360,7 @@ impl Lower<'_> {
         Err(self.error(f.span, format!("the kernel's `&` binds levels only: bind `{}` as `({}: ...) ->`", f.name, f.name)))
     }
 
-    fn level_params(&self, sig: Aol<Ty>) -> Vec<(Name, Span)> {
+    fn level_params(&self, sig: Aol<Expr>) -> Vec<(Name, Span)> {
         let Some(levels) = self.ast.level_params.get(sig) else { return Vec::new() };
         self.ast.slice(*levels).iter().map(|l| (l.name.as_str().into(), l.span)).collect()
     }
@@ -376,53 +372,17 @@ impl Lower<'_> {
         let mut fields = Vec::new();
         match &v.payload {
             Payload::None => {}
-            Payload::Bare(ty) => fields.push(("_".into(), self.ty(*ty)?)),
+            Payload::Bare(ty) => fields.push(("_".into(), self.expr(*ty)?)),
             Payload::Fields(fs) => {
                 for f in self.ast.slice(*fs) {
                     let name: Name = f.name.map_or("_".into(), |n| n.as_str().into());
-                    fields.push((name, self.ty(f.ty)?));
+                    fields.push((name, self.expr(f.ty)?));
                 }
             }
         }
         let span = fields.first().map_or(item_span, |(_, r): &(Name, Raw)| r.span);
-        let result = v.result.map(|r| self.ty(r)).transpose()?;
+        let result = v.result.map(|r| self.expr(r)).transpose()?;
         Ok(RawConstructor { name: v.tag.as_str().into(), span, fields, result })
-    }
-
-    // ### Types
-
-    fn ty(&self, ty: Aol<Ty>) -> Result<Raw> {
-        let span = self.ty_span(ty);
-        let kind = match self.ast.ty(ty) {
-            Ty::Term(e) => return self.expr(*e),
-            Ty::Con { module: None, name } | Ty::Var(name) => return self.name(name.as_str(), span),
-            Ty::Con { module: Some(m), name } => RawKind::Var(format!("{m}.{name}").into(), Vec::new()),
-            Ty::App(..) => return self.ty_spine(ty),
-            Ty::Arrow { binder, from, effect, to } => {
-                if effect.is_some() {
-                    return Err(self.error(span, "a kernel function type carries no effect row"));
-                }
-                let name: Name = binder.map_or("_".into(), |b| b.as_str().into());
-                RawKind::Pi(name, Box::new(self.ty(*from)?), Box::new(self.ty(*to)?))
-            }
-            Ty::Tuple(items) => {
-                let items: Vec<Raw> = self.ast.slice(*items).iter().map(|t| self.ty(*t)).collect::<Result<_>>()?;
-                return self.tuple(items, span);
-            }
-            Ty::Record { fields, tail: None } => {
-                let fields = self.ast.slice(*fields);
-                let fields: Vec<(Name, Raw)> =
-                    fields.iter().map(|f| Ok((f.name.as_str().into(), self.ty(f.ty)?))).collect::<Result<_>>()?;
-                return self.sigma(fields, span);
-            }
-            Ty::Nat(n) => RawKind::Nat(*n),
-            Ty::SizeAdd(a, b) => return Ok(self.operator("+", self.ty(*a)?, self.ty(*b)?, span)),
-            Ty::SizeMul(a, b) => return Ok(self.operator("*", self.ty(*a)?, self.ty(*b)?, span)),
-            Ty::Record { .. } | Ty::Unit | Ty::Sized { .. } | Ty::MetaE(_) => {
-                return Err(self.error(span, "not a type of the kernel"))
-            }
-        };
-        Ok(raw(kind, span))
     }
 
     /// The dependent pair type a record type `{x: A, y: B x}` is.
@@ -435,22 +395,6 @@ impl Lower<'_> {
             acc = raw(RawKind::Sigma(name, Box::new(dom), Box::new(acc)), span);
         }
         Ok(acc)
-    }
-
-    fn ty_spine(&self, ty: Aol<Ty>) -> Result<Raw> {
-        let mut args = Vec::new();
-        let mut head = ty;
-        while let Ty::App(f, a) = self.ast.ty(head) {
-            args.push(Arg::Ty(*a));
-            head = *f;
-        }
-        args.reverse();
-        let head = match self.ast.ty(head) {
-            Ty::Con { module: None, name } | Ty::Var(name) => Head::Name(*name, self.ty_span(head)),
-            Ty::Con { module: Some(m), name } => Head::Name(utilities::StrId::intern(&format!("{m}.{name}")), self.ty_span(head)),
-            _ => Head::Raw(self.ty(head)?),
-        };
-        self.spine(head, args, self.ty_span(ty))
     }
 
     // ### Terms
@@ -478,7 +422,7 @@ impl Lower<'_> {
                 let mut args = Vec::new();
                 let mut head = e;
                 while let Expr::App(f, a) = self.ast.expr(head) {
-                    args.push(Arg::Expr(*a));
+                    args.push(*a);
                     head = *f;
                 }
                 args.reverse();
@@ -511,10 +455,10 @@ impl Lower<'_> {
             Expr::Lambda { params, body } => return self.lambda(self.ast.slice(*params), *body, span),
             Expr::Let { binding, body } => {
                 let name = self.binder(binding.pat)?;
-                let ann = binding.sig.map(|t| self.ty(t).map(Box::new)).transpose()?;
+                let ann = binding.sig.map(|t| self.expr(t).map(Box::new)).transpose()?;
                 RawKind::Let(name, ann, Box::new(self.expr(binding.value)?), Box::new(self.expr(*body)?))
             }
-            Expr::Ascribe { expr, ty } => RawKind::Ann(Box::new(self.expr(*expr)?), Box::new(self.ty(*ty)?)),
+            Expr::Ascribe { expr, ty } => RawKind::Ann(Box::new(self.expr(*expr)?), Box::new(self.expr(*ty)?)),
             Expr::Tuple(items) => {
                 let items: Vec<Raw> = self.ast.slice(*items).iter().map(|t| self.expr(*t)).collect::<Result<_>>()?;
                 return self.tuple(items, span);
@@ -682,26 +626,19 @@ impl Lower<'_> {
         };
         params.iter().rev().try_fold(body, |body, p| {
             let name = self.binder(p.pat)?;
-            let ann = p.sig.map(|t| self.ty(t).map(Box::new)).transpose()?;
+            let ann = p.sig.map(|t| self.expr(t).map(Box::new)).transpose()?;
             Ok(raw(RawKind::Lam(name, ann, Box::new(body)), span))
         })
     }
 
     /// An application: a primitive or `@Type` at its head takes its own
     /// arguments, and a `&{.u = l}` argument gives the head its levels.
-    fn spine(&self, head: Head, args: Vec<Arg>, span: Span) -> Result<Raw> {
+    fn spine(&self, head: Head, args: Vec<Aol<Expr>>, span: Span) -> Result<Raw> {
         let mut levels = Vec::new();
         let mut rest = Vec::new();
         for arg in args {
-            let term = match arg {
-                Arg::Expr(a) => Some(a),
-                Arg::Ty(t) => match self.ast.ty(t) {
-                    Ty::Term(e) => Some(*e),
-                    _ => None,
-                },
-            };
-            match term.map(|e| self.ast.expr(e)) {
-                Some(Expr::CtxArg(inits)) => levels.extend(self.level_args(*inits)?),
+            match self.ast.expr(arg) {
+                Expr::CtxArg(inits) => levels.extend(self.level_args(*inits)?),
                 _ => rest.push(arg),
             }
         }
@@ -716,7 +653,7 @@ impl Lower<'_> {
                     };
                     raw(RawKind::Sort(self.level(level)?), span)
                 } else if let Some(&(_, prim, arity)) = PRIMITIVES.iter().find(|(w, ..)| *w == text) {
-                    let args: Vec<Raw> = rest.by_ref().take(arity).map(|a| self.arg(a)).collect::<Result<_>>()?;
+                    let args: Vec<Raw> = rest.by_ref().take(arity).map(|a| self.expr(a)).collect::<Result<_>>()?;
                     if args.len() < arity {
                         return Err(self.error(span, format!("`{text}` takes {arity} argument(s)")));
                     }
@@ -734,19 +671,12 @@ impl Lower<'_> {
             return Err(self.error(l.span, "only a global takes `&` levels"));
         }
         for a in rest {
-            let a = self.arg(a)?;
+            let a = self.expr(a)?;
             let end = a.span.end.max(acc.span.end);
             let start = acc.span.start.min(a.span.start);
             acc = raw(RawKind::App(Box::new(acc), Box::new(a)), Span::new(start, end));
         }
         Ok(acc)
-    }
-
-    fn arg(&self, a: Arg) -> Result<Raw> {
-        match a {
-            Arg::Expr(e) => self.expr(e),
-            Arg::Ty(t) => self.ty(t),
-        }
     }
 
     // ### Levels
@@ -757,62 +687,38 @@ impl Lower<'_> {
             .iter()
             .map(|init| {
                 let FieldInit::Named { name, value } = init else { unreachable!("the parser names level arguments") };
-                Ok(LevelArg { name: name.as_str().into(), level: self.level(Arg::Expr(*value))?, span: self.expr_span(*value) })
+                Ok(LevelArg { name: name.as_str().into(), level: self.level(*value)?, span: self.expr_span(*value) })
             })
             .collect()
     }
 
     /// A level: a number, a level name, `l + n`, `@max a b` or `@imax a b`.
-    fn level(&self, a: Arg) -> Result<RawLevel> {
+    fn level(&self, e: Aol<Expr>) -> Result<RawLevel> {
         let bad = |span| self.error(span, "expected a level: a number, a level name, `l + n`, `@max a b` or `@imax a b`");
-        match a {
-            Arg::Expr(e) => {
-                let span = self.expr_span(e);
-                match self.ast.expr(e) {
-                    Expr::Int(n) => u32::try_from(*n).map(RawLevel::Num).map_err(|_| bad(span)),
-                    Expr::Var { module: None, name } if !name.as_str().starts_with('@') => Ok(RawLevel::Name(name.as_str().into(), span)),
-                    Expr::BinOp { op, lhs, rhs } if op.as_str() == "+" => match self.ast.expr(*rhs) {
-                        Expr::Int(n) => Ok(RawLevel::Plus(Box::new(self.level(Arg::Expr(*lhs))?), u32::try_from(*n).map_err(|_| bad(span))?)),
-                        _ => Err(bad(span)),
-                    },
-                    Expr::App(f, b) => match self.ast.expr(*f) {
-                        Expr::App(m, a) => self.max(*m, Arg::Expr(*a), Arg::Expr(*b), span),
-                        _ => Err(bad(span)),
-                    },
-                    _ => Err(bad(span)),
-                }
-            }
-            Arg::Ty(t) => {
-                let span = self.ty_span(t);
-                match self.ast.ty(t) {
-                    Ty::Term(e) => self.level(Arg::Expr(*e)),
-                    Ty::Nat(n) => u32::try_from(*n).map(RawLevel::Num).map_err(|_| bad(span)),
-                    Ty::Var(name) => Ok(RawLevel::Name(name.as_str().into(), span)),
-                    Ty::SizeAdd(l, n) => match self.ast.ty(*n) {
-                        Ty::Nat(n) => Ok(RawLevel::Plus(Box::new(self.level(Arg::Ty(*l))?), u32::try_from(*n).map_err(|_| bad(span))?)),
-                        _ => Err(bad(span)),
-                    },
-                    Ty::App(f, b) => match self.ast.ty(*f) {
-                        Ty::App(m, a) => match self.ast.ty(*m) {
-                            Ty::Con { module: None, name } => self.max_named(name.as_str(), Arg::Ty(*a), Arg::Ty(*b), span),
-                            _ => Err(bad(span)),
-                        },
-                        _ => Err(bad(span)),
-                    },
-                    _ => Err(bad(span)),
-                }
-            }
+        let span = self.expr_span(e);
+        match self.ast.expr(e) {
+            Expr::Int(n) => u32::try_from(*n).map(RawLevel::Num).map_err(|_| bad(span)),
+            Expr::Var { module: None, name } if !name.as_str().starts_with('@') => Ok(RawLevel::Name(name.as_str().into(), span)),
+            Expr::BinOp { op, lhs, rhs } if op.as_str() == "+" => match self.ast.expr(*rhs) {
+                Expr::Int(n) => Ok(RawLevel::Plus(Box::new(self.level(*lhs)?), u32::try_from(*n).map_err(|_| bad(span))?)),
+                _ => Err(bad(span)),
+            },
+            Expr::App(f, b) => match self.ast.expr(*f) {
+                Expr::App(m, a) => self.max(*m, *a, *b, span),
+                _ => Err(bad(span)),
+            },
+            _ => Err(bad(span)),
         }
     }
 
-    fn max(&self, m: Aol<Expr>, a: Arg, b: Arg, span: Span) -> Result<RawLevel> {
+    fn max(&self, m: Aol<Expr>, a: Aol<Expr>, b: Aol<Expr>, span: Span) -> Result<RawLevel> {
         match self.ast.expr(m) {
             Expr::Var { module: None, name } => self.max_named(name.as_str(), a, b, span),
             _ => Err(self.error(span, "expected a level")),
         }
     }
 
-    fn max_named(&self, name: &str, a: Arg, b: Arg, span: Span) -> Result<RawLevel> {
+    fn max_named(&self, name: &str, a: Aol<Expr>, b: Aol<Expr>, span: Span) -> Result<RawLevel> {
         let (a, b) = (Box::new(self.level(a)?), Box::new(self.level(b)?));
         match name {
             "@max" => Ok(RawLevel::Max(a, b)),
@@ -828,9 +734,3 @@ enum Head {
     Raw(Raw),
 }
 
-/// An argument, from an expression or a type position.
-#[derive(Clone, Copy)]
-enum Arg {
-    Expr(Aol<Expr>),
-    Ty(Aol<Ty>),
-}

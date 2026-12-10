@@ -1,7 +1,7 @@
 //! The abstract syntax tree, in handle form.
 //!
 //! Nodes carry no lifetime. A child is an [`Aol`] handle into one of the [`Ast`]
-//! stores (`Aol<Expr>`, `Aol<Ty>`, `Aol<Pattern>`) rather than a `&'a` reference,
+//! stores (`Aol<Expr>`, `Aol<Pattern>`) rather than a `&'a` reference,
 //! and every name/string is a [`StrId`] into the [`Ast`]'s interner rather than a
 //! slice of the source. So the whole tree is self-owned: it outlives the source
 //! it was parsed from, it can be annotated by node identity (see
@@ -32,16 +32,13 @@ pub const LOAD_ABI: &str = "load";
 #[derive(Clone, Default)]
 pub struct Ast {
     pub exprs: Store<Expr>,
-    pub tys: Store<Ty>,
     pub pats: Store<Pattern>,
     // Backing stores for the tree's variable-length runs, one per element type.
     expr_seqs: Store<Aol<Expr>>,
-    ty_seqs: Store<Aol<Ty>>,
     pat_seqs: Store<Aol<Pattern>>,
     str_seqs: Store<StrId>,
     field_decls: Store<FieldDecl>,
     entry_splices: Store<EntrySplice>,
-    rec_fields: Store<RecField>,
     record_type_fields: Store<RecordTypeField>,
     field_inits: Store<FieldInit>,
     field_pats: Store<FieldPat>,
@@ -58,29 +55,25 @@ pub struct Ast {
     /// The level parameters of a signature's leading `&{u: @l, ...} ->`,
     /// keyed by the signature (the handle `Item::Def::sig` and the checker's
     /// context tables carry). Each field's `ty` is its `@l`.
-    pub level_params: SecondaryMap<Ty, Slice<UseField>>,
+    pub level_params: SecondaryMap<Expr, Slice<UseField>>,
     /// The `if` that closes a signature's leading `&`, `{n: @l, m: @l if
     /// n < m}`: the constraints on its levels, keyed like
     /// [`Ast::level_params`].
-    pub level_constraints: SecondaryMap<Ty, Aol<Expr>>,
+    pub level_constraints: SecondaryMap<Expr, Aol<Expr>>,
     /// The other `&` fields of a signature, keyed like
     /// [`Ast::level_params`], in the order written. What each is the checker
     /// decides from its type (#590): a sort (`@Type`, `@Nat`, `@Row`,
     /// `@Effect`, or a global standing for one) binds a variable unification
     /// solves; any other field is an instance or a proof, passed in the
     /// definition's one leading context parameter.
-    pub ctx_params: SecondaryMap<Ty, Slice<UseField>>,
+    pub ctx_params: SecondaryMap<Expr, Slice<UseField>>,
     /// Source span of each `Expr` node, for diagnostics. Populated by the parser;
     /// a node absent here (e.g. one synthesized by a later pass) has no span.
     pub expr_spans: SecondaryMap<Expr, Span>,
-    /// Source span of each `Ty` node, for diagnostics on type annotations.
-    pub ty_spans: SecondaryMap<Ty, Span>,
     /// Source span of each `Pattern` node, for diagnostics on match arms.
     pub pat_spans: SecondaryMap<Pattern, Span>,
     /// Source span of the name of each named-parameter arrow `(x: A) -> B`.
-    pub binder_spans: SecondaryMap<Ty, Span>,
-    /// The same for an arrow read as an expression, [`Expr::Arrow`].
-    pub arrow_binder_spans: SecondaryMap<Expr, Span>,
+    pub binder_spans: SecondaryMap<Expr, Span>,
     /// A definition body's lambda whose leading parameters the parser added for
     /// its signature (the instance fields and the parameters the signature binds),
     /// with how many: the written ones follow.
@@ -88,7 +81,7 @@ pub struct Ast {
     /// The `@Class` declarations, keyed by their signature, whose universe the
     /// parser reads as `@Type`: a dictionary is a record to everything after
     /// the instance search.
-    pub classes: SecondaryMap<Ty, ()>,
+    pub classes: SecondaryMap<Expr, ()>,
 }
 
 /// An element type stored in a run: names the [`Store`] on the [`Ast`] that holds
@@ -109,12 +102,10 @@ macro_rules! sliced {
 
 sliced! {
     Aol<Expr> => expr_seqs,
-    Aol<Ty> => ty_seqs,
     Aol<Pattern> => pat_seqs,
     StrId => str_seqs,
     FieldDecl => field_decls,
     EntrySplice => entry_splices,
-    RecField => rec_fields,
     RecordTypeField => record_type_fields,
     FieldInit => field_inits,
     FieldPat => field_pats,
@@ -160,16 +151,77 @@ impl Ast {
     pub fn expr_span(&self, id: Aol<Expr>) -> Option<Span> {
         self.expr_spans.get(id).copied()
     }
-    /// The source span recorded for a `Ty`, if the parser stamped one.
-    pub fn ty_span(&self, id: Aol<Ty>) -> Option<Span> {
-        self.ty_spans.get(id).copied()
+    /// Make the `Expr` node `id` read as `e`, keeping its handle and span.
+    pub fn replace_expr(&mut self, id: Aol<Expr>, e: Expr) {
+        *self.exprs.lookup_mut(id) = e;
     }
-    pub fn ty(&self, id: Aol<Ty>) -> &Ty {
-        self.tys.lookup(id)
+
+    // Reading an expression in type position.
+
+    /// The type variable `e` names in type position: a lowercase name.
+    pub fn type_var(&self, e: Aol<Expr>) -> Option<StrId> {
+        match self.expr(e) {
+            Expr::Var { module: None, name } if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) => Some(*name),
+            _ => None,
+        }
     }
-    /// Make the `Ty` node `id` read as `t`, keeping its handle and span.
-    pub fn replace_ty(&mut self, id: Aol<Ty>, t: Ty) {
-        *self.tys.lookup_mut(id) = t;
+
+    /// The type `e` names in type position: any other name but `_` and
+    /// `@Tensor`, or a qualified one, `M.T`.
+    pub fn type_con(&self, e: Aol<Expr>) -> Option<(Option<StrId>, StrId)> {
+        match self.expr(e) {
+            Expr::Var { module: None, name } if matches!(name.as_str(), "_" | "@Tensor") => None,
+            Expr::Var { module: None, name } if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) => None,
+            Expr::Var { module, name } => Some((*module, *name)),
+            Expr::Variant { module: None, ty: Some(m), tag, fields } if self.slice(*fields).is_empty() => Some((Some(*m), *tag)),
+            _ => None,
+        }
+    }
+
+    /// Whether `e` is the bare name `name`.
+    pub fn is_name(&self, e: Aol<Expr>, name: &str) -> bool {
+        matches!(self.expr(e), Expr::Var { module: None, name: n } if n.as_str() == name)
+    }
+
+    /// The size and element of a tensor type `@Tensor size elem`.
+    pub fn tensor_parts(&self, e: Aol<Expr>) -> Option<(Aol<Expr>, Aol<Expr>)> {
+        let Expr::App(f, elem) = *self.expr(e) else { return None };
+        let Expr::App(head, size) = *self.expr(f) else { return None };
+        self.is_name(head, "@Tensor").then_some((size, elem))
+    }
+
+    /// The operands of a size sum `a + b` or product `a * b`.
+    pub fn size_operands(&self, e: Aol<Expr>) -> Option<(Aol<Expr>, Aol<Expr>)> {
+        match self.expr(e) {
+            Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*") => Some((*lhs, *rhs)),
+            _ => None,
+        }
+    }
+
+    /// The head of the application spine `e` and its arguments, in order.
+    pub fn spine(&self, e: Aol<Expr>) -> (Aol<Expr>, Vec<Aol<Expr>>) {
+        let mut args = Vec::new();
+        let mut head = e;
+        while let Expr::App(f, a) = *self.expr(head) {
+            args.push(a);
+            head = f;
+        }
+        args.reverse();
+        (head, args)
+    }
+
+    /// Whether `e` applies a lambda, a redex rather than a type form.
+    pub fn lambda_headed(&self, e: Aol<Expr>) -> bool {
+        matches!(self.expr(e), Expr::App(..)) && matches!(self.expr(self.spine(e).0), Expr::Lambda { .. })
+    }
+
+    /// The type the arrows of `sig` end in.
+    pub fn codomain(&self, sig: Aol<Expr>) -> Aol<Expr> {
+        let mut cod = sig;
+        while let Expr::Arrow { to, .. } = self.expr(cod) {
+            cod = *to;
+        }
+        cod
     }
     /// The source span recorded for a `Pattern`, if the parser stamped one.
     pub fn pat_span(&self, id: Aol<Pattern>) -> Option<Span> {
@@ -180,27 +232,31 @@ impl Ast {
     }
 
     /// A declared type rendered back to source that parses as the same type, or
-    /// None while it still holds a `!` splice. Reflection reports field and
-    /// payload types this way, for a generator to copy them into a declaration.
-    pub fn ty_source(&self, ty: Aol<Ty>) -> Option<String> {
+    /// None while it still holds a `!` splice or a term no type form spells.
+    /// Reflection reports field and payload types this way, for a generator to
+    /// copy them into a declaration.
+    pub fn ty_source(&self, ty: Aol<Expr>) -> Option<String> {
         self.ty_src(ty, 0)
     }
 
-    /// `prec` is what the context binds: 0 takes any type, 1 an application (an
-    /// arrow's domain), 2 an atom (an application's argument).
-    fn ty_src(&self, ty: Aol<Ty>, prec: u8) -> Option<String> {
+    /// `prec` is what the context binds: 0 takes any type, 1 a sum (an
+    /// arrow's domain), 2 a product, 3 an application, 4 an atom (an
+    /// application's argument).
+    fn ty_src(&self, ty: Aol<Expr>, prec: u8) -> Option<String> {
         let wrap = |s: String, at: u8| if prec > at { format!("({s})") } else { s };
-        Some(match self.ty(ty) {
-            Ty::Con { module: Some(m), name } => format!("{m}.{name}"),
-            Ty::Con { module: None, name } => name.to_string(),
-            Ty::Var(name) => name.to_string(),
-            Ty::Nat(_) | Ty::SizeAdd(..) | Ty::SizeMul(..) => self.size_src(ty, 0)?,
-            Ty::Sized { size, elem } => {
-                wrap(format!("@Tensor {} {}", self.size_src(*size, 2)?, self.ty_src(*elem, 2)?), 1)
+        Some(match self.expr(ty) {
+            Expr::Var { module: Some(m), name } => format!("{m}.{name}"),
+            Expr::Var { module: None, name } if name.as_str() != "_" => name.to_string(),
+            Expr::Variant { module: None, ty: Some(m), tag, fields } if self.slice(*fields).is_empty() => format!("{m}.{tag}"),
+            Expr::Int(n) if *n >= 0 => n.to_string(),
+            Expr::BinOp { op, lhs, rhs } if op.as_str() == "+" => {
+                wrap(format!("{} + {}", self.ty_src(*lhs, 1)?, self.ty_src(*rhs, 2)?), 1)
             }
-            Ty::App(head, arg) => wrap(format!("{} {}", self.ty_src(*head, 1)?, self.ty_src(*arg, 2)?), 1),
-            Ty::MetaE(_) | Ty::Term(_) => return None,
-            Ty::Arrow { binder, from, effect, to } => {
+            Expr::BinOp { op, lhs, rhs } if op.as_str() == "*" => {
+                wrap(format!("{} * {}", self.ty_src(*lhs, 2)?, self.ty_src(*rhs, 3)?), 2)
+            }
+            Expr::App(head, arg) => wrap(format!("{} {}", self.ty_src(*head, 3)?, self.ty_src(*arg, 4)?), 3),
+            Expr::Arrow { binder, from, effect, to } => {
                 let row = match effect {
                     Some(row) => format!("{} ", self.row_src(row)?),
                     None => String::new(),
@@ -211,12 +267,12 @@ impl Ast {
                 };
                 wrap(format!("{from} -> {row}{}", self.ty_src(*to, 0)?), 0)
             }
-            Ty::Unit => "{}".to_string(),
-            Ty::Tuple(items) => {
+            Expr::Unit => "{}".to_string(),
+            Expr::Tuple(items) => {
                 let items: Option<Vec<String>> = self.slice(*items).iter().map(|t| self.ty_src(*t, 0)).collect();
                 format!("{{{}}}", items?.join(", "))
             }
-            Ty::Record { fields, tail } => {
+            Expr::RecordType { fields, tail } => {
                 let fields: Option<Vec<String>> = self
                     .slice(*fields)
                     .iter()
@@ -225,6 +281,7 @@ impl Ast {
                 let tail = tail.map_or(String::new(), |t| format!(" | {t}"));
                 format!("{{{}{tail}}}", fields?.join(", "))
             }
+            _ => return None,
         })
     }
 
@@ -260,23 +317,6 @@ impl Ast {
         })
     }
 
-    /// A tensor size: `*` binds tighter than `+`. `prec` is what the context
-    /// binds: 0 a sum, 1 a product, 2 an atom (a tensor's size argument).
-    fn size_src(&self, ty: Aol<Ty>, prec: u8) -> Option<String> {
-        Some(match self.ty(ty) {
-            Ty::Nat(n) => n.to_string(),
-            Ty::SizeAdd(a, b) => {
-                let s = format!("{} + {}", self.size_src(*a, 0)?, self.size_src(*b, 1)?);
-                if prec > 0 { format!("({s})") } else { s }
-            }
-            Ty::SizeMul(a, b) => {
-                let s = format!("{} * {}", self.size_src(*a, 1)?, self.size_src(*b, 2)?);
-                if prec > 1 { format!("({s})") } else { s }
-            }
-            _ => self.ty_src(ty, 2)?,
-        })
-    }
-
     fn row_src(&self, row: &EffectRow) -> Option<String> {
         let mut entries = Vec::new();
         for e in self.slice(row.entries) {
@@ -285,7 +325,7 @@ impl Ast {
             }
             let mut parts = vec![e.name.to_string()];
             for arg in self.slice(e.args) {
-                parts.push(self.ty_src(*arg, 2)?);
+                parts.push(self.ty_src(*arg, 4)?);
             }
             entries.push(parts.join(" "));
         }
@@ -329,7 +369,7 @@ pub enum Item {
     /// in [`Ast::level_params`] and [`Ast::ctx_params`].
     Def {
         name: StrId,
-        sig: Option<Aol<Ty>>,
+        sig: Option<Aol<Expr>>,
         body: Aol<Expr>,
     },
     /// `$ Name : sig = @struct [@extern "abi"] field, ...`. `sig` states the
@@ -341,7 +381,7 @@ pub enum Item {
     /// boundary by value. The string names the ABI, matching the function form.
     Struct {
         name: StrId,
-        sig: Aol<Ty>,
+        sig: Aol<Expr>,
         params: Slice<StrId>,
         splices: Slice<EntrySplice>,
         fields: Slice<FieldDecl>,
@@ -358,7 +398,7 @@ pub enum Item {
     /// `splices` are `!X` entries generating variants, as for structs.
     Union {
         name: StrId,
-        sig: Aol<Ty>,
+        sig: Aol<Expr>,
         params: Slice<StrId>,
         splices: Slice<EntrySplice>,
         variants: Slice<VariantDecl>,
@@ -371,8 +411,8 @@ pub enum Item {
     Alias {
         name: StrId,
         params: Slice<StrId>,
-        ty: Aol<Ty>,
-        sig: Aol<Ty>,
+        ty: Aol<Expr>,
+        sig: Aol<Expr>,
         body: Aol<Expr>,
     },
     /// `$ Name : sig = op : ty, ...` (or `= {}`), `sig` ending in `@Effect`
@@ -381,7 +421,7 @@ pub enum Item {
     /// operation it serves.
     Effect {
         name: StrId,
-        sig: Aol<Ty>,
+        sig: Aol<Expr>,
         params: Slice<StrId>,
         ops: Slice<FieldDecl>,
     },
@@ -407,7 +447,7 @@ pub enum Item {
 #[derive(Clone, Copy, Debug)]
 pub struct FieldDecl {
     pub name: StrId,
-    pub ty: Aol<Ty>,
+    pub ty: Aol<Expr>,
 }
 
 /// One `!X` entry of a struct or union declaration: `X` builds the `@Code` of
@@ -432,7 +472,7 @@ pub struct VariantDecl {
     /// Where what follows `Tag:` starts, the place a new `&` goes.
     pub ctx_at: Option<usize>,
     pub payload: Payload,
-    pub result: Option<Aol<Ty>>,
+    pub result: Option<Aol<Expr>>,
 }
 
 /// A union variant's payload.
@@ -443,76 +483,22 @@ pub enum Payload {
     /// `Tag : { a, b }` / `Tag : { x: A, y: B }` positional or named fields.
     Fields(Slice<PayloadField>),
     /// `Tag : Type` a single bare (non-brace) type.
-    Bare(Aol<Ty>),
+    Bare(Aol<Expr>),
 }
 
 /// A payload field: positional (`type`) or named (`name : type`).
 #[derive(Clone, Copy, Debug)]
 pub struct PayloadField {
     pub name: Option<StrId>,
-    pub ty: Aol<Ty>,
+    pub ty: Aol<Expr>,
 }
 
 // -- types -------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
-pub enum Ty {
-    /// A type constructor: `Int`, `@Int64`, or module-qualified `A.B`.
-    Con { module: Option<StrId>, name: StrId },
-    /// A type variable `` `a ``.
-    Var(StrId),
-    /// A type-level natural literal (a tensor size).
-    Nat(u64),
-    /// A size sum `a + b` (`@Tensor (n + m) T`).
-    SizeAdd(Aol<Ty>, Aol<Ty>),
-    /// A size product `a * b` (`@Tensor (n * m) T`).
-    SizeMul(Aol<Ty>, Aol<Ty>),
-    /// A sized tensor type `@Tensor size elem`: `@Tensor 5 @Int`, `@Tensor n a`.
-    /// `size` is a `Nat` literal, a (Nat-kinded) `Var` or a `+`/`*` of them; a
-    /// matrix nests, `@Tensor m (@Tensor n a)`.
-    Sized { size: Aol<Ty>, elem: Aol<Ty> },
-    /// Type application `Head Arg` (left-associative at use sites).
-    App(Aol<Ty>, Aol<Ty>),
-    /// A compile-time type splice `!X`: `X` is a compile-time expression that
-    /// produces an `@Code` denoting a type, spliced into this annotation. Erased
-    /// before the final (strict) compile: the driver's expand loop runs `X`,
-    /// substitutes the resulting type source at this node's span, and re-parses.
-    MetaE(Aol<Expr>),
-    /// A function type `From -> To`, optionally carrying an effect row.
-    /// `binder` names the parameter of `(x: From) -> To`; a definition's body
-    /// sees it bound, like a record parameter's fields.
-    Arrow {
-        binder: Option<StrId>,
-        from: Aol<Ty>,
-        effect: Option<EffectRow>,
-        to: Aol<Ty>,
-    },
-    /// The unit type `{}`.
-    Unit,
-    /// A tuple type `{ A, B, ... }` (n >= 1).
-    Tuple(Slice<Aol<Ty>>),
-    /// A type written as a term no other variant spells: a lambda, `a ~ b`, a
-    /// projection, a constructor, an `if`, a `let`, an applied lambda. Types
-    /// are expressions (#406): the frontend's checker reduces a `let` and an
-    /// applied lambda that leave a type, rejects what remains, and the kernel
-    /// reads it as any other term.
-    Term(Aol<Expr>),
-    /// A record type `{ x: A, y: B }` (closed) or `{ x: A | r }` (open, `tail` is
-    /// the row variable). A closed record in parameter
-    /// position is also the named-record parameter sugar; an open one (`tail`
-    /// present) is always a row-polymorphic record type.
-    Record {
-        fields: Slice<RecField>,
-        tail: Option<StrId>,
-    },
-}
-
-/// A field of the named-record parameter sugar.
-#[derive(Clone, Copy, Debug)]
-pub struct RecField {
-    pub name: StrId,
-    pub ty: Aol<Ty>,
-}
+//
+// Types are expressions (#406): a type is an [`Expr`] read in type position.
+// A lowercase name is a type variable, any other name a type, `M.T` a
+// qualified one, `@Tensor n T` a sized tensor, a numeral or `+`/`*` a size,
+// and [`Expr::Arrow`] and [`Expr::RecordType`] the function and record types.
 
 /// An effect row `< A, B | `e >` on a function arrow.
 #[derive(Clone, Debug)]
@@ -529,7 +515,7 @@ pub struct EffectRow {
 #[derive(Clone, Copy, Debug)]
 pub struct RowEntry {
     pub name: StrId,
-    pub args: Slice<Aol<Ty>>,
+    pub args: Slice<Aol<Expr>>,
     pub span: Span,
     pub meta: Option<Aol<Expr>>,
 }
@@ -759,7 +745,7 @@ pub enum Expr {
     /// checking hint; lowering emits `e` unchanged.
     Ascribe {
         expr: Aol<Expr>,
-        ty: Aol<Ty>,
+        ty: Aol<Expr>,
     },
     /// `&{.f = e, ...}` in argument position: values for the named `&`
     /// fields of the callee, its levels, types, sizes and instances; the ones
@@ -805,7 +791,7 @@ pub enum FieldInit {
 #[derive(Clone, Copy, Debug)]
 pub struct UseField {
     pub name: StrId,
-    pub ty: Aol<Ty>,
+    pub ty: Aol<Expr>,
     pub before: u32,
     pub span: Span,
 }
@@ -818,7 +804,7 @@ pub const SIZE_OF: &str = "@Size";
 #[derive(Clone, Copy, Debug)]
 pub struct Binding {
     pub pat: Aol<Pattern>,
-    pub sig: Option<Aol<Ty>>,
+    pub sig: Option<Aol<Expr>>,
     pub value: Aol<Expr>,
 }
 
@@ -827,7 +813,7 @@ pub struct Binding {
 #[derive(Clone, Copy, Debug)]
 pub struct LamParam {
     pub pat: Aol<Pattern>,
-    pub sig: Option<Aol<Ty>>,
+    pub sig: Option<Aol<Expr>>,
 }
 
 /// One arm of a match, or a value arm of a handler. Or-patterns (`| p1 | p2 => e`)

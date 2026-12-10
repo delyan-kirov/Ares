@@ -21,7 +21,7 @@ use super::*;
 // ## Definitions against their signatures
 
 impl<'a> Checker<'a> {
-    pub(super) fn sig_has_row_tail(&self, sig: Aol<Ty>) -> bool {
+    pub(super) fn sig_has_row_tail(&self, sig: Aol<Expr>) -> bool {
         let (mut sites, mut tails) = (Vec::new(), Vec::new());
         for root in self.sig_roots(sig) {
             sig_var_sites(self.ast, root, Span::at(0), &mut sites, &mut tails);
@@ -119,14 +119,14 @@ impl<'a> Checker<'a> {
     /// signature leaves to lambdas, because it binds by hand one the signature
     /// already binds (`f : {} -> T = \_ => e`, or `\p => p.x` for a record
     /// parameter). `None` when the lambda fits: the error is a different one.
-    fn sig_bound_mismatch(&self, def: &Def, sig: Aol<Ty>) -> Option<Diagnostic> {
+    fn sig_bound_mismatch(&self, def: &Def, sig: Aol<Expr>) -> Option<Diagnostic> {
         let added = *self.ast.sig_bound.get(def.body)? as usize;
         let Expr::Lambda { params, body: inner } = self.node(def.body) else { return None };
         let params = self.ast.slice(*params);
         let written = &params[added..];
         let mut spine = Vec::new();
         let mut cur = sig;
-        while let Ty::Arrow { from, to, .. } = self.tnode(cur) {
+        while let Expr::Arrow { from, to, .. } = self.node(cur) {
             spine.push((cur, *from));
             cur = *to;
         }
@@ -140,15 +140,15 @@ impl<'a> Checker<'a> {
         let mut edits = Vec::new();
         let mut sure = true;
         for (j, (p, &(arrow, from))) in written[..extra].iter().zip(bound).enumerate() {
-            let binder = match self.tnode(arrow) {
-                Ty::Arrow { binder, .. } => *binder,
+            let binder = match self.node(arrow) {
+                Expr::Arrow { binder, .. } => *binder,
                 _ => None,
             };
-            match (self.pnode(p.pat), binder, self.tnode(from)) {
+            match (self.pnode(p.pat), binder, self.node(from)) {
                 (Pattern::Wild, _, _) => {}
                 (Pattern::Var(n), Some(b), _) if *n == b => {}
-                (Pattern::Var(n), None, Ty::Record { .. } | Ty::Unit) => {
-                    let t = self.ast.ty_span(from)?;
+                (Pattern::Var(n), None, Expr::RecordType { .. } | Expr::Unit) => {
+                    let t = self.ast.expr_span(from)?;
                     edits.push(Edit::new(Span::at(t.start), format!("({n}: ")));
                     edits.push(Edit::new(Span::at(t.end), ")"));
                 }
@@ -165,8 +165,8 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|&(arrow, from)| {
                 let ty = self.ast.ty_source(from).unwrap_or_else(|| "_".into());
-                match self.tnode(arrow) {
-                    Ty::Arrow { binder: Some(b), .. } => format!("`({b}: {ty})`"),
+                match self.node(arrow) {
+                    Expr::Arrow { binder: Some(b), .. } => format!("`({b}: {ty})`"),
                     _ => format!("`{ty}`"),
                 }
             })
@@ -1256,7 +1256,7 @@ impl<'a> Checker<'a> {
                 let (expr, ty) = (*expr, *ty);
                 let mut tvars = self.scoped_tvars.clone();
                 let t = self.ty_reporting(ty, &mut tvars, None);
-                self.check(expr, t).map_err(|d| match self.ast.ty_span(ty) {
+                self.check(expr, t).map_err(|d| match self.ast.expr_span(ty) {
                     Some(span) if d.root().code == Code::TypeMismatch => {
                         d.with_label(span, "expected because of this annotation")
                     }
@@ -1274,7 +1274,7 @@ impl<'a> Checker<'a> {
             // unknown name in it is reported the same way.
             Expr::Arrow { .. } | Expr::RecordType { .. } => {
                 let mut tvars = self.scoped_tvars.clone();
-                let ty = self.ty_reporting(Written::Expr(e), &mut tvars, None);
+                let ty = self.ty_reporting(e, &mut tvars, None);
                 self.type_terms.insert(e);
                 Ok(self.universe_holding(ty))
             }
@@ -2047,7 +2047,7 @@ impl<'a> Checker<'a> {
                 let mut subst = subst_from_args(&info.params, &args, &mut self.unifier);
                 self.own_sizes(name, &info, &mut subst, Some((span, OpaqueFrom::Projection)));
                 if let Some((_, ty)) = info.fields.iter().find(|(n, _)| *n == field) {
-                    return Ok(self.ty_of_ast(*ty, &mut subst));
+                    return Ok(self.elaborate(*ty, &mut subst));
                 }
             }
         }
@@ -2320,7 +2320,7 @@ impl<'a> Checker<'a> {
             }
             // Check (not infer) so a `[..]` literal field takes its element/size or
             // Array-ness from the declared field type (bidirectional), like a call arg.
-            let want = self.ty_of_ast(info.fields[slot].1, &mut subst);
+            let want = self.elaborate(info.fields[slot].1, &mut subst);
             self.check(value, want)?;
         }
         // A C union's members share offset 0, so a literal picks exactly one of
@@ -2375,7 +2375,7 @@ impl<'a> Checker<'a> {
                 let nat = self.unifier.types.con(ty::NAT);
                 self.unifier.unify(got, nat, "in a record update")?;
             } else {
-                let want = self.ty_of_ast(ty, &mut subst);
+                let want = self.elaborate(ty, &mut subst);
                 self.unifier.unify(got, want, "in a record update")?;
             }
         }
@@ -2925,7 +2925,7 @@ pub(super) struct SigVars {
     opaque: Vec<OpaqueVar>,
     /// The signature and its context scheme, before generalising, for one
     /// with `&` fields. See Note [Context schemes].
-    pub(super) ctx_scheme: Option<(Aol<Ty>, Type)>,
+    pub(super) ctx_scheme: Option<(Aol<Expr>, Type)>,
 }
 
 /// Collect the type variables appearing in `ty`, in order of first appearance.
@@ -2934,50 +2934,53 @@ pub(super) struct SigVars {
 /// `outer`). The names of effect-row and record tails go to `tails` instead.
 pub(super) fn sig_var_sites(
     ast: &Ast,
-    ty: Aol<Ty>,
+    ty: Aol<Expr>,
     outer: Span,
     out: &mut Vec<(StrId, Span)>,
     tails: &mut Vec<StrId>,
 ) {
-    let span = ast.ty_span(ty).unwrap_or(outer);
+    let span = ast.expr_span(ty).unwrap_or(outer);
     let row = |row: &EffectRow, out: &mut Vec<(StrId, Span)>, tails: &mut Vec<StrId>| {
         for entry in ast.slice(row.entries) {
             ast.slice(entry.args).iter().for_each(|a| sig_var_sites(ast, *a, span, out, tails));
         }
         tails.extend(row.tail);
     };
-    match ast.ty(ty) {
-        Ty::Var(name) => {
-            let name = *name;
-            if !out.iter().any(|(n, _)| *n == name) {
-                out.push((name, span));
-            }
+    if let Some(name) = ast.type_var(ty) {
+        if !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, span));
         }
-        Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
+        return;
+    }
+    if let Some((a, b)) = ast.size_operands(ty) {
+        sig_var_sites(ast, a, span, out, tails);
+        sig_var_sites(ast, b, span, out, tails);
+        return;
+    }
+    match ast.expr(ty) {
+        Expr::App(a, b) if !ast.lambda_headed(ty) => {
             sig_var_sites(ast, *a, span, out, tails);
             sig_var_sites(ast, *b, span, out, tails);
         }
-        Ty::Arrow { from, effect, to, .. } => {
+        Expr::Arrow { from, effect, to, .. } => {
             sig_var_sites(ast, *from, span, out, tails);
             if let Some(effect) = effect {
                 row(effect, out, tails);
             }
             sig_var_sites(ast, *to, span, out, tails);
         }
-        Ty::Tuple(items) => {
+        Expr::Tuple(items) => {
             ast.slice(*items).iter().for_each(|t| sig_var_sites(ast, *t, span, out, tails))
         }
-        Ty::Record { fields, tail } => {
+        Expr::RecordType { fields, tail } => {
             ast.slice(*fields).iter().for_each(|f| sig_var_sites(ast, f.ty, span, out, tails));
             tails.extend(*tail);
         }
-        Ty::Sized { size, elem, .. } => {
-            sig_var_sites(ast, *size, span, out, tails);
-            sig_var_sites(ast, *elem, span, out, tails);
-        }
+        Expr::Var { module: None, name } if name.as_str() == "_" => term_var_sites(ast, ty, span, out),
+        Expr::Var { .. } | Expr::Variant { .. } | Expr::Unit | Expr::Splice(..) => {}
+        Expr::Int(n) if *n >= 0 => {}
         // A proposition names the signature's variables as terms.
-        Ty::Term(e) => term_var_sites(ast, *e, span, out),
-        Ty::Con { .. } | Ty::Nat(_) | Ty::Unit | Ty::MetaE(..) => {}
+        _ => term_var_sites(ast, ty, span, out),
     }
 }
 
@@ -3104,21 +3107,25 @@ fn unhandled_effect(msg: &str) -> Option<String> {
 }
 
 /// Where `ty` writes `_`, a type left to elaboration, if anywhere.
-pub(super) fn first_wildcard(ast: &Ast, ty: Aol<Ty>) -> Option<Span> {
-    let span = || ast.ty_span(ty).unwrap_or(Span::at(0));
+pub(super) fn first_wildcard(ast: &Ast, ty: Aol<Expr>) -> Option<Span> {
+    let span = || ast.expr_span(ty).unwrap_or(Span::at(0));
     let row = |row: &EffectRow| {
         ast.slice(row.entries).iter().find_map(|entry| ast.slice(entry.args).iter().find_map(|a| first_wildcard(ast, *a)))
     };
-    match ast.ty(ty) {
-        Ty::Term(e) if is_wildcard(ast, *e) => Some(span()),
-        Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => first_wildcard(ast, *a).or_else(|| first_wildcard(ast, *b)),
-        Ty::Sized { size, elem } => first_wildcard(ast, *size).or_else(|| first_wildcard(ast, *elem)),
-        Ty::Arrow { from, effect, to, .. } => first_wildcard(ast, *from)
+    if is_wildcard(ast, ty) {
+        return Some(span());
+    }
+    if let Some((a, b)) = ast.size_operands(ty) {
+        return first_wildcard(ast, a).or_else(|| first_wildcard(ast, b));
+    }
+    match ast.expr(ty) {
+        Expr::App(a, b) if !ast.lambda_headed(ty) => first_wildcard(ast, *a).or_else(|| first_wildcard(ast, *b)),
+        Expr::Arrow { from, effect, to, .. } => first_wildcard(ast, *from)
             .or_else(|| effect.as_ref().and_then(row))
             .or_else(|| first_wildcard(ast, *to)),
-        Ty::Tuple(items) => ast.slice(*items).iter().find_map(|t| first_wildcard(ast, *t)),
-        Ty::Record { fields, .. } => ast.slice(*fields).iter().find_map(|f| first_wildcard(ast, f.ty)),
-        Ty::Var(_) | Ty::Con { .. } | Ty::Nat(_) | Ty::Unit | Ty::MetaE(..) | Ty::Term(_) => None,
+        Expr::Tuple(items) => ast.slice(*items).iter().find_map(|t| first_wildcard(ast, *t)),
+        Expr::RecordType { fields, .. } => ast.slice(*fields).iter().find_map(|f| first_wildcard(ast, f.ty)),
+        _ => None,
     }
 }
 

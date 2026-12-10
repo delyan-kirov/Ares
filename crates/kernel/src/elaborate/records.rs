@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use frontend::{Expr, FieldInit, Ty, Type, TypeNode};
+use frontend::{Expr, FieldInit, Type, TypeNode};
 use utilities::{Aol, Span, StrId};
 
 use super::{app, level_above, raw, sort, var, Elab, Out, Scope, STRUCT_TAG};
@@ -143,32 +143,28 @@ pub(super) fn row_entries(types: &frontend::Types, mut t: Type) -> (Vec<(StrId, 
 
 /// The record row variables of signature `sig`: the tails of its record
 /// types.
-pub(super) fn record_tails(ast: &frontend::Ast, sig: Aol<Ty>, out: &mut Vec<StrId>) {
-    match ast.ty(sig) {
-        Ty::Record { fields, tail } => {
+pub(super) fn record_tails(ast: &frontend::Ast, sig: Aol<Expr>, out: &mut Vec<StrId>) {
+    match ast.expr(sig) {
+        Expr::RecordType { fields, tail } => {
             out.extend(*tail);
             for f in ast.slice(*fields).iter() {
                 record_tails(ast, f.ty, out);
             }
         }
-        Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
+        Expr::App(a, b) if !ast.lambda_headed(sig) => {
             record_tails(ast, *a, out);
             record_tails(ast, *b, out);
         }
-        Ty::Arrow { from, to, .. } => {
+        Expr::Arrow { from, to, .. } => {
             record_tails(ast, *from, out);
             record_tails(ast, *to, out);
         }
-        Ty::Tuple(items) => {
+        Expr::Tuple(items) => {
             for t in ast.slice(*items).iter() {
                 record_tails(ast, *t, out);
             }
         }
-        Ty::Sized { size, elem } => {
-            record_tails(ast, *size, out);
-            record_tails(ast, *elem, out);
-        }
-        Ty::Con { .. } | Ty::Var(_) | Ty::Nat(_) | Ty::Unit | Ty::Term(_) | Ty::MetaE(_) => {}
+        _ => {}
     }
 }
 
@@ -493,7 +489,7 @@ impl<'a> Elab<'_, 'a, '_> {
     /// row fields the use instantiates as `rows`: at the checker's type `t`
     /// for the use, the fields of each instantiated row moved into sorted
     /// order. See Note [Records as nested pairs].
-    pub(super) fn adapt_use(&mut self, sig: Aol<Ty>, t: Type, rows: &HashMap<StrId, Vec<StrId>>, applied: Raw, scope: &Scope, span: Span) -> Out<Raw> {
+    pub(super) fn adapt_use(&mut self, sig: Aol<Expr>, t: Type, rows: &HashMap<StrId, Vec<StrId>>, applied: Raw, scope: &Scope, span: Span) -> Out<Raw> {
         if !self.reorders(sig, rows) {
             return Ok(applied);
         }
@@ -503,19 +499,19 @@ impl<'a> Elab<'_, 'a, '_> {
     /// Whether some record of written type `ty` has its fields out of
     /// order once its row variable is instantiated with the labels `rows`
     /// gives it.
-    fn reorders(&self, ty: Aol<Ty>, rows: &HashMap<StrId, Vec<StrId>>) -> bool {
+    fn reorders(&self, ty: Aol<Expr>, rows: &HashMap<StrId, Vec<StrId>>) -> bool {
         let ast = self.ast();
-        match ast.ty(ty) {
-            Ty::Record { fields, tail } => {
+        match ast.expr(ty) {
+            Expr::RecordType { fields, tail } => {
                 let written: Vec<StrId> = ast.slice(*fields).iter().map(|f| f.name).collect();
                 let added = tail.and_then(|t| rows.get(&t)).cloned().unwrap_or_default();
                 let mut kernel = sorted(written);
                 kernel.extend(sorted(added));
                 kernel != sorted(kernel.clone()) || ast.slice(*fields).iter().any(|f| self.reorders(f.ty, rows))
             }
-            Ty::App(a, b) => self.reorders(*a, rows) || self.reorders(*b, rows),
-            Ty::Arrow { from, to, .. } => self.reorders(*from, rows) || self.reorders(*to, rows),
-            Ty::Tuple(items) => ast.slice(*items).iter().any(|t| self.reorders(*t, rows)),
+            Expr::App(a, b) => self.reorders(*a, rows) || self.reorders(*b, rows),
+            Expr::Arrow { from, to, .. } => self.reorders(*from, rows) || self.reorders(*to, rows),
+            Expr::Tuple(items) => ast.slice(*items).iter().any(|t| self.reorders(*t, rows)),
             _ => false,
         }
     }
@@ -523,13 +519,13 @@ impl<'a> Elab<'_, 'a, '_> {
     /// `v`, of written type `ty` instantiated by `rows`, as a value of the
     /// checker's `t` when `forward`, else the other way round.
     #[allow(clippy::too_many_arguments)]
-    fn adapt(&mut self, ty: Aol<Ty>, t: Type, rows: &HashMap<StrId, Vec<StrId>>, v: Raw, forward: bool, scope: &Scope, span: Span) -> Out<Raw> {
+    fn adapt(&mut self, ty: Aol<Expr>, t: Type, rows: &HashMap<StrId, Vec<StrId>>, v: Raw, forward: bool, scope: &Scope, span: Span) -> Out<Raw> {
         if !self.reorders(ty, rows) {
             return Ok(v);
         }
         let types = self.comp.units[scope.unit].checker.types();
-        match (self.ast().ty(ty), types.node(t)) {
-            (Ty::Arrow { from, to, effect, .. }, TypeNode::Arrow(dom, cod, eff)) => {
+        match (self.ast().expr(ty), types.node(t)) {
+            (Expr::Arrow { from, to, effect, .. }, TypeNode::Arrow(dom, cod, eff)) => {
                 let pure = effect.as_ref().is_none_or(|r| self.ast().slice(r.entries).is_empty() && r.tail.is_none());
                 if !pure || !matches!(types.node(eff), TypeNode::RowEmpty) {
                     return Err("a row-polymorphic record in an effectful function's type".into());
@@ -540,7 +536,7 @@ impl<'a> Elab<'_, 'a, '_> {
                 let body = self.adapt(to, cod, rows, app(v, arg), forward, scope, span)?;
                 Ok(raw(RawKind::Lam(x, None, Box::new(body)), span))
             }
-            (Ty::Record { fields, tail }, TypeNode::Record(row)) => {
+            (Expr::RecordType { fields, tail }, TypeNode::Record(row)) => {
                 if self.ast().slice(*fields).iter().any(|f| self.reorders(f.ty, rows)) {
                     return Err("a row-polymorphic record inside a record".into());
                 }
@@ -584,7 +580,7 @@ impl<'a> Elab<'_, 'a, '_> {
     }
 
     /// The record row variables `sig` declares among its `&` fields.
-    pub(super) fn record_rows_of(&self, sig: Aol<Ty>) -> Vec<StrId> {
+    pub(super) fn record_rows_of(&self, sig: Aol<Expr>) -> Vec<StrId> {
         let mut tails = Vec::new();
         record_tails(self.ast(), sig, &mut tails);
         tails

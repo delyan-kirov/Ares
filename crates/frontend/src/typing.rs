@@ -16,7 +16,7 @@
 //! modules each hold one concern of the [`Checker`]: `declarations`,
 //! `signatures` (written types), `patterns`, `imports` and `externs`.
 //!
-//! The AST is read through a borrowed [`Ast`]: `Checker::node`, `tnode` and
+//! The AST is read through a borrowed [`Ast`]: `Checker::node` and
 //! `pnode` resolve handles to `'a`-lived data, independent of the `&mut self`
 //! borrow, so a node can be read and its children inferred in the same method.
 //! Names stay [`StrId`]s throughout: the checker's tables are keyed by them, and
@@ -53,7 +53,7 @@ use std::rc::Rc;
 
 use crate::parser::data::{
     Ast, Binding, EffectRow, EntrySplice, Expr, FieldInit, FieldPat, Item, LamParam, Pattern, Payload, Program,
-    RowEntry, SliceSlot, Ty, UseField, SIZE_OF,
+    RowEntry, SliceSlot, UseField, SIZE_OF,
 };
 use utilities::{Aol, Slice, StrId};
 use utilities::{diag, Applicability, Code, Diagnostic, Edit, ExternArg, Result, Span};
@@ -64,7 +64,7 @@ use crate::typing::unify::Unifier;
 use algorithm_w::*;
 use declarations::*;
 use imports::*;
-use signatures::{FreeNames, Unbound, Written};
+use signatures::{FreeNames, Unbound};
 use ctx_sizes::{SizePending, SizeUse};
 pub use resolved::{
     collect_resolved, CtxVal, Declarations, ExternSpec, HookImpl, LazySlots, ReflectInfo, Resolved, Shape, StructShape,
@@ -108,7 +108,7 @@ impl ParamKind {
 struct StructInfo {
     params: Vec<StrId>,
     kinds: Vec<ParamKind>,
-    fields: Vec<(StrId, Aol<Ty>)>,
+    fields: Vec<(StrId, Aol<Expr>)>,
     crepr: bool,
     /// A C `union` (`@union @extern`): members share offset 0. Handled as a C-repr
     /// struct otherwise; only its layout and single-member construction differ.
@@ -138,8 +138,8 @@ struct UnionInfo {
 #[derive(Clone)]
 struct VariantSig {
     tag: StrId,
-    payload: Vec<(Option<StrId>, Aol<Ty>)>,
-    result: Option<Aol<Ty>>,
+    payload: Vec<(Option<StrId>, Aol<Expr>)>,
+    result: Option<Aol<Expr>>,
     /// The variables of a stated result that are not parameters, `n` in
     /// `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`, each with what it ranges over.
     own: Vec<(StrId, ParamKind)>,
@@ -215,7 +215,7 @@ pub struct Checker<'a> {
     crepr_layouts: HashMap<StrId, utilities::CLayout>,
     /// Type aliases: `name -> (declared params, body)`. An applied alias is
     /// expanded by substituting its arguments for the parameters in the body.
-    aliases: HashMap<StrId, (Vec<StrId>, Aol<Ty>)>,
+    aliases: HashMap<StrId, (Vec<StrId>, Aol<Expr>)>,
     /// For each alias, the level of each parameter its signature puts in a
     /// numbered universe, `1` of `(t: @Type 1)`: an argument must fit it.
     alias_param_levels: HashMap<StrId, Vec<Option<u32>>>,
@@ -280,25 +280,25 @@ pub struct Checker<'a> {
     /// value in [`Self::ctx_args`]; lowering injects it as a leading argument.
     /// Populated up front (own module) so resolution is order-independent, and
     /// extended from imports.
-    global_ctx: HashMap<StrId, Aol<Ty>>,
+    global_ctx: HashMap<StrId, Aol<Expr>>,
     /// The same, keyed by `(module, name)` so a QUALIFIED use (`MOD.f`) plans its
     /// context too (the bare-keyed map collides when two modules define the name).
-    qualified_ctx: HashMap<(StrId, StrId), Aol<Ty>>,
+    qualified_ctx: HashMap<(StrId, StrId), Aol<Expr>>,
     /// This module's own context-bearing definitions, re-exported to importers.
-    own_ctx: Vec<(StrId, Aol<Ty>)>,
+    own_ctx: Vec<(StrId, Aol<Expr>)>,
     /// The signatures with `&` fields, by bare and by qualified name, and
     /// this module's own: an explicit `&{.t = T}` argument names a field.
-    ctx_sigs: HashMap<StrId, Aol<Ty>>,
-    qualified_ctx_sigs: HashMap<(StrId, StrId), Aol<Ty>>,
-    own_ctx_sigs: Vec<(StrId, Aol<Ty>)>,
+    ctx_sigs: HashMap<StrId, Aol<Expr>>,
+    qualified_ctx_sigs: HashMap<(StrId, StrId), Aol<Expr>>,
+    own_ctx_sigs: Vec<(StrId, Aol<Expr>)>,
     /// The context scheme of each signature with a `&` that binds levels
     /// or fields (own and imported), and this module's own to export.
     /// See Note [Context schemes].
-    ctx_schemes: HashMap<Aol<Ty>, Type>,
-    own_ctx_schemes: Vec<(Aol<Ty>, Type)>,
+    ctx_schemes: HashMap<Aol<Expr>, Type>,
+    own_ctx_schemes: Vec<(Aol<Expr>, Type)>,
     /// While a component is checked, the scheme each signed member's uses
     /// inside it instantiate. See Note [Recursive uses share levels].
-    rec_schemes: HashMap<Aol<Ty>, Type>,
+    rec_schemes: HashMap<Aol<Expr>, Type>,
     /// Explicit `&{...}` arguments, keyed by the head reference site.
     ctx_given: HashMap<Aol<Expr>, Vec<UseOverride>>,
     /// `@Nat` fields passed at run time (see `ctx_sizes`): the definition whose
@@ -309,16 +309,16 @@ pub struct Checker<'a> {
     /// module's to export; and the results lowering reads.
     checking_def: Option<StrId>,
     /// The signature of the definition whose body is being checked.
-    checking_sig: Option<Aol<Ty>>,
-    def_sizes: HashMap<StrId, (Aol<Ty>, Aol<Expr>, Vec<(StrId, Type)>)>,
+    checking_sig: Option<Aol<Expr>>,
+    def_sizes: HashMap<StrId, (Aol<Expr>, Aol<Expr>, Vec<(StrId, Type)>)>,
     /// The variables each definition's signature names, for showing its type
     /// in the signature's own terms.
     var_names: HashMap<StrId, Vec<(Type, StrId)>>,
     size_refs: HashMap<StrId, HashSet<StrId>>,
     size_pending: Vec<SizePending>,
     size_uses: Vec<SizeUse>,
-    runtime_sizes: HashMap<Aol<Ty>, Vec<StrId>>,
-    own_runtime_sizes: Vec<(Aol<Ty>, Vec<StrId>)>,
+    runtime_sizes: HashMap<Aol<Expr>, Vec<StrId>>,
+    own_runtime_sizes: Vec<(Aol<Expr>, Vec<StrId>)>,
     size_params: HashMap<Aol<Expr>, Vec<StrId>>,
     size_args: HashMap<Aol<Expr>, Vec<CtxVal>>,
     /// The instance fields each definition, by its body, binds in its leading
@@ -327,7 +327,7 @@ pub struct Checker<'a> {
     /// This module's type-level globals by name, each the type it unfolds
     /// to, known before their registration so a `&` field's sort can be
     /// read through one anywhere in the module.
-    own_alias_bodies: HashMap<StrId, (Vec<StrId>, Aol<Ty>)>,
+    own_alias_bodies: HashMap<StrId, (Vec<StrId>, Aol<Expr>)>,
     /// This module's interface wrappers: a context-bearing definition whose body
     /// only projects one field of its context, mapped to that field (see
     /// [`instances::wrapper_field`]).
@@ -394,7 +394,7 @@ pub struct Checker<'a> {
     /// Every type node of an imported declaration (struct fields, variant
     /// payloads, alias bodies, context signatures). Elaborating one of these
     /// may name a hidden type.
-    foreign_tys: HashSet<Aol<Ty>>,
+    foreign_tys: HashSet<Aol<Expr>>,
     /// The effects this module declares, exported so an importer can type a
     /// qualified `Effect.op` reference.
     own_effects: Vec<StrId>,
@@ -949,10 +949,6 @@ impl<'a> Checker<'a> {
         self.ast.expr(e)
     }
 
-    fn tnode(&self, t: Aol<Ty>) -> &'a Ty {
-        self.ast.ty(t)
-    }
-
     fn pnode(&self, p: Aol<Pattern>) -> &'a Pattern {
         self.ast.pat(p)
     }
@@ -1336,7 +1332,7 @@ impl<'a> Checker<'a> {
         for decl in &declared {
             self.unifier.vars_with_levels(*decl, &mut keep);
         }
-        let ctx_schemes: Vec<(Aol<Ty>, Type)> = sig_vars.iter().filter_map(|v| v.ctx_scheme).collect();
+        let ctx_schemes: Vec<(Aol<Expr>, Type)> = sig_vars.iter().filter_map(|v| v.ctx_scheme).collect();
         for (_, scheme) in &ctx_schemes {
             self.unifier.vars_with_levels(*scheme, &mut keep);
         }
@@ -1586,7 +1582,7 @@ impl<'a> Checker<'a> {
     /// The sort a `&` field's written type `ty` is, read through the
     /// type-level globals at its head: `@Type`, `@Nat`, `@Row`, `@Effect` or
     /// `@Class`, or `None` for a field instance search or a proof solves.
-    pub fn field_sort(&self, ty: Aol<Ty>) -> Option<&'static str> {
+    pub fn field_sort(&self, ty: Aol<Expr>) -> Option<&'static str> {
         self.sort_of_ast(ty)
     }
 
@@ -1874,7 +1870,7 @@ impl<'a> Checker<'a> {
                 if op.as_str() == ">=" && matches!(self.node(rhs), Expr::Int(0)) {
                     return Err(dependent_only(Some(span), "a level that may be 0 (a universe of propositions)"));
                 }
-                let (a, b) = (self.level_of_ast(Written::Expr(lhs), names)?, self.level_of_ast(Written::Expr(rhs), names)?);
+                let (a, b) = (self.level_of_ast(lhs, names)?, self.level_of_ast(rhs, names)?);
                 let one_more = |c: &mut Self, t: Type| c.unifier.types.add(TypeNode::LevelAdd(t, 1));
                 match op.as_str() {
                     "<" => out.push((one_more(self, a), b)),
@@ -2141,7 +2137,7 @@ fn defined_twice(name: StrId, module: StrId, at: Span, first: Option<Span>, acro
 struct Def {
     name: StrId,
     name_span: Option<Span>,
-    sig: Option<Aol<Ty>>,
+    sig: Option<Aol<Expr>>,
     /// Whether the signature declares an instance field, so the definition
     /// takes a context parameter (see `ctx_fields`).
     ctx: bool,

@@ -350,7 +350,7 @@ impl<'a> Checker<'a> {
                 self.alias_param_levels.insert(name, l.clone());
             }
         }
-        let mut roots: Vec<Aol<Ty>> = Vec::new();
+        let mut roots: Vec<Aol<Expr>> = Vec::new();
         for s in other.structs.values() {
             roots.extend(s.fields.iter().map(|(_, t)| *t));
         }
@@ -660,42 +660,43 @@ impl<'a> Checker<'a> {
 }
 
 /// Every type node in `ty`, itself included.
-pub(super) fn collect_ty_nodes(ast: &Ast, ty: Aol<Ty>, out: &mut HashSet<Aol<Ty>>) {
+pub(super) fn collect_ty_nodes(ast: &Ast, ty: Aol<Expr>, out: &mut HashSet<Aol<Expr>>) {
     if !out.insert(ty) {
         return;
     }
-    let row = |row: &EffectRow, out: &mut HashSet<Aol<Ty>>| {
+    let row = |row: &EffectRow, out: &mut HashSet<Aol<Expr>>| {
         for entry in ast.slice(row.entries) {
             ast.slice(entry.args)
                 .iter()
                 .for_each(|a| collect_ty_nodes(ast, *a, out));
         }
     };
-    match ast.ty(ty) {
-        Ty::Con { .. } | Ty::Var(_) | Ty::Nat(_) | Ty::MetaE(_) | Ty::Unit | Ty::Term(_) => {}
-        Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
+    if let Some((a, b)) = ast.size_operands(ty) {
+        collect_ty_nodes(ast, a, out);
+        collect_ty_nodes(ast, b, out);
+        return;
+    }
+    match ast.expr(ty) {
+        Expr::App(a, b) if !ast.lambda_headed(ty) => {
             collect_ty_nodes(ast, *a, out);
             collect_ty_nodes(ast, *b, out);
         }
-        Ty::Sized { size, elem, .. } => {
-            collect_ty_nodes(ast, *size, out);
-            collect_ty_nodes(ast, *elem, out);
-        }
-        Ty::Arrow { from, effect, to, .. } => {
+        Expr::Arrow { from, effect, to, .. } => {
             collect_ty_nodes(ast, *from, out);
             collect_ty_nodes(ast, *to, out);
             if let Some(r) = effect {
                 row(r, out);
             }
         }
-        Ty::Tuple(items) => ast
+        Expr::Tuple(items) => ast
             .slice(*items)
             .iter()
             .for_each(|t| collect_ty_nodes(ast, *t, out)),
-        Ty::Record { fields, .. } => ast
+        Expr::RecordType { fields, .. } => ast
             .slice(*fields)
             .iter()
             .for_each(|f| collect_ty_nodes(ast, f.ty, out)),
+        _ => {}
     }
 }
 

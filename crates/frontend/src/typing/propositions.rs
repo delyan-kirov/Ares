@@ -17,7 +17,6 @@
 //! type), [`Checker::proof_form`] (a proof in a term), [`Checker::let_static`].
 
 use super::*;
-use super::signatures::Written;
 
 /// A value a proposition compares, evaluated: a size, a boolean, a type, or
 /// a `_` not known yet.
@@ -114,20 +113,6 @@ impl<'a> Checker<'a> {
         self.as_proposition(s, self.ast.expr_span(e))
     }
 
-    /// `not b` written in a type, which reads as a type application.
-    pub(super) fn negation_of(&mut self, ty: Written, tvars: &HashMap<StrId, Type>) -> Result<Type> {
-        let Written::Ty(ty) = ty else { unreachable!("an expression `not b` is a proposition") };
-        let s = self.static_of_ty(ty, tvars)?;
-        self.as_proposition(s, self.ast.ty_span(ty))
-    }
-
-    /// Whether `ty` is `not b` written in type syntax. An expression `not b`
-    /// is a proposition already ([`Self::is_proposition_shaped`]).
-    pub(super) fn is_negation(&self, ty: Written, tvars: &HashMap<StrId, Type>) -> bool {
-        matches!(ty, Written::Ty(ty) if matches!(self.tnode(ty), Ty::App(head, _)
-            if matches!(self.tnode(*head), Ty::Var(n) if n.as_str() == "not" && !tvars.contains_key(n))))
-    }
-
     /// A value standing where a type is expected: a type as itself, and a
     /// boolean `b` as `b ~ true`.
     pub(super) fn as_proposition(&mut self, s: Static, span: Option<Span>) -> Result<Type> {
@@ -142,32 +127,6 @@ impl<'a> Checker<'a> {
                 Code::TypeMismatch, span.unwrap_or(Span::at(0)), 0,
                 "a size stands where a type is expected"
             )),
-        }
-    }
-
-    /// A value written in type syntax: the parser reads `not b` and the
-    /// names in it as types.
-    fn static_of_ty(&mut self, ty: Aol<Ty>, tvars: &HashMap<StrId, Type>) -> Result<Static> {
-        match *self.tnode(ty) {
-            Ty::Term(e) => self.static_of(e, tvars, &[]),
-            Ty::Nat(n) => Ok(Static::Size(self.unifier.types.nat(n))),
-            Ty::Var(name) if tvars.contains_key(&name) && self.unifier.is_size(tvars[&name]) => Ok(Static::Size(tvars[&name])),
-            Ty::Var(name) if !tvars.contains_key(&name) && matches!(name.as_str(), ty::TRUE | ty::FALSE) => {
-                Ok(Static::Bool(self.unifier.types.bool_lit(name.as_str() == ty::TRUE)))
-            }
-            Ty::App(_, x) if self.is_negation(Written::Ty(ty), tvars) => {
-                match self.static_of_ty(x, tvars)? {
-                    Static::Bool(b) | Static::Unknown(b) => Ok(Static::Bool(self.unifier.types.bool_op(BoolOp::Not, &[b]))),
-                    s => Err(diag!(
-                        Code::TypeMismatch, self.ast.ty_span(x).unwrap_or(Span::at(0)), 0,
-                        "expected a boolean in a type, found {}", s.sort()
-                    )),
-                }
-            }
-            _ => {
-                let mut tvars = tvars.clone();
-                Ok(Static::Type(self.ty_of_ast(ty, &mut tvars)))
-            }
         }
     }
 
@@ -237,7 +196,7 @@ impl<'a> Checker<'a> {
             }
             Expr::Arrow { .. } | Expr::RecordType { .. } => {
                 let mut tvars = tvars.clone();
-                Ok(Static::Type(self.ty_reporting(Written::Expr(e), &mut tvars, None)))
+                Ok(Static::Type(self.ty_reporting(e, &mut tvars, None)))
             }
             Expr::App(..) => self.static_type_app(e, tvars, env),
             _ => Err(not_evaluated(span)),
@@ -335,7 +294,7 @@ impl<'a> Checker<'a> {
         if let Some((params, body)) = self.aliases.get(&name).cloned() {
             if params.len() == values.len() {
                 let mut sub: HashMap<StrId, Type> = params.iter().copied().zip(values.iter().copied()).collect();
-                let expanded = self.ty_of_ast(body, &mut sub);
+                let expanded = self.elaborate(body, &mut sub);
                 return Ok(Static::Type(self.unifier.types.alias(name, values, expanded)));
             }
             return Err(dependent_only(span, "a type-level function applied to too few arguments in a proposition"));
@@ -645,7 +604,7 @@ impl<'a> Checker<'a> {
         }
         values.push(v.ty());
         let mut sub: HashMap<StrId, Type> = params.iter().copied().zip(values.iter().copied()).collect();
-        let expanded = self.ty_of_ast(body, &mut sub);
+        let expanded = self.elaborate(body, &mut sub);
         Ok(Static::Type(self.unifier.types.alias(name, values, expanded)))
     }
 
