@@ -407,7 +407,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The variable `name` stands for: the one `tvars` binds, else a fresh one
-    /// of `kind`, recorded as unbound when reporting.
+    /// of `kind`, recorded as unbound when reporting. A name that is a
+    /// value global is that global, as in a term, so reporting says it is a
+    /// value: a type, a size or a boolean global is read before this.
     fn free_name(&mut self, name: StrId, span: Option<Span>, tvars: &mut HashMap<StrId, Type>, kind: ParamKind) -> Type {
         if let Some(&t) = tvars.get(&name) {
             if let Some(u) = self.unbound.iter_mut().find(|u| u.name == name) {
@@ -423,7 +425,8 @@ impl<'a> Checker<'a> {
             _ => self.unifier.fresh(),
         };
         tvars.insert(name, t);
-        if self.free_names == FreeNames::Report && self.checking_def.is_some() && self.scopes[0].contains_key(&name) {
+        let global = self.local_defs.contains(&name) || self.scopes[0].contains_key(&name);
+        if self.free_names == FreeNames::Report && global {
             let what = match kind {
                 ParamKind::Type => "a type",
                 ParamKind::Nat => "a size",
@@ -434,7 +437,12 @@ impl<'a> Checker<'a> {
             if kind == ParamKind::Type {
                 d = d.with_note("a type is a type name, a type-level function applied to its arguments, or a size");
             }
-            self.defer_type_error(d);
+            // A signature read before any body is checked reports it beside
+            // the names found unbound; inside a body it is the annotation's error.
+            match self.checking_def {
+                Some(_) => self.defer_type_error(d),
+                None => self.errors.push(d),
+            }
         } else if self.free_names == FreeNames::Report {
             self.unbound.push(Unbound { name, span, ty: t, row: kind == ParamKind::Row });
         }
