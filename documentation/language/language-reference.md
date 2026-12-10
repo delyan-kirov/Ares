@@ -503,10 +503,14 @@ $ Square : @Nat -> @Type -> @Type = \n t => @Tensor n (@Tensor n t)
 ```
 
 A type may be computed where it is written. A `let` names a part of it, and
-a lambda applied to one argument for each parameter reduces to its body:
+a lambda applied to an argument for each parameter reduces to its body,
+which takes any arguments left over. A name a `let` binds may be applied
+too. A lambda short of arguments is a function, not a type:
 ```ares
 $ endo : @Type -> @Type = \t => let p = {t, t} in p -> p
 $ Point : @Type = (\t => {x y: t}) @Float64
+$ Twice : @Type = let f = \t => {t, t} in f @Int
+$ Same : @Type = (\f => f) endo @Int
 ```
 Choosing a type by a value (`if`, a match) waits for dependent types (#406).
 

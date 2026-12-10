@@ -75,7 +75,7 @@ use frontend::typing::resolved::CtxVal;
 use frontend::typing::types::VarId;
 use frontend::typing::unify::levels::ParamLevel;
 use frontend::{
-    Arm, Ast, Checker, EffectRow, Expr, FieldInit, FieldPat, Homes, Item as AstItem, LamParam, Pattern, Payload, Program, Resolved, SliceSlot, Ty, Type,
+    Arm, Ast, Checker, EffectRow, Expr, FieldInit, FieldPat, Homes, Item as AstItem, LamParam, Pattern, Payload, Program, Resolved, SliceSlot, Type,
     TypeNode, UseField,
 };
 use utilities::{Aol, Code, Diagnostic, Span, StrId};
@@ -147,14 +147,20 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
 
 /// The unqualified type and effect names written in `t`, its rows' labels
 /// included.
-fn ty_names(ast: &Ast, t: Aol<Ty>, out: &mut Vec<StrId>) {
-    match ast.ty(t) {
-        Ty::Con { module: None, name } => out.push(*name),
-        Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) | Ty::App(a, b) | Ty::Sized { size: a, elem: b } => {
+fn ty_names(ast: &Ast, t: Aol<Expr>, out: &mut Vec<StrId>) {
+    if let Some((None, name)) = ast.type_con(t) {
+        return out.push(name);
+    }
+    if let Some((a, b)) = ast.size_operands(t) {
+        ty_names(ast, a, out);
+        return ty_names(ast, b, out);
+    }
+    match ast.expr(t) {
+        Expr::App(a, b) if !ast.lambda_headed(t) => {
             ty_names(ast, *a, out);
             ty_names(ast, *b, out);
         }
-        Ty::Arrow { from, effect, to, .. } => {
+        Expr::Arrow { from, effect, to, .. } => {
             ty_names(ast, *from, out);
             ty_names(ast, *to, out);
             for e in effect.iter().flat_map(|r| ast.slice(r.entries)) {
@@ -164,17 +170,17 @@ fn ty_names(ast: &Ast, t: Aol<Ty>, out: &mut Vec<StrId>) {
                 }
             }
         }
-        Ty::Tuple(items) => {
+        Expr::Tuple(items) => {
             for i in ast.slice(*items) {
                 ty_names(ast, *i, out);
             }
         }
-        Ty::Record { fields, .. } => {
+        Expr::RecordType { fields, .. } => {
             for f in ast.slice(*fields) {
                 ty_names(ast, f.ty, out);
             }
         }
-        Ty::Con { .. } | Ty::Var(_) | Ty::Nat(_) | Ty::MetaE(_) | Ty::Unit | Ty::Term(_) => {}
+        _ => {}
     }
 }
 
@@ -422,7 +428,7 @@ struct Elab<'c, 'a, 's> {
     level_params: HashMap<Key, Vec<(Name, Span)>>,
     /// The level of each `@Type` a signature writes, as the checker solved
     /// it.
-    universes: HashMap<Aol<Ty>, RawLevel>,
+    universes: HashMap<Aol<Expr>, RawLevel>,
     /// The definitions that are constants at their types, their bodies
     /// checked beside them: whether the body went through.
     /// See Note [Recursion assumed to terminate].
@@ -830,10 +836,6 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         self.ast().expr_span(e).unwrap_or(Span::at(0))
     }
 
-    fn ty_span(&self, t: Aol<Ty>) -> Span {
-        self.ast().ty_span(t).unwrap_or(Span::at(0))
-    }
-
     /// Add `item` to the kernel's signature.
     fn emit(&mut self, item: Item) -> Result<(), Diagnostic> {
         self.items.check(&item)
@@ -1009,7 +1011,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 if *c_union {
                     return Err("a C union, whose members share their storage".into());
                 }
-                let fields: Vec<(StrId, Aol<Ty>)> = self.ast().slice(*fields).iter().map(|f| (f.name, f.ty)).collect();
+                let fields: Vec<(StrId, Aol<Expr>)> = self.ast().slice(*fields).iter().map(|f| (f.name, f.ty)).collect();
                 let mark = self.parts.len();
                 let prepared = self.structure(key, span, *sig, &fields, &scope);
                 self.declare(key, prepared, mark)
@@ -1035,7 +1037,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             // A type-level function's body is read as a type.
             (AstItem::Alias { params, ty: body_ty, .. }, _) => {
                 let params = self.ast().slice(*params).to_vec();
-                self.ty(*body_ty, &inner.with(params.iter().copied()))
+                self.type_expr(*body_ty, &inner.with(params.iter().copied()))
                     .map(|b| params.iter().rev().fold(b, |b, p| raw(RawKind::Lam(p.as_str().into(), None, Box::new(b)), span)))
             }
             _ => self.expr(body, inner),
@@ -1098,9 +1100,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let Some(&(_, AstItem::Def { sig: Some(sig), .. }, _)) = self.index.get(&key) else {
             return Err("an instance CORE no longer declares".into());
         };
-        let Ty::App(class, _) = self.ast().ty(*sig) else { return Err("an instance of an unexpected type".into()) };
-        let Ty::Con { name: class, .. } = self.ast().ty(*class) else { return Err("an instance of an unexpected type".into()) };
-        let data = self.require((key.0, *class))?;
+        let Expr::App(class, _) = self.ast().expr(*sig) else { return Err("an instance of an unexpected type".into()) };
+        let Some((_, class)) = self.ast().type_con(*class) else { return Err("an instance of an unexpected type".into()) };
+        let data = self.require((key.0, class))?;
         Ok(raw(RawKind::Ctor { data: Some(data), tag: STRUCT_TAG.into(), fields: vec![(None, var(op, span))] }, span))
     }
 
@@ -1195,7 +1197,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let Some(&(_, AstItem::Effect { sig, .. }, _)) = self.index.get(&key) else { return 0 };
         let mut arity = 0;
         let mut cur = *sig;
-        while let Ty::Arrow { to, .. } = self.ast().ty(cur) {
+        while let Expr::Arrow { to, .. } = self.ast().expr(cur) {
             arity += 1;
             cur = *to;
         }
@@ -1214,7 +1216,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 return Err(format!("`{}` written without its arguments, which the checker matches against any", entry.name));
             }
             for a in self.ast().slice(entry.args).to_vec() {
-                l = app(l, self.ty(a, scope)?);
+                l = app(l, self.type_expr(a, scope)?);
             }
             entries.push((key, l));
         }
@@ -1289,7 +1291,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     /// An effect declaration, `$ E : (a: @Type) -> @Effect = ...`: a
     /// postulated label over its parameters. Its operations are not stated.
-    fn effect(&mut self, key: Key, span: Span, sig: Aol<Ty>, scope: &Scope) -> Out<Name> {
+    fn effect(&mut self, key: Key, span: Span, sig: Aol<Expr>, scope: &Scope) -> Out<Name> {
         let name = Self::kernel_name(key);
         self.row_type(span)?;
         let mut cur = sig;
@@ -1297,10 +1299,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let mut inner = scope.clone();
         let (types, levels) = self.effect_param_levels(key, sig, "", span)?;
         let mut types = types.into_iter();
-        while let Ty::Arrow { binder, from, effect: None, to } = self.ast().ty(cur) {
+        while let Expr::Arrow { binder, from, effect: None, to } = self.ast().expr(cur) {
             let dom = match types.next().flatten() {
                 Some(t) => t,
-                None => self.ty(*from, &inner)?,
+                None => self.type_expr(*from, &inner)?,
             };
             params.push((binder.map_or("_".into(), |b| Name::from(b.as_str())), dom));
             inner.locals.extend(binder.map(|b| (b, Name::from(b.as_str()))));
@@ -1324,7 +1326,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let module = key.0;
         let mut seen: Vec<StrId> = vec![key.1];
         let mut reach = Vec::new();
-        let mut todo: Vec<Aol<Ty>> = match self.index.get(&key) {
+        let mut todo: Vec<Aol<Expr>> = match self.index.get(&key) {
             Some((_, AstItem::Effect { ops, .. }, _)) => self.ast().slice(*ops).iter().map(|op| op.ty).collect(),
             _ => Vec::new(),
         };
@@ -1415,10 +1417,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// variable its type generalises, by the checker's variable; and the
     /// level of each `@Type` its signature writes, in `universes`.
     /// See Note [Levels from the checker].
-    fn def_levels(&mut self, key: Key, sig: Aol<Ty>, scope: &Scope) -> Out<HashMap<VarId, Name>> {
+    fn def_levels(&mut self, key: Key, sig: Aol<Expr>, scope: &Scope) -> Out<HashMap<VarId, Name>> {
         let checker = self.comp.units[scope.unit].checker;
         let Some(t) = checker.own_values().iter().find(|(n, _)| *n == key.1).map(|(_, t)| checker.zonk(*t)) else { return Ok(HashMap::new()) };
-        let mut found: Vec<(Aol<Ty>, Type)> = Vec::new();
+        let mut found: Vec<(Aol<Expr>, Type)> = Vec::new();
         let by_name: HashMap<&str, VarId> = scope.vars.iter().map(|(id, n)| (n.as_str(), *id)).collect();
         let fields: Vec<UseField> = self.ast().ctx_params.get(sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
         for f in &fields {
@@ -1474,24 +1476,19 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     /// Whether a written type is a universe, `@Type` or `@Type l`.
-    fn is_universe(&self, ty: Aol<Ty>) -> bool {
-        match self.ast().ty(ty) {
-            Ty::Con { module: None, name } => name.as_str() == "@Type",
-            Ty::App(f, _) => matches!(self.ast().ty(*f), Ty::Con { module: None, name } if name.as_str() == "@Type"),
-            Ty::Term(e) => match self.ast().expr(*e) {
-                Expr::App(f, _) => matches!(self.ast().expr(*f), Expr::Var { module: None, name } if name.as_str() == "@Type"),
-                _ => false,
-            },
-            _ => false,
+    fn is_universe(&self, ty: Aol<Expr>) -> bool {
+        match self.ast().expr(ty) {
+            Expr::App(f, _) => self.ast().is_name(*f, "@Type"),
+            _ => self.ast().is_name(ty, "@Type"),
         }
     }
 
     /// Each universe written in `written` with its level in `t`, the
     /// checker's type for it.
-    fn walk_levels(&self, written: Aol<Ty>, t: Type, unit: usize, out: &mut Vec<(Aol<Ty>, Type)>) {
+    fn walk_levels(&self, written: Aol<Expr>, t: Type, unit: usize, out: &mut Vec<(Aol<Expr>, Type)>) {
         let checker = self.comp.units[unit].checker;
         let types = checker.types();
-        match (self.ast().ty(written), types.node(t)) {
+        match (self.ast().expr(written), types.node(t)) {
             _ if self.is_universe(written) => {
                 if let Some(l) = types.universe_level(t) {
                     out.push((written, l));
@@ -1506,17 +1503,17 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     }
                 }
             }
-            (Ty::Arrow { from, to, .. }, TypeNode::Arrow(a, b, _)) => {
+            (Expr::Arrow { from, to, .. }, TypeNode::Arrow(a, b, _)) => {
                 let (from, to) = (*from, *to);
                 self.walk_levels(from, a, unit, out);
                 self.walk_levels(to, b, unit, out);
             }
-            (Ty::App(f, a), TypeNode::App(g, b)) => {
+            (Expr::App(f, a), TypeNode::App(g, b)) if !self.ast().lambda_headed(written) => {
                 let (f, a) = (*f, *a);
                 self.walk_levels(f, g, unit, out);
                 self.walk_levels(a, b, unit, out);
             }
-            (Ty::Tuple(items), TypeNode::Tuple(ts)) => {
+            (Expr::Tuple(items), TypeNode::Tuple(ts)) => {
                 let items = self.ast().slice(*items).to_vec();
                 let ts = types.items(ts);
                 if items.len() == ts.len() {
@@ -1549,7 +1546,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// checker's type for definition `key` and a binder for each of those
     /// arguments it generalised; `None` for one that writes them all.
     /// See Note [Effect arguments left to inference].
-    fn hidden_args(&self, key: Key, sig: Aol<Ty>, scope: &Scope) -> Out<Option<Hidden>> {
+    fn hidden_args(&self, key: Key, sig: Aol<Expr>, scope: &Scope) -> Out<Option<Hidden>> {
         if !self.writes_bare_label(sig, scope) {
             return Ok(None);
         }
@@ -1568,17 +1565,17 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     /// Whether written type `ty` has an effect in a row without the
     /// arguments it takes.
-    fn writes_bare_label(&self, ty: Aol<Ty>, scope: &Scope) -> bool {
-        match self.ast().ty(ty) {
-            Ty::Arrow { from, effect, to, .. } => {
+    fn writes_bare_label(&self, ty: Aol<Expr>, scope: &Scope) -> bool {
+        match self.ast().expr(ty) {
+            Expr::Arrow { from, effect, to, .. } => {
                 let bare = effect.as_ref().is_some_and(|row| {
                     self.ast().slice(row.entries).iter().any(|e| e.meta.is_none() && self.ast().slice(e.args).len() < self.effect_arity(e.name, scope))
                 });
                 bare || self.writes_bare_label(*from, scope) || self.writes_bare_label(*to, scope)
             }
-            Ty::App(a, b) => self.writes_bare_label(*a, scope) || self.writes_bare_label(*b, scope),
-            Ty::Tuple(items) => self.ast().slice(*items).iter().any(|t| self.writes_bare_label(*t, scope)),
-            Ty::Record { fields, .. } => self.ast().slice(*fields).iter().any(|f| self.writes_bare_label(f.ty, scope)),
+            Expr::App(a, b) => self.writes_bare_label(*a, scope) || self.writes_bare_label(*b, scope),
+            Expr::Tuple(items) => self.ast().slice(*items).iter().any(|t| self.writes_bare_label(*t, scope)),
+            Expr::RecordType { fields, .. } => self.ast().slice(*fields).iter().any(|f| self.writes_bare_label(f.ty, scope)),
             _ => false,
         }
     }
@@ -1589,8 +1586,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let Some(&(_, AstItem::Effect { sig, .. }, _)) = self.index.get(&key) else { return Vec::new() };
         let mut rows = Vec::new();
         let mut cur = *sig;
-        while let Ty::Arrow { from, to, .. } = self.ast().ty(cur) {
-            rows.push(matches!(self.ast().ty(*from), Ty::Con { module: None, name } if name.as_str() == ROW));
+        while let Expr::Arrow { from, to, .. } = self.ast().expr(cur) {
+            rows.push(self.ast().is_name(*from, ROW));
             cur = *to;
         }
         rows
@@ -1647,7 +1644,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// type, the fields' names, how a use solves each, and which are labels.
     /// The arguments `hidden` binds come after the `&` fields, and the type
     /// is then the checker's.
-    fn signature(&mut self, sig: Aol<Ty>, hidden: Option<&Hidden>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Vec<Solved>, Vec<StrId>)> {
+    fn signature(&mut self, sig: Aol<Expr>, hidden: Option<&Hidden>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Vec<Solved>, Vec<StrId>)> {
         let fields: Vec<UseField> = self.ast().ctx_params.get(sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
         if fields.iter().any(|f| f.before != 0) {
             return Err("a `&` after explicit parameters".into());
@@ -1666,7 +1663,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     self.row_type(f.span)?;
                     var(LABEL, f.span)
                 }
-                _ => self.ty(f.ty, &inner)?,
+                _ => self.type_expr(f.ty, &inner)?,
             };
             profile.push(match sort {
                 Some(_) => Solved::Unified,
@@ -1693,7 +1690,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         // and so does one that leaves an effect's arguments to it.
         let body = match (self.written_hole(sig), hidden) {
             (_, Some(h)) => self.frontend_type(h.ty, &inner)?,
-            (false, None) => self.ty(sig, &inner)?,
+            (false, None) => self.type_expr(sig, &inner)?,
             (true, None) => {
                 let checker = self.comp.units[scope.unit].checker;
                 let filled = checker.own_values().iter().find(|(n, _)| *n == scope.owner.1).map(|(_, t)| *t);
@@ -1709,21 +1706,22 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     /// Whether a written type has a `_` in it.
-    fn written_hole(&self, ty: Aol<Ty>) -> bool {
-        match self.ast().ty(ty) {
-            Ty::Con { module: None, name } | Ty::Var(name) => name.as_str() == "_",
-            Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => self.written_hole(*a) || self.written_hole(*b),
-            Ty::Arrow { from, to, .. } => self.written_hole(*from) || self.written_hole(*to),
-            Ty::Sized { size, elem } => self.written_hole(*size) || self.written_hole(*elem),
-            Ty::Tuple(items) => self.ast().slice(*items).iter().any(|t| self.written_hole(*t)),
-            Ty::Record { fields, .. } => self.ast().slice(*fields).iter().any(|f| self.written_hole(f.ty)),
-            Ty::Term(e) => matches!(self.ast().expr(*e), Expr::Var { module: None, name } if name.as_str() == "_"),
-            Ty::Con { .. } | Ty::Nat(_) | Ty::Unit | Ty::MetaE(_) => false,
+    fn written_hole(&self, ty: Aol<Expr>) -> bool {
+        if let Some((a, b)) = self.ast().size_operands(ty) {
+            return self.written_hole(a) || self.written_hole(b);
+        }
+        match self.ast().expr(ty) {
+            Expr::Var { module: None, name } => name.as_str() == "_",
+            Expr::App(a, b) if !self.ast().lambda_headed(ty) => self.written_hole(*a) || self.written_hole(*b),
+            Expr::Arrow { from, to, .. } => self.written_hole(*from) || self.written_hole(*to),
+            Expr::Tuple(items) => self.ast().slice(*items).iter().any(|t| self.written_hole(*t)),
+            Expr::RecordType { fields, .. } => self.ast().slice(*fields).iter().any(|f| self.written_hole(f.ty)),
+            _ => false,
         }
     }
 
     /// How a use solves a `&` field of type `ty` (written `written`).
-    fn solved(&self, written: Aol<Ty>, ty: &Raw, scope: &Scope) -> Solved {
+    fn solved(&self, written: Aol<Expr>, ty: &Raw, scope: &Scope) -> Solved {
         if matches!(ty.kind, RawKind::Sort(_)) || matches!(&ty.kind, RawKind::Var(n, _) if matches!(&**n, "@Nat" | ROW | LABEL | records::FIELDS)) {
             return Solved::Unified;
         }
@@ -1734,13 +1732,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     /// Whether a written type is an interface applied to its arguments.
-    fn is_class(&self, ty: Aol<Ty>, scope: &Scope) -> bool {
-        let mut head = ty;
-        while let Ty::App(f, _) = self.ast().ty(head) {
-            head = *f;
-        }
-        let Ty::Con { module, name } = self.ast().ty(head) else { return false };
-        let Some(key) = self.type_key(*module, *name, scope) else { return false };
+    fn is_class(&self, ty: Aol<Expr>, scope: &Scope) -> bool {
+        let Some((module, name)) = self.ast().type_con(self.ast().spine(ty).0) else { return false };
+        let Some(key) = self.type_key(module, name, scope) else { return false };
         let Some(&(_, item, _)) = self.index.get(&key) else { return false };
         matches!(item, AstItem::Struct { sig, .. } if self.ast().classes.get(*sig).is_some())
     }
@@ -1787,7 +1781,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// [`Self::at_level`], its parameters' names, the universe it states,
     /// and its universe by its parameters' levels, from the checker's closed
     /// form. See Note [Declared types at every level].
-    fn data_signature(&mut self, key: Key, sig: Aol<Ty>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Option<u32>, Option<Universe>)> {
+    fn data_signature(&mut self, key: Key, sig: Aol<Expr>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Option<u32>, Option<Universe>)> {
         if self.ast().ctx_params.get(sig).is_some() {
             return Err("a declaration with `&` parameters".into());
         }
@@ -1797,7 +1791,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let mut inner = scope.clone();
         let mut levels: Vec<Name> = Vec::new();
         let mut param_levels: Vec<Option<RawLevel>> = Vec::new();
-        while let Ty::Arrow { binder, from, effect, to } = self.ast().ty(cur) {
+        while let Expr::Arrow { binder, from, effect, to } = self.ast().expr(cur) {
             let (binder, from, to) = (*binder, *from, *to);
             if effect.is_some() {
                 return Err("an effectful arrow in a declaration's signature".into());
@@ -1809,28 +1803,28 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 Some(ParamLevel::Free { at_most: None }) => {
                     let l: Name = format!("u.{}", if name.as_str() == "_" { i.to_string() } else { name.to_string() }).into();
                     levels.push(l.clone());
-                    Some(level_above(&l, self.ty_span(from)))
+                    Some(level_above(&l, self.expr_span(from)))
                 }
                 Some(ParamLevel::Free { at_most: Some(_) }) => return Err("a parameter whose level the declaration's stated universe bounds".into()),
                 Some(ParamLevel::Like(j)) => param_levels.get(*j).cloned().flatten(),
                 Some(ParamLevel::Other) | None => None,
             };
             let dom = match &level {
-                Some(l) => raw(RawKind::Sort(l.clone()), self.ty_span(from)),
-                None => self.ty(from, &inner)?,
+                Some(l) => raw(RawKind::Sort(l.clone()), self.expr_span(from)),
+                None => self.type_expr(from, &inner)?,
             };
             param_levels.push(level);
-            params.push((name, dom, self.ty_span(cur)));
+            params.push((name, dom, self.expr_span(cur)));
             inner.locals.extend(binder.map(|b| (b, Name::from(b.as_str()))));
             cur = to;
         }
         if closed.is_none() && self.ast().level_params.get(sig).is_some() {
             return Err("a declaration with level parameters the checker gave no universe".into());
         }
-        let stated = match self.ast().ty(cur) {
-            Ty::Con { module: None, name } if matches!(name.as_str(), "@Type" | "@Class") => None,
+        let stated = match self.ast().expr(cur) {
+            Expr::Var { module: None, name } if matches!(name.as_str(), "@Type" | "@Class") => None,
             _ if closed.is_some() => None,
-            _ => match self.ty(cur, &inner)?.kind {
+            _ => match self.type_expr(cur, &inner)?.kind {
                 RawKind::Sort(RawLevel::Num(n)) => Some(n),
                 _ => return Err("a declaration whose universe is not a number".into()),
             },
@@ -1863,7 +1857,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             None => None,
         };
         let names = params.iter().map(|(n, ..)| *n).collect();
-        let span = self.ty_span(cur);
+        let span = self.expr_span(cur);
         let ty = params
             .into_iter()
             .rev()
@@ -1892,13 +1886,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         matches!(&head.kind, RawKind::Var(n, _) if self.data.values().any(|d| d.name == *n && d.level > 1))
     }
 
-    fn structure(&mut self, key: Key, span: Span, sig: Aol<Ty>, fields: &[(StrId, Aol<Ty>)], scope: &Scope) -> Out<Prepared> {
+    fn structure(&mut self, key: Key, span: Span, sig: Aol<Expr>, fields: &[(StrId, Aol<Expr>)], scope: &Scope) -> Out<Prepared> {
         let (ty, params, stated, universe) = self.data_signature(key, sig, scope)?;
         let inner = scope.with(params.iter().copied());
         let mut raws: Vec<(Name, Raw)> = Vec::new();
         let mut field_scope = inner.clone();
         for (f, t) in fields {
-            let r = self.ty(*t, &field_scope)?;
+            let r = self.type_expr(*t, &field_scope)?;
             raws.push((f.as_str().into(), r));
             field_scope.push(*f);
         }
@@ -2112,7 +2106,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         found
     }
 
-    fn union(&mut self, key: Key, span: Span, sig: Aol<Ty>, variants: &[frontend::VariantDecl], scope: &Scope) -> Out<Prepared> {
+    fn union(&mut self, key: Key, span: Span, sig: Aol<Expr>, variants: &[frontend::VariantDecl], scope: &Scope) -> Out<Prepared> {
         let (ty, params, stated, universe) = self.data_signature(key, sig, scope)?;
         let inner = scope.with(params.iter().copied());
         let mut ctors = Vec::new();
@@ -2121,7 +2115,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             let mut fields: Vec<(Name, Raw)> = Vec::new();
             let mut at = inner.clone();
             for f in self.ast().slice(v.ctx) {
-                fields.push((f.name.as_str().into(), self.ty(f.ty, &at)?));
+                fields.push((f.name.as_str().into(), self.type_expr(f.ty, &at)?));
                 at.push(f.name);
             }
             let ctx_count = fields.len();
@@ -2129,12 +2123,12 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             match &v.payload {
                 Payload::None => {}
                 Payload::Bare(t) => {
-                    fields.push(("_".into(), self.ty(*t, &at)?));
+                    fields.push(("_".into(), self.type_expr(*t, &at)?));
                     payload.push(None);
                 }
                 Payload::Fields(fs) => {
                     for f in self.ast().slice(*fs) {
-                        fields.push((f.name.map_or("_".into(), |n| n.as_str().into()), self.ty(f.ty, &at)?));
+                        fields.push((f.name.map_or("_".into(), |n| n.as_str().into()), self.type_expr(f.ty, &at)?));
                         payload.push(f.name);
                         if let Some(n) = f.name {
                             at.push(n);
@@ -2142,7 +2136,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     }
                 }
             }
-            let result = v.result.map(|r| self.ty(r, &at)).transpose()?;
+            let result = v.result.map(|r| self.type_expr(r, &at)).transpose()?;
             ctors.push(RawConstructor { name: v.tag.as_str().into(), span: v.tag_span, fields, result });
             shapes.push((v.tag, ctx_count, payload));
         }
@@ -2182,62 +2176,6 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     // ## Types
 
-    fn ty(&mut self, ty: Aol<Ty>, scope: &Scope) -> Out<Raw> {
-        let span = self.ty_span(ty);
-        if let Some(level) = self.universes.get(&ty) {
-            return Ok(raw(RawKind::Sort(level.clone()), span));
-        }
-        match self.ast().ty(ty) {
-            Ty::Term(e) => self.type_expr(*e, scope),
-            Ty::Con { module: None, name } | Ty::Var(name) if scope.let_static(*name).is_some() => Ok(scope.let_static(*name).expect("a value").clone()),
-            Ty::Con { module: None, name } | Ty::Var(name) if scope.is_local(*name) => Ok(var(scope.local(*name).expect("a local"), span)),
-            Ty::Con { module, name } => self.type_name(*module, *name, scope, span),
-            Ty::Var(name) => Err(format!("the type variable `{name}`")),
-            Ty::App(..) if self.alias_use(ty, scope).is_some() => {
-                let (key, args) = self.alias_use(ty, scope).expect("an alias use");
-                self.unfold_alias(key, &args, scope)
-            }
-            Ty::App(f, a) => {
-                if let Ty::Con { module: None, name } = self.ast().ty(*f) {
-                    if name.as_str() == "@Type" {
-                        return match self.ast().ty(*a) {
-                            Ty::Nat(n) => Ok(sort(u32::try_from(*n).map_err(|_| "a universe too large")?, span)),
-                            _ => Err("a universe at a level variable (#538)".into()),
-                        };
-                    }
-                }
-                let f = self.ty(*f, scope)?;
-                let a = self.ty(*a, scope)?;
-                Ok(app(f, a))
-            }
-            Ty::Arrow { binder, from, effect, to } => {
-                let dom = self.ty(*from, scope)?;
-                let cod = self.ty(*to, &scope.with(*binder))?;
-                self.arrow(*binder, dom, effect.as_ref(), cod, scope, span)
-            }
-            Ty::Unit => self.unit_type(span),
-            Ty::Tuple(items) => {
-                let items: Vec<Raw> = self.ast().slice(*items).iter().map(|t| self.ty(*t, scope)).collect::<Out<_>>()?;
-                self.product(items, span)
-            }
-            Ty::Nat(n) => Ok(raw(RawKind::Nat(*n), span)),
-            Ty::SizeAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.ty(*a, scope)?, self.ty(*b, scope)?]), span)),
-            Ty::SizeMul(a, b) => Ok(raw(RawKind::Operator("*".into(), vec![self.ty(*a, scope)?, self.ty(*b, scope)?]), span)),
-            Ty::Record { fields, tail } => {
-                let mut entries = Vec::new();
-                for f in self.ast().slice(*fields).to_vec() {
-                    entries.push((f.name, self.ty(f.ty, scope)?));
-                }
-                self.written_record(entries, *tail, scope, span)
-            }
-            Ty::Sized { size, elem } => {
-                let tensor = self.machine_type("@Tensor", span)?;
-                Ok(app(app(tensor, self.ty(*size, scope)?), self.ty(*elem, scope)?))
-            }
-            Ty::MetaE(_) => Err("a splice".into()),
-        }
-    }
-
     /// The function type from `dom` to `cod`, a computation when `effect`
     /// names an effect.
     fn arrow(&mut self, binder: Option<StrId>, dom: Raw, effect: Option<&EffectRow>, mut cod: Raw, scope: &Scope, span: Span) -> Out<Raw> {
@@ -2252,33 +2190,75 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     /// An expression standing where a type does, read as the frontend reads
-    /// one: a local `let` the frontend evaluates is its value, `{a, b}` is a
-    /// product and `{}` the unit type, and a `let` or an applied lambda binds
-    /// its names to types.
+    /// one: a capitalized or qualified name is a type and a lowercase one a
+    /// variable, a local `let` the frontend evaluates is its value, `{a, b}`
+    /// is a product and `{}` the unit type, `@Tensor n T` a tensor, a numeral,
+    /// `+` and `*` sizes, and a `let` or an applied lambda binds its names to
+    /// types. Any other expression is read as a term.
     fn type_expr(&mut self, e: Aol<Expr>, scope: &Scope) -> Out<Raw> {
         let span = self.expr_span(e);
-        match self.ast().expr(e) {
-            Expr::Var { module: None, name } if scope.let_static(*name).is_some() => Ok(scope.let_static(*name).expect("a value").clone()),
+        if let Some(level) = self.universes.get(&e) {
+            return Ok(raw(RawKind::Sort(level.clone()), span));
+        }
+        let ast = self.ast();
+        if let Expr::Var { module: None, name } = ast.expr(e) {
+            if let Some(value) = scope.let_static(*name) {
+                return Ok(value.clone());
+            }
+            if scope.is_local(*name) {
+                return Ok(var(scope.local(*name).expect("a local"), span));
+            }
+        }
+        if let Some(name) = ast.type_var(e) {
+            if self.value_key(Some(e), None, name, scope).is_ok() {
+                return self.expr(e, scope);
+            }
+            return Err(format!("the type variable `{name}`"));
+        }
+        if let Some((module, name)) = ast.type_con(e) {
+            return self.type_name(module, name, scope, span);
+        }
+        if let Some((size, elem)) = ast.tensor_parts(e) {
+            let tensor = self.machine_type("@Tensor", span)?;
+            return Ok(app(app(tensor, self.type_expr(size, scope)?), self.type_expr(elem, scope)?));
+        }
+        match ast.expr(e) {
             Expr::Unit => self.unit_type(span),
             Expr::Tuple(items) => {
-                let items: Vec<Raw> = self.ast().slice(*items).iter().map(|t| self.type_expr(*t, scope)).collect::<Out<_>>()?;
+                let items: Vec<Raw> = ast.slice(*items).iter().map(|t| self.type_expr(*t, scope)).collect::<Out<_>>()?;
                 self.product(items, span)
             }
-            Expr::Let { binding, body } if matches!(self.ast().pat(binding.pat), Pattern::Var(_)) => {
+            Expr::Int(n) if *n >= 0 => Ok(raw(RawKind::Nat(n.unsigned_abs()), span)),
+            Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*") => {
+                Ok(raw(RawKind::Operator(op.as_str().into(), vec![self.type_expr(*lhs, scope)?, self.type_expr(*rhs, scope)?]), span))
+            }
+            Expr::Splice(_) => Err("a splice".into()),
+            Expr::Let { binding, body } if matches!(ast.pat(binding.pat), Pattern::Var(_)) => {
                 let name = self.binder(binding.pat)?;
                 self.type_lets(&[(name, binding.value)], *body, scope, span)
             }
+            Expr::App(f, a) if ast.is_name(*f, "@Type") => match ast.expr(*a) {
+                Expr::Int(n) => Ok(sort(u32::try_from(*n).map_err(|_| "a universe too large")?, span)),
+                _ => Err("a universe at a level variable (#538)".into()),
+            },
+            Expr::App(..) if self.alias_use(e, scope).is_some() => {
+                let (key, args) = self.alias_use(e, scope).expect("an alias use");
+                self.unfold_alias(key, &args, scope)
+            }
             Expr::App(..) => {
-                let mut args = Vec::new();
-                let mut head = e;
-                while let Expr::App(f, a) = self.ast().expr(head) {
-                    args.push(*a);
-                    head = *f;
+                let (head, args) = ast.spine(e);
+                if args.iter().any(|a| matches!(ast.expr(*a), Expr::CtxArg(_))) {
+                    return self.expr(e, scope);
                 }
-                args.reverse();
-                let Expr::Lambda { params, body } = self.ast().expr(head) else { return self.expr(e, scope) };
-                let params = self.ast().slice(*params).to_vec();
-                if params.len() > args.len() || !params.iter().all(|p| matches!(self.ast().pat(p.pat), Pattern::Var(_))) {
+                let Expr::Lambda { params, body } = ast.expr(head) else {
+                    let mut acc = self.type_expr(head, scope)?;
+                    for a in args {
+                        acc = app(acc, self.type_expr(a, scope)?);
+                    }
+                    return Ok(acc);
+                };
+                let params = ast.slice(*params).to_vec();
+                if params.len() > args.len() || !params.iter().all(|p| matches!(ast.pat(p.pat), Pattern::Var(_))) {
                     return self.expr(e, scope);
                 }
                 let bound: Vec<(StrId, Aol<Expr>)> = params.iter().zip(&args).map(|(p, a)| Ok((self.binder(p.pat)?, *a))).collect::<Out<_>>()?;
@@ -2314,19 +2294,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// A saturated use of a type-level function with a parameter at any
     /// level, `Future s`: its definition and arguments.
     /// See Note [Type-level functions unfolded].
-    fn alias_use(&self, ty: Aol<Ty>, scope: &Scope) -> Option<(Key, Vec<Aol<Ty>>)> {
-        let mut args = Vec::new();
-        let mut head = ty;
-        while let Ty::App(f, a) = self.ast().ty(head) {
-            args.push(*a);
-            head = *f;
-        }
-        args.reverse();
-        let Ty::Con { module, name } = self.ast().ty(head) else { return None };
-        if module.is_none() && scope.is_local(*name) {
+    fn alias_use(&self, ty: Aol<Expr>, scope: &Scope) -> Option<(Key, Vec<Aol<Expr>>)> {
+        let (head, args) = self.ast().spine(ty);
+        let (module, name) = self.ast().type_con(head)?;
+        if module.is_none() && scope.is_local(name) {
             return None;
         }
-        let key = self.type_key(*module, *name, scope)?;
+        let key = self.type_key(module, name, scope)?;
         let &(_, AstItem::Alias { params, sig, .. }, _) = self.index.get(&key)? else { return None };
         if self.ast().slice(*params).len() != args.len() || !self.has_free_universe(*sig) {
             return None;
@@ -2335,10 +2309,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     /// Whether a type-level function's signature takes a type at any level.
-    fn has_free_universe(&self, sig: Aol<Ty>) -> bool {
+    fn has_free_universe(&self, sig: Aol<Expr>) -> bool {
         let mut cur = sig;
-        while let Ty::Arrow { from, to, .. } = self.ast().ty(cur) {
-            if matches!(self.ast().ty(*from), Ty::Con { module: None, name } if name.as_str() == "@Type") {
+        while let Expr::Arrow { from, to, .. } = self.ast().expr(cur) {
+            if self.ast().is_name(*from, "@Type") {
                 return true;
             }
             cur = *to;
@@ -2347,7 +2321,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     }
 
     /// The body of type-level function `key` with `args` for its parameters.
-    fn unfold_alias(&mut self, key: Key, args: &[Aol<Ty>], scope: &Scope) -> Out<Raw> {
+    fn unfold_alias(&mut self, key: Key, args: &[Aol<Expr>], scope: &Scope) -> Out<Raw> {
         let &(unit, AstItem::Alias { params, ty: body, .. }, _) = &self.index[&key] else { unreachable!("an alias") };
         let params = self.ast().slice(*params).to_vec();
         let mut inner = Scope {
@@ -2363,11 +2337,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             types: Vec::new(),
         };
         for (p, a) in params.iter().zip(args) {
-            let value = self.ty(*a, scope)?;
+            let value = self.type_expr(*a, scope)?;
             inner.push(*p);
             inner.statics.push((inner.locals.len() - 1, value));
         }
-        self.ty(*body, &inner)
+        self.type_expr(*body, &inner)
     }
 
     /// A type named in `scope`.
@@ -2540,7 +2514,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::Let { binding, body } if self.binder(binding.pat).is_err() => {
                 let value = self.expr(binding.value, scope)?;
                 let value = match binding.sig {
-                    Some(t) if !self.written_hole(t) => raw(RawKind::Ann(Box::new(value), Box::new(self.ty(t, scope)?)), span),
+                    Some(t) if !self.written_hole(t) => raw(RawKind::Ann(Box::new(value), Box::new(self.type_expr(t, scope)?)), span),
                     _ => self.annotate(binding.value, value, scope),
                 };
                 self.destructure(vec![value], vec![binding.pat], *body, scope, span)
@@ -2548,7 +2522,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::Let { binding, body } => {
                 let name = self.binder(binding.pat)?;
                 let ann = match binding.sig {
-                    Some(t) if !self.written_hole(t) => Some(Box::new(self.ty(t, scope)?)),
+                    Some(t) if !self.written_hole(t) => Some(Box::new(self.type_expr(t, scope)?)),
                     _ => self.type_of(binding.value, scope).map(Box::new),
                 };
                 let mut inner = scope.clone();
@@ -2569,7 +2543,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 let inner = self.expr(*expr, scope)?;
                 Ok(self.annotate(e, inner, scope))
             }
-            Expr::Ascribe { expr, ty } => Ok(raw(RawKind::Ann(Box::new(self.expr(*expr, scope)?), Box::new(self.ty(*ty, scope)?)), span)),
+            Expr::Ascribe { expr, ty } => Ok(raw(RawKind::Ann(Box::new(self.expr(*expr, scope)?), Box::new(self.type_expr(*ty, scope)?)), span)),
             Expr::Tuple(items) => {
                 let items: Vec<Raw> = self.ast().slice(*items).iter().map(|t| self.expr(*t, scope)).collect::<Out<_>>()?;
                 // `{A, B}` where the checker found a type is the type of tuples.
@@ -2710,10 +2684,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     fn hook_solutions(&mut self, key: Key, t: Type, first: bool, profile: &[(StrId, Solved)], scope: &Scope) -> HashMap<StrId, Raw> {
         let mut out = HashMap::new();
         let Some(&(_, AstItem::Def { sig: Some(sig), .. }, _)) = self.index.get(&key) else { return out };
-        let Ty::App(head, last) = self.ast().ty(*sig) else { return out };
+        let Expr::App(head, last) = self.ast().expr(*sig) else { return out };
         let (mut head, mut last) = (*head, *last);
         if first {
-            while let Ty::App(h, a) = self.ast().ty(head) {
+            while let Expr::App(h, a) = self.ast().expr(head) {
                 (head, last) = (*h, *a);
             }
         }
@@ -2738,15 +2712,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     fn blessed_solutions(&mut self, key: Key, t: Type, profile: &[(StrId, Solved)], scope: &Scope) -> HashMap<StrId, Raw> {
         let mut out = HashMap::new();
         let Some(&(_, AstItem::Def { sig: Some(sig), .. }, _)) = self.index.get(&key) else { return out };
-        let mut head = *sig;
-        let mut written = Vec::new();
-        while let Ty::App(f, a) = self.ast().ty(head) {
-            written.push(*a);
-            head = *f;
-        }
-        written.reverse();
-        let Ty::Con { module, name } = self.ast().ty(head) else { return out };
-        let Some(class) = self.type_key(*module, *name, scope) else { return out };
+        let (head, written) = self.ast().spine(*sig);
+        let Some((module, name)) = self.ast().type_con(head) else { return out };
+        let Some(class) = self.type_key(module, name, scope) else { return out };
         let Some(&(_, AstItem::Struct { params, fields, .. }, _)) = self.index.get(&class) else { return out };
         let [field] = self.ast().slice(*fields) else { return out };
         let field_ty = field.ty;
@@ -2930,8 +2898,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let mut rows: Vec<WalkedRow> = Vec::new();
         let mut written = *sig;
         for _ in 0..operands {
-            match self.ast().ty(written) {
-                Ty::Arrow { to, .. } => written = *to,
+            match self.ast().expr(written) {
+                Expr::Arrow { to, .. } => written = *to,
                 _ => return (out, record_rows),
             }
         }
@@ -2939,7 +2907,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         // See Note [Fields only an instance fixes].
         let checker = self.comp.units[scope.unit].checker;
         if let Some(req) = checker.ctx_req(site).filter(|_| wanted.iter().any(|w| !found.iter().any(|(n, _)| n == w))) {
-            let instances: Vec<Aol<Ty>> = self.ast().ctx_params.get(*sig).map_or_else(Vec::new, |f| {
+            let instances: Vec<Aol<Expr>> = self.ast().ctx_params.get(*sig).map_or_else(Vec::new, |f| {
                 self.ast().slice(*f).iter().filter(|f| profile.iter().any(|(n, s)| *n == f.name && *s == Solved::Instance)).map(|f| f.ty).collect()
             });
             let parts = match (instances.len(), checker.types().node(req)) {
@@ -3117,23 +3085,14 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// Walk written type `ty` beside the checker's `t`, recording what each
     /// field of `wanted` stands for, and each row tail with the labels the
     /// written row names ahead of it.
-    fn walk_solutions(&self, ty: Aol<Ty>, t: Type, wanted: &[StrId], scope: &Scope, found: &mut Vec<(StrId, Type)>, rows: &mut Vec<WalkedRow>) {
+    fn walk_solutions(&self, ty: Aol<Expr>, t: Type, wanted: &[StrId], scope: &Scope, found: &mut Vec<(StrId, Type)>, rows: &mut Vec<WalkedRow>) {
         let types = self.comp.units[scope.unit].checker.types();
         // A type-level definition: the checker's type holds it glued to its
         // unfolding, so its arguments pair with the written ones only when
         // the written head names it too.
-        if let Ty::App(..) = self.ast().ty(ty) {
-            let mut head = ty;
-            let mut written = Vec::new();
-            while let Ty::App(f, a) = self.ast().ty(head) {
-                written.push(*a);
-                head = *f;
-            }
-            written.reverse();
-            let head_name = match self.ast().ty(head) {
-                Ty::Con { name, .. } => Some(*name),
-                _ => None,
-            };
+        if let Expr::App(..) = self.ast().expr(ty) {
+            let (head, written) = self.ast().spine(ty);
+            let head_name = self.ast().type_con(head).map(|(_, name)| name);
             if let TypeNode::Alias(name, args, _) = types.node_raw(t) {
                 let args = types.items(args);
                 if head_name == Some(name) && args.len() == written.len() {
@@ -3150,20 +3109,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 return;
             }
         }
-        match (self.ast().ty(ty), types.node(t)) {
-            (Ty::Con { module: None, name } | Ty::Var(name), _) if wanted.contains(name) => found.push((*name, t)),
-            (Ty::Term(e), _) => {
-                if let Expr::Var { module: None, name } = self.ast().expr(*e) {
-                    if wanted.contains(name) {
-                        found.push((*name, t));
-                    }
-                }
-            }
-            (Ty::App(f, a), TypeNode::App(g, b)) => {
+        match (self.ast().expr(ty), types.node(t)) {
+            (Expr::Var { module: None, name }, _) if wanted.contains(name) => found.push((*name, t)),
+            (Expr::App(f, a), TypeNode::App(g, b)) if !self.ast().lambda_headed(ty) => {
                 self.walk_solutions(*f, g, wanted, scope, found, rows);
                 self.walk_solutions(*a, b, wanted, scope, found, rows);
             }
-            (Ty::Arrow { from, effect, to, .. }, TypeNode::Arrow(a, b, eff)) => {
+            (Expr::Arrow { from, effect, to, .. }, TypeNode::Arrow(a, b, eff)) => {
                 self.walk_solutions(*from, a, wanted, scope, found, rows);
                 self.walk_solutions(*to, b, wanted, scope, found, rows);
                 if let Some(row) = effect {
@@ -3187,7 +3139,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     rows.push(WalkedRow::Effect(named, row.tail, eff));
                 }
             }
-            (Ty::Record { fields, tail }, TypeNode::Record(row)) => {
+            (Expr::RecordType { fields, tail }, TypeNode::Record(row)) => {
                 let (entries, _) = records::row_entries(types, row);
                 let mut used = vec![false; entries.len()];
                 let fields = self.ast().slice(*fields).to_vec();
@@ -3200,18 +3152,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     rows.push(WalkedRow::Record(fields.iter().map(|f| f.name).collect(), tail, row));
                 }
             }
-            (Ty::Tuple(items), TypeNode::Tuple(ts)) => {
+            (Expr::Tuple(items), TypeNode::Tuple(ts)) => {
                 let ts = types.items(ts);
                 for (i, t) in self.ast().slice(*items).iter().zip(ts) {
                     self.walk_solutions(*i, t, wanted, scope, found, rows);
                 }
-            }
-            // The checker's tensor is the spine `@tensor size elem`.
-            (Ty::Sized { size, elem }, TypeNode::App(g, b)) => {
-                if let TypeNode::App(_, n) = types.node(g) {
-                    self.walk_solutions(*size, n, wanted, scope, found, rows);
-                }
-                self.walk_solutions(*elem, b, wanted, scope, found, rows);
             }
             _ => {}
         }
@@ -3656,7 +3601,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         for p in params {
             let inferred = domains.next().flatten();
             let ann = match p.sig {
-                Some(t) if !self.written_hole(t) => Some(Box::new(self.ty(t, &inner)?)),
+                Some(t) if !self.written_hole(t) => Some(Box::new(self.type_expr(t, &inner)?)),
                 _ => inferred.and_then(|t| self.frontend_type(t, &inner).ok()).map(Box::new),
             };
             match self.binder(p.pat) {

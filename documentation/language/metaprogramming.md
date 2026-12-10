@@ -842,8 +842,8 @@ the `@build` message loop (`@msg`/`@add_code`/`@modules`).
 2c. **DONE: type-position `@e X` (`Foo : @e X = ...`).** `@e` now completes all
    three positions (expression, item, type). In type position `X` must build an
    `@Code` denoting a type (with `@parse_str`); the expand loop forces it and
-   splices the type source into the annotation. Mechanism: a `Ty::MetaE(expr)` AST
-   node (parsed by `@e` in `parse_type_atom_inner`); `ty_of_ast` infers `expr` (so
+   splices the type source into the annotation. Mechanism: an `Expr::Splice` node in type
+   position (parsed by `@e` in `parse_type_atom_inner`); `elaborate` infers `expr` (so
    its calls/overloads resolve for lowering) and stands the unknown type in as a
    fresh variable; lowering's `collect_meta_types` walks each def signature and
    emits a synthetic global `@e_type#n` per site (recorded in `Program.ct_types`);

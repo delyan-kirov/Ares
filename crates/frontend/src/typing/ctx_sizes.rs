@@ -24,7 +24,7 @@
 //! [`Checker::settle_sizes`], [`Checker::finish_sizes`].
 
 use super::*;
-use super::signatures::{Shape, Written};
+use super::signatures::Shape;
 
 /// A size in terms of the caller's own `@Nat` fields: a sum of
 /// `(coefficient, fields multiplied)` terms. `None` when it mentions a size
@@ -36,7 +36,7 @@ pub(super) struct SizePending {
     site: Aol<Expr>,
     caller: Option<StrId>,
     callee: StrId,
-    sig: Aol<Ty>,
+    sig: Aol<Expr>,
     fields: Vec<(StrId, Type)>,
 }
 
@@ -45,13 +45,13 @@ pub(super) struct SizeUse {
     site: Aol<Expr>,
     caller: Option<StrId>,
     callee: StrId,
-    sig: Aol<Ty>,
+    sig: Aol<Expr>,
     fields: Vec<(StrId, NamedSize)>,
 }
 
 impl<'a> Checker<'a> {
     /// The `@Nat` fields of a signature's `&`, in the order written.
-    pub(super) fn nat_fields(&self, sig: Aol<Ty>) -> Vec<StrId> {
+    pub(super) fn nat_fields(&self, sig: Aol<Expr>) -> Vec<StrId> {
         let Some(fields) = self.ast.ctx_params.get(sig) else { return Vec::new() };
         self.ast
             .slice(*fields)
@@ -63,7 +63,7 @@ impl<'a> Checker<'a> {
 
     /// Bind the `@Nat` fields of `def`'s signature as locals of its body, each
     /// of type `@Size n` (read as a `@Nat`), in a scope the caller leaves.
-    pub(super) fn bind_size_fields(&mut self, def: StrId, sig: Aol<Ty>, body: Aol<Expr>, tvars: &HashMap<StrId, Type>) {
+    pub(super) fn bind_size_fields(&mut self, def: StrId, sig: Aol<Expr>, body: Aol<Expr>, tvars: &HashMap<StrId, Type>) {
         let fields: Vec<(StrId, Type)> = self.nat_fields(sig).into_iter().filter_map(|f| tvars.get(&f).map(|&t| (f, t))).collect();
         self.enter_scope();
         let head = self.unifier.types.con(StrId::intern(SIZE_OF));
@@ -77,7 +77,7 @@ impl<'a> Checker<'a> {
             self.sort_fields(sig).into_iter().filter(|f| self.kind_of_ast(f.ty).is_none() && !self.is_effect_kind(f.ty)).collect();
         for f in others {
             let mut scoped = tvars.clone();
-            let ty = self.ty_of_ast(f.ty, &mut scoped);
+            let ty = self.elaborate(f.ty, &mut scoped);
             self.bind(f.name, ty);
         }
         self.def_sizes.insert(def, (sig, body, fields));
@@ -118,7 +118,7 @@ impl<'a> Checker<'a> {
     /// ([`Checker::elaborate`]) as an annotation in the body is. A size is
     /// not a type.
     pub(super) fn expr_as_type(&mut self, e: Aol<Expr>) -> Result<Type> {
-        if matches!(self.shape(Written::Expr(e)), Shape::Nat(_) | Shape::SizeAdd(..) | Shape::SizeMul(..)) {
+        if matches!(self.shape(e), Shape::Nat(_) | Shape::SizeAdd(..) | Shape::SizeMul(..)) {
             return Err(expected_type(self.ast.expr_span(e)));
         }
         self.written_reporting(e, false)
@@ -150,7 +150,7 @@ impl<'a> Checker<'a> {
 
     /// Record a reference at `site` to `callee`, whose signature `sig` was
     /// elaborated with the variables `tvars`, for each of its `@Nat` fields.
-    pub(super) fn note_size_use(&mut self, site: Aol<Expr>, callee: StrId, sig: Aol<Ty>, tvars: &HashMap<StrId, Type>) {
+    pub(super) fn note_size_use(&mut self, site: Aol<Expr>, callee: StrId, sig: Aol<Expr>, tvars: &HashMap<StrId, Type>) {
         let fields: Vec<(StrId, Type)> = self.nat_fields(sig).into_iter().filter_map(|f| tvars.get(&f).map(|&t| (f, t))).collect();
         if fields.is_empty() {
             return;
@@ -194,9 +194,9 @@ impl<'a> Checker<'a> {
     /// time, and build the sizes each reference passes.
     pub(super) fn finish_sizes(&mut self) {
         let mut passed: HashMap<StrId, HashSet<StrId>> = HashMap::new();
-        let defs: Vec<(StrId, Aol<Ty>, Aol<Expr>, Vec<StrId>)> =
+        let defs: Vec<(StrId, Aol<Expr>, Aol<Expr>, Vec<StrId>)> =
             self.def_sizes.iter().map(|(d, (sig, body, fs))| (*d, *sig, *body, fs.iter().map(|(f, _)| *f).collect())).collect();
-        let by_sig: HashMap<Aol<Ty>, StrId> = defs.iter().map(|(d, sig, _, _)| (*sig, *d)).collect();
+        let by_sig: HashMap<Aol<Expr>, StrId> = defs.iter().map(|(d, sig, _, _)| (*sig, *d)).collect();
         for (d, _, _, fields) in &defs {
             let refs = self.size_refs.get(d).cloned().unwrap_or_default();
             passed.insert(*d, fields.iter().copied().filter(|f| refs.contains(f)).collect());
@@ -226,7 +226,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if self.own_instances.iter().any(|(n, _)| n == d) {
-                let span = self.ast.ty_span(*sig).unwrap_or(Span::at(0));
+                let span = self.ast.expr_span(*sig).unwrap_or(Span::at(0));
                 self.errors.push(diag!(
                     Code::TypeMismatch, span, 0,
                     "the instance `{d}` uses its `&` field `{}` at run time", ordered[0];

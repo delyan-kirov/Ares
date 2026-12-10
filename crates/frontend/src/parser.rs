@@ -48,10 +48,6 @@ pub struct Parser<'a> {
     /// A `&T ->` parameter read in the current signature. It is an error,
     /// raised once the body is parsed, so its fix can rewrite both.
     ctx_written: Option<CtxWritten>,
-    /// The type each group ascription `(e : T)` wrote, by the ascription,
-    /// so an arrow whose domain names its parameter, `(x: A) -> B`, keeps `A`
-    /// as written.
-    ascribed: std::collections::HashMap<Aol<Expr>, Aol<Expr>>,
 }
 
 /// Where a signature wrote the reserved `&T ->` parameter.
@@ -60,7 +56,7 @@ struct CtxWritten {
     /// The `&` keyword.
     kw: Token,
     /// The parameter's type, `T`.
-    ty: Aol<Ty>,
+    ty: Aol<Expr>,
     /// From the keyword to the end of `T`.
     span: Span,
 }
@@ -90,7 +86,6 @@ impl<'a> Parser<'a> {
             last_end: 0,
             errors: Vec::new(),
             ctx_written: None,
-            ascribed: std::collections::HashMap::new(),
         }
     }
 
@@ -115,11 +110,6 @@ impl<'a> Parser<'a> {
         self.ast.expr_spans.insert(node, Span::new(start, self.last_end));
         node
     }
-    /// Like [`stamp`](Self::stamp), for a `Ty` node.
-    fn stamp_ty(&mut self, start: usize, node: Aol<Ty>) -> Aol<Ty> {
-        self.ast.ty_spans.insert(node, Span::new(start, self.last_end));
-        node
-    }
     /// Like [`stamp`](Self::stamp), for a `Pattern` node.
     fn stamp_pat(&mut self, start: usize, node: Aol<Pattern>) -> Aol<Pattern> {
         self.ast.pat_spans.insert(node, Span::new(start, self.last_end));
@@ -128,9 +118,6 @@ impl<'a> Parser<'a> {
     /// The start offset of the next token, marking where a node begins.
     fn here(&mut self) -> Result<usize> {
         Ok(self.peek()?.span.start)
-    }
-    fn ty(&mut self, t: Ty) -> Aol<Ty> {
-        self.ast.tys.create(t)
     }
     fn pat(&mut self, p: Pattern) -> Aol<Pattern> {
         self.ast.pats.create(p)
@@ -890,12 +877,8 @@ impl<'a> Parser<'a> {
 
     /// Whether a signature ends in `@Effect` after its arrows: the global
     /// declares an effect.
-    fn ends_in_effect(&self, sig: Aol<Ty>) -> bool {
-        let mut cod = sig;
-        while let Ty::Arrow { to, .. } = self.ast.ty(cod) {
-            cod = *to;
-        }
-        matches!(self.ast.ty(cod), Ty::Con { module: None, name } if name.as_str() == "@Effect")
+    fn ends_in_effect(&self, sig: Aol<Expr>) -> bool {
+        self.ast.is_name(self.ast.codomain(sig), "@Effect")
     }
 
     /// A body `= name : Type, ...` is a list of operations, which only an
@@ -925,7 +908,7 @@ impl<'a> Parser<'a> {
     /// `(a: @Type) -> (n: @Nat) -> @Type`. A union may
     /// go on with indices, binders its constructors' stated results do not pass
     /// through as themselves (the kernel's rule, #536).
-    fn parse_type_decl(&mut self, name: StrId, sig: Aol<Ty>) -> Result<Option<Item>> {
+    fn parse_type_decl(&mut self, name: StrId, sig: Aol<Expr>) -> Result<Option<Item>> {
         let at_tok = self.peek()?;
         let kw = if self.ends_in_effect(sig) {
             "effect"
@@ -935,7 +918,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         };
         if let Some(f) = self.ast.ctx_params.get(sig).map(|fs| self.ast.slice(*fs)[0]) {
-            let written = self.ast.ty_span(f.ty).map_or("@Type", |s| &self.src[s.start..s.end]);
+            let written = self.ast.expr_span(f.ty).map_or("@Type", |s| &self.src[s.start..s.end]);
             return Err(Diagnostic::error(
                 Code::UnexpectedToken,
                 f.span,
@@ -985,22 +968,19 @@ impl<'a> Parser<'a> {
     /// A declaration whose signature ends in `@Class` is an interface: its
     /// values are instances, found by search. Only a `@struct` is one, and
     /// past the search it is a record, so its universe reads as `@Type`.
-    fn class_universe(&mut self, sig: Aol<Ty>, kw: &str, at_tok: &Token) -> Result<()> {
-        let mut cod = sig;
-        while let Ty::Arrow { to, .. } = self.ast.ty(cod) {
-            cod = *to;
-        }
-        if !matches!(self.ast.ty(cod), Ty::Con { module: None, name } if name.as_str() == "@Class") {
+    fn class_universe(&mut self, sig: Aol<Expr>, kw: &str, at_tok: &Token) -> Result<()> {
+        let cod = self.ast.codomain(sig);
+        if !self.ast.is_name(cod, "@Class") {
             return Ok(());
         }
         let abi = self.peek_at(1)?;
         if kw != "struct" || (matches!(abi.kind, Kind::At) && self.intrinsic_name(abi) == "extern") {
-            let span = self.ast.ty_span(cod).unwrap_or(at_tok.span);
+            let span = self.ast.expr_span(cod).unwrap_or(at_tok.span);
             return Err(Diagnostic::error(Code::UnexpectedToken, span, at_tok.line, "only a `@struct` is a `@Class`")
                 .with_note("a class's values are records of operations, which instance search finds by type"));
         }
         let universe = self.intern("@Type");
-        self.ast.replace_ty(cod, Ty::Con { module: None, name: universe });
+        self.ast.replace_expr(cod, Expr::Var { module: None, name: universe });
         self.ast.classes.insert(sig, ());
         Ok(())
     }
@@ -1008,10 +988,10 @@ impl<'a> Parser<'a> {
     /// The binders of a type declaration's signature, one per arrow. A
     /// struct's and an effect's are all named; a union's unnamed ones must
     /// come last, as its indices.
-    fn decl_binders(&mut self, sig: Aol<Ty>, kw: &str) -> Result<Vec<Option<StrId>>> {
+    fn decl_binders(&mut self, sig: Aol<Expr>, kw: &str) -> Result<Vec<Option<StrId>>> {
         let mut binders = Vec::new();
         let mut cod = sig;
-        while let Ty::Arrow { binder, effect, to, .. } = self.ast.ty(cod) {
+        while let Expr::Arrow { binder, effect, to, .. } = self.ast.expr(cod) {
             if effect.is_some() {
                 return Err(self.decl_sig_error(cod, "a type declaration's signature carries no effect row"));
             }
@@ -1030,8 +1010,8 @@ impl<'a> Parser<'a> {
         Ok(binders)
     }
 
-    fn decl_sig_error(&self, at: Aol<Ty>, msg: &str) -> Diagnostic {
-        Diagnostic::error(Code::UnexpectedToken, self.ast.ty_span(at).unwrap_or(Span::at(0)), 0, msg.to_string())
+    fn decl_sig_error(&self, at: Aol<Expr>, msg: &str) -> Diagnostic {
+        Diagnostic::error(Code::UnexpectedToken, self.ast.expr_span(at).unwrap_or(Span::at(0)), 0, msg.to_string())
     }
 
     /// How many leading binders of a union's signature are parameters: named,
@@ -1045,16 +1025,16 @@ impl<'a> Parser<'a> {
             .map(|result| {
                 let mut args = Vec::new();
                 let mut head = result;
-                while let Ty::App(f, a) = self.ast.ty(head) {
+                while let Expr::App(f, a) = self.ast.expr(head) {
                     args.push(*a);
                     head = *f;
                 }
-                if !matches!(self.ast.ty(head), Ty::Con { name: n, .. } if *n == name) {
+                if !matches!(self.ast.expr(head), Expr::Var { name: n, .. } if *n == name) {
                     return 0;
                 }
                 args.reverse();
-                let passes = |(b, a): (&Option<StrId>, &Aol<Ty>)| {
-                    matches!(self.ast.ty(*a), Ty::Var(v) | Ty::Con { module: None, name: v } if Some(*v) == *b)
+                let passes = |(b, a): (&Option<StrId>, &Aol<Expr>)| {
+                    matches!(self.ast.expr(*a), Expr::Var { module: None, name: v } if Some(*v) == *b)
                 };
                 binders[..named].iter().zip(&args).take_while(|&p| passes(p)).count()
             })
@@ -1066,20 +1046,19 @@ impl<'a> Parser<'a> {
     /// lambda binding a lowercase name per arrow, is a
     /// type-level function (#535): its body read as a type is what the checker
     /// unfolds. Any other shape stays a definition.
-    fn type_function(&mut self, name: StrId, sig: Aol<Ty>, body: Aol<Expr>) -> Result<Option<Item>> {
+    fn type_function(&mut self, name: StrId, sig: Aol<Expr>, body: Aol<Expr>) -> Result<Option<Item>> {
         if self.ast.ctx_params.get(sig).is_some() {
             return Ok(None);
         }
         let mut arity = 0;
         let mut cod = sig;
-        while let Ty::Arrow { effect: None, to, .. } = self.ast.ty(cod) {
+        while let Expr::Arrow { effect: None, to, .. } = self.ast.expr(cod) {
             arity += 1;
             cod = *to;
         }
-        let universe = |t: &Ty| matches!(t, Ty::Con { module: None, name } if name.as_str() == "@Type");
-        let is_type = match self.ast.ty(cod) {
-            Ty::App(head, _) => universe(self.ast.ty(*head)),
-            t => universe(t),
+        let is_type = match self.ast.expr(cod) {
+            Expr::App(head, _) => self.ast.is_name(*head, "@Type"),
+            _ => self.ast.is_name(cod, "@Type"),
         };
         if !is_type {
             return Ok(None);
@@ -1099,7 +1078,7 @@ impl<'a> Parser<'a> {
         if params.len() != arity {
             return Ok(None);
         }
-        let ty = self.to_ty(inner)?;
+        let ty = self.type_checked(inner)?;
         let params = self.ast.make_slice(params);
         Ok(Some(Item::Alias { name, params, ty, sig, body }))
     }
@@ -1110,10 +1089,10 @@ impl<'a> Parser<'a> {
     /// [`Ast::ctx_params`] (the rest) under the returned signature, the arrows
     /// written between them. Which of the rest are instance fields the checker
     /// decides, from each field's type.
-    fn parse_signature(&mut self) -> Result<Aol<Ty>> {
+    fn parse_signature(&mut self) -> Result<Aol<Expr>> {
         let mut levels: Vec<UseField> = Vec::new();
         let mut ctx: Vec<UseField> = Vec::new();
-        let mut params: Vec<(usize, Option<(StrId, Span)>, Aol<Ty>, Option<EffectRow>)> = Vec::new();
+        let mut params: Vec<(usize, Option<(StrId, Span)>, Aol<Expr>, Option<EffectRow>)> = Vec::new();
         let mut level_cond = None;
         self.ctx_written = None;
         let result = loop {
@@ -1132,7 +1111,7 @@ impl<'a> Parser<'a> {
                 }
                 let kw = self.bump()?; // '&'
                 let e = self.parse_expr(table::ARROW.left + 1)?;
-                let ty = self.to_ty(e)?;
+                let ty = self.type_checked(e)?;
                 let span = Span::new(kw.span.start, self.last_end);
                 expect!(self, Kind::Arrow, "expected '->' after the `&` parameter");
                 self.ctx_written = Some(CtxWritten { kw, ty, span });
@@ -1141,24 +1120,25 @@ impl<'a> Parser<'a> {
             let at = self.here()?;
             let from = self.parse_expr(table::ARROW.left + 1)?;
             if !matches!(self.peek_kind()?, Kind::Arrow) {
-                break self.to_ty(from)?;
+                break self.type_checked(from)?;
             }
             self.bump()?; // '->'
             let effect = self.parse_effect_row_opt()?;
             self.expect_type_after_arrow()?;
-            let (binder, from) = self.arrow_domain(from)?;
+            let (binder, from) = self.arrow_domain(from);
+            let from = self.type_checked(from)?;
             params.push((at, binder, from, effect));
         };
         let mut to = result;
         for (at, binder, from, effect) in params.into_iter().rev() {
-            to = self.arrow_ty(at, binder, from, effect, to);
+            to = self.arrow_node(at, binder, from, effect, to);
         }
         self.record_ctx(to, levels, ctx, level_cond);
         Ok(to)
     }
 
     /// File a signature's `&` levels and other fields under it.
-    fn record_ctx(&mut self, sig: Aol<Ty>, levels: Vec<UseField>, ctx: Vec<UseField>, cond: Option<Aol<Expr>>) {
+    fn record_ctx(&mut self, sig: Aol<Expr>, levels: Vec<UseField>, ctx: Vec<UseField>, cond: Option<Aol<Expr>>) {
         if let Some(cond) = cond {
             self.ast.level_constraints.insert(sig, cond);
         }
@@ -1259,8 +1239,8 @@ impl<'a> Parser<'a> {
             let at = self.peek()?;
             self.bump()?; // '@l'
             let name = self.intern("@l");
-            let node = self.ty(Ty::Con { module: None, name });
-            self.ast.ty_spans.insert(node, at.span);
+            let node = self.expr(Expr::Var { module: None, name });
+            self.ast.expr_spans.insert(node, at.span);
             node
         } else {
             self.parse_type()?
@@ -1275,8 +1255,8 @@ impl<'a> Parser<'a> {
             ));
         }
         let field = UseField { name, ty, before, span };
-        match self.ast.ty(ty) {
-            Ty::Con { module: None, name: k } if k.as_str() == "@l" => {
+        match self.ast.expr(ty) {
+            Expr::Var { module: None, name: k } if k.as_str() == "@l" => {
                 if !leading {
                     return Err(Diagnostic::error(Code::UnexpectedToken, t.span, t.line, format!("the level `{name}` is bound after a parameter"))
                         .with_help("bind every level in the signature's first `&`, ahead of its parameters"));
@@ -1355,8 +1335,8 @@ impl<'a> Parser<'a> {
             return self.ctx_use_help(d, ctx.ty);
         };
         let params = self.ast.slice(*params);
-        let parts: Vec<Aol<Ty>> = match self.ast.ty(ctx.ty) {
-            Ty::Tuple(tys) => self.ast.slice(*tys).to_vec(),
+        let parts: Vec<Aol<Expr>> = match self.ast.expr(ctx.ty) {
+            Expr::Tuple(tys) => self.ast.slice(*tys).to_vec(),
             _ => vec![ctx.ty],
         };
         let first = params[0];
@@ -1375,7 +1355,7 @@ impl<'a> Parser<'a> {
                 .collect(),
             _ => None,
         };
-        let texts: Option<Vec<&str>> = parts.iter().map(|t| self.ast.ty_span(*t).map(|s| &self.src[s.start..s.end])).collect();
+        let texts: Option<Vec<&str>> = parts.iter().map(|t| self.ast.expr_span(*t).map(|s| &self.src[s.start..s.end])).collect();
         let (Some(names), Some(texts), Some(p0), Some(lam)) =
             (names, texts, self.ast.pat_span(first.pat), self.ast.expr_span(body))
         else {
@@ -1397,15 +1377,15 @@ impl<'a> Parser<'a> {
 
     /// The `&` error with prose help quoting the written type, for a body
     /// whose shape gives no field names.
-    fn ctx_use_help(&self, d: Diagnostic, ty: Aol<Ty>) -> Diagnostic {
-        let written = self.ast.ty_span(ty).map_or("IOrd t", |s| &self.src[s.start..s.end]);
-        let fields = match self.ast.ty(ty) {
-            Ty::Tuple(tys) => self
+    fn ctx_use_help(&self, d: Diagnostic, ty: Aol<Expr>) -> Diagnostic {
+        let written = self.ast.expr_span(ty).map_or("IOrd t", |s| &self.src[s.start..s.end]);
+        let fields = match self.ast.expr(ty) {
+            Expr::Tuple(tys) => self
                 .ast
                 .slice(*tys)
                 .iter()
                 .enumerate()
-                .map(|(i, t)| format!("d{i}: {}", self.ast.ty_span(*t).map_or("T", |s| &self.src[s.start..s.end])))
+                .map(|(i, t)| format!("d{i}: {}", self.ast.expr_span(*t).map_or("T", |s| &self.src[s.start..s.end])))
                 .collect::<Vec<_>>()
                 .join(", "),
             _ => format!("d: {written}"),
@@ -1422,13 +1402,13 @@ impl<'a> Parser<'a> {
     /// right, so which parameter a lambda binds is read off the signature alone
     /// (#437). The instance fields are the checker's to bind, once it knows
     /// which `&` fields they are.
-    fn bind_signature(&mut self, sig: Aol<Ty>, body: Aol<Expr>) -> Aol<Expr> {
+    fn bind_signature(&mut self, sig: Aol<Expr>, body: Aol<Expr>) -> Aol<Expr> {
         if matches!(self.ast.expr(body), Expr::Extern { .. } | Expr::Builtin) {
             return body;
         }
         let mut cur = sig;
         let mut pats = Vec::new();
-        while let &Ty::Arrow { from, to, .. } = self.ast.ty(cur) {
+        while let &Expr::Arrow { from, to, .. } = self.ast.expr(cur) {
             let Some(pat) = self.named_binding(cur, from) else { break };
             pats.push(LamParam { pat, sig: None });
             cur = to;
@@ -1444,18 +1424,18 @@ impl<'a> Parser<'a> {
     /// The pattern a signature parameter binds by name, or `None` for a plain
     /// parameter, which a written lambda binds: `(x: A)` binds `x`, a closed
     /// record `{x: A, y: B}` its fields, and `{}` nothing.
-    fn named_binding(&mut self, arrow: Aol<Ty>, from: Aol<Ty>) -> Option<Aol<Pattern>> {
-        let binder = match self.ast.ty(arrow) {
-            Ty::Arrow { binder, .. } => *binder,
+    fn named_binding(&mut self, arrow: Aol<Expr>, from: Aol<Expr>) -> Option<Aol<Pattern>> {
+        let binder = match self.ast.expr(arrow) {
+            Expr::Arrow { binder, .. } => *binder,
             _ => None,
         };
-        let (pat, span) = match (binder, self.ast.ty(from)) {
+        let (pat, span) = match (binder, self.ast.expr(from)) {
             (Some(name), _) => (Pattern::Var(name), self.ast.binder_spans.get(arrow).copied()),
-            (_, Ty::Unit) => (Pattern::Wild, self.ast.ty_span(from)),
-            (_, Ty::Record { fields, tail: None }) => {
+            (_, Expr::Unit) => (Pattern::Wild, self.ast.expr_span(from)),
+            (_, Expr::RecordType { fields, tail: None }) => {
                 let names: Vec<FieldPat> = self.ast.slice(*fields).iter().map(|f| FieldPat::Shorthand(f.name)).collect();
                 let fields = self.ast.make_slice(names);
-                (Pattern::Record { fields, rest: None }, self.ast.ty_span(from))
+                (Pattern::Record { fields, rest: None }, self.ast.expr_span(from))
             }
             _ => return None,
         };
@@ -1678,14 +1658,12 @@ impl<'a> Parser<'a> {
 
     // -- types --------------------------------------------------------------
     //
-    // Types are expressions (#406): a type position parses an expression and
-    // reads it as a [`Ty`], the view the checker elaborates. An expression no
-    // `Ty` variant spells (a lambda, `a ~ b`, a projection) stays a term,
-    // `Ty::Term`, which the kernel reads and the checker rejects.
+    // Types are expressions (#406): a type position parses an expression,
+    // which the checker and the kernel read in type position.
 
-    fn parse_type(&mut self) -> Result<Aol<Ty>> {
+    fn parse_type(&mut self) -> Result<Aol<Expr>> {
         let e = self.parse_type_expr()?;
-        self.to_ty(e)
+        self.type_checked(e)
     }
 
     /// An expression in type position, as written.
@@ -1701,9 +1679,9 @@ impl<'a> Parser<'a> {
 
     /// One argument of an effect row entry, `<Chan @Int e>`: an atom read as a
     /// type.
-    fn parse_type_arg(&mut self) -> Result<Aol<Ty>> {
+    fn parse_type_arg(&mut self) -> Result<Aol<Expr>> {
         let e = self.parse_primary()?;
-        self.to_ty(e)
+        self.type_checked(e)
     }
 
     fn starts_type_arg(&mut self) -> Result<bool> {
@@ -1739,19 +1717,12 @@ impl<'a> Parser<'a> {
         effect: Option<EffectRow>,
         to: Aol<Expr>,
     ) -> Result<Aol<Expr>> {
-        let (binder, from) = match self.named_param(from) {
-            Some((name, span, _)) => (Some((name, span)), self.ascribed[&from]),
-            None => (None, from),
-        };
-        let node = self.expr(Expr::Arrow { binder: binder.map(|b| b.0), from, effect, to });
-        if let Some((_, span)) = binder {
-            self.ast.arrow_binder_spans.insert(node, span);
-        }
-        Ok(self.stamp(start, node))
+        let (binder, from) = self.arrow_domain(from);
+        Ok(self.arrow_node(start, binder, from, effect, to))
     }
 
     /// `(x: A)`: an ascription of a bare lowercase name.
-    fn named_param(&self, e: Aol<Expr>) -> Option<(StrId, Span, Aol<Ty>)> {
+    fn named_param(&self, e: Aol<Expr>) -> Option<(StrId, Span, Aol<Expr>)> {
         let Expr::Ascribe { expr, ty } = self.ast.expr(e) else { return None };
         let Expr::Var { module: None, name } = self.ast.expr(*expr) else { return None };
         if is_upper(name.as_str()) || name.as_str().starts_with('@') {
@@ -1761,160 +1732,97 @@ impl<'a> Parser<'a> {
     }
 
     /// The parameter a signature arrow's domain names, if any, and its type.
-    fn arrow_domain(&mut self, from: Aol<Expr>) -> Result<(Option<(StrId, Span)>, Aol<Ty>)> {
-        if let Some((name, span, ty)) = self.named_param(from) {
-            return Ok((Some((name, span)), ty));
+    fn arrow_domain(&self, from: Aol<Expr>) -> (Option<(StrId, Span)>, Aol<Expr>) {
+        match self.named_param(from) {
+            Some((name, span, ty)) => (Some((name, span)), ty),
+            None => (None, from),
         }
-        Ok((None, self.to_ty(from)?))
     }
 
-    fn arrow_ty(
+    /// The arrow `from -> to` from `start` to here, naming its parameter
+    /// `binder`.
+    fn arrow_node(
         &mut self,
         start: usize,
         binder: Option<(StrId, Span)>,
-        from: Aol<Ty>,
+        from: Aol<Expr>,
         effect: Option<EffectRow>,
-        to: Aol<Ty>,
-    ) -> Aol<Ty> {
-        let node = self.ty(Ty::Arrow { binder: binder.map(|b| b.0), from, effect, to });
+        to: Aol<Expr>,
+    ) -> Aol<Expr> {
+        let node = self.expr(Expr::Arrow { binder: binder.map(|b| b.0), from, effect, to });
         if let Some((_, span)) = binder {
             self.ast.binder_spans.insert(node, span);
         }
-        self.stamp_ty(start, node)
+        self.stamp(start, node)
     }
 
-    /// The type an expression in type position denotes. The checker's own
-    /// forms keep their shape (names, applications, `@Tensor n T`, sizes,
-    /// tuples, arrows, records, splices); any other expression is a `Ty::Term`.
-    fn to_ty(&mut self, e: Aol<Expr>) -> Result<Aol<Ty>> {
-        let span = self.ast.expr_span(e);
-        let node = match self.ast.expr(e).clone() {
-            Expr::Arrow { binder, from, effect, to } => {
-                let (from, to) = (self.to_ty(from)?, self.to_ty(to)?);
-                let node = self.ty(Ty::Arrow { binder, from, effect, to });
-                if let Some(&at) = self.ast.arrow_binder_spans.get(e) {
-                    self.ast.binder_spans.insert(node, at);
-                }
-                if let Some(span) = span {
-                    self.ast.ty_spans.insert(node, span);
-                }
-                return Ok(node);
+    /// An expression in type position, checked for the forms that stand
+    /// only elsewhere: `@Tensor` unapplied or short of its two arguments, and
+    /// a named parameter `(x: A)` that no `->` follows. The checker reads the
+    /// rest, and an applied lambda's arguments are its own.
+    fn type_checked(&mut self, e: Aol<Expr>) -> Result<Aol<Expr>> {
+        let span = || self.ast.expr_span(e).unwrap_or(Span::at(0));
+        let tensor = |p: &Self, h: Aol<Expr>| matches!(p.ast.expr(h), Expr::Var { module: None, name } if name.as_str() == "@Tensor");
+        match self.ast.expr(e).clone() {
+            Expr::Arrow { from, to, .. } => {
+                self.type_checked(from)?;
+                self.type_checked(to)?;
             }
-            Expr::RecordType { fields, tail } => {
-                let fields = self.ast.slice(fields).to_vec();
-                let fields = fields
-                    .into_iter()
-                    .map(|f| Ok(RecField { name: f.name, ty: self.to_ty(f.ty)? }))
-                    .collect::<Result<Vec<_>>>()?;
-                Ty::Record { fields: self.ast.make_slice(fields), tail }
+            Expr::RecordType { fields, .. } => {
+                for f in self.ast.slice(fields).to_vec() {
+                    self.type_checked(f.ty)?;
+                }
             }
             Expr::Var { module: None, name } if name.as_str() == "@Tensor" => {
-                let span = span.unwrap_or(Span::at(0));
                 return Err(Diagnostic::error(
                     Code::UnexpectedToken,
-                    span,
+                    span(),
                     0,
                     "a tensor type `@Tensor n T` stands only at the head of an application",
                 )
                 .with_help("parenthesize it: `(@Tensor n T)`"));
             }
-            Expr::Var { module: None, name } if name.as_str() == "_" => Ty::Term(e),
-            Expr::Var { module: None, name } => {
-                if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) {
-                    Ty::Var(name)
+            Expr::App(..) => {
+                let mut args = Vec::new();
+                let mut head = e;
+                while let Expr::App(f, a) = *self.ast.expr(head) {
+                    args.push(a);
+                    head = f;
+                }
+                if matches!(self.ast.expr(head), Expr::Lambda { .. }) {
+                    return Ok(e);
+                }
+                if tensor(self, head) {
+                    if args.len() < 2 {
+                        return Err(Diagnostic::error(Code::UnexpectedToken, span(), 0, "expected a type: `@Tensor n T` takes a size and an element type"));
+                    }
                 } else {
-                    Ty::Con { module: None, name }
+                    self.type_checked(head)?;
+                }
+                for a in args.into_iter().rev() {
+                    self.type_checked(a)?;
                 }
             }
-            // `M.f`: a type-level function of module `M`.
-            Expr::Var { module: Some(m), name } => Ty::Con { module: Some(m), name },
-            // `M.T`: a qualified type reads as a variant of `M` with no payload.
-            Expr::Variant { module: None, ty: Some(m), tag, fields } if self.ast.slice(fields).is_empty() => {
-                Ty::Con { module: Some(m), name: tag }
-            }
-            // An applied lambda stays a term, which the checker reduces.
-            Expr::App(..) if self.lambda_headed(e) => Ty::Term(e),
-            Expr::App(..) => return self.app_ty(e),
-            Expr::Int(n) if n >= 0 => Ty::Nat(n as u64),
             Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*") => {
-                let (a, b) = (self.size_ty(lhs)?, self.size_ty(rhs)?);
-                if op.as_str() == "+" { Ty::SizeAdd(a, b) } else { Ty::SizeMul(a, b) }
+                self.type_checked(lhs)?;
+                self.type_checked(rhs)?;
             }
-            Expr::Unit => Ty::Unit,
             Expr::Tuple(items) => {
-                let items = self.ast.slice(items).to_vec();
-                let tys = items.into_iter().map(|t| self.to_ty(t)).collect::<Result<Vec<_>>>()?;
-                Ty::Tuple(self.ast.make_slice(tys))
+                for t in self.ast.slice(items).to_vec() {
+                    self.type_checked(t)?;
+                }
             }
-            Expr::Splice(x) => Ty::MetaE(x),
             Expr::Ascribe { .. } if self.named_param(e).is_some() => {
                 let (name, ..) = self.named_param(e).unwrap();
-                let span = span.unwrap_or(Span::at(0));
                 return Err(utilities::diag!(
-                    Code::UnexpectedToken, span, 0,
+                    Code::UnexpectedToken, span(), 0,
                     "a named parameter `({name}: ...)` stands only before `->`";
                     help: "parenthesize the whole function type: `((x: A) -> B)`"
                 ));
             }
-            _ => Ty::Term(e),
-        };
-        let node = self.ty(node);
-        if let Some(span) = span {
-            self.ast.ty_spans.insert(node, span);
+            _ => {}
         }
-        Ok(node)
-    }
-
-    /// Whether `e` applies a lambda.
-    fn lambda_headed(&self, e: Aol<Expr>) -> bool {
-        let mut head = e;
-        while let Expr::App(f, _) = *self.ast.expr(head) {
-            head = f;
-        }
-        matches!(self.ast.expr(head), Expr::Lambda { .. })
-    }
-
-    /// An application in type position: `@Tensor n T` at its head is a sized
-    /// tensor, and any other head is applied to its arguments one at a time.
-    fn app_ty(&mut self, e: Aol<Expr>) -> Result<Aol<Ty>> {
-        let mut args = Vec::new();
-        let mut head = e;
-        while let Expr::App(f, a) = *self.ast.expr(head) {
-            args.push(a);
-            head = f;
-        }
-        args.reverse();
-        let start = self.ast.expr_span(e).map_or(0, |s| s.start);
-        let tensor = matches!(self.ast.expr(head), Expr::Var { module: None, name } if name.as_str() == "@Tensor");
-        let (mut ty, rest) = if tensor {
-            if args.len() < 2 {
-                let span = self.ast.expr_span(e).unwrap_or(Span::at(0));
-                return Err(Diagnostic::error(Code::UnexpectedToken, span, 0, "expected a type: `@Tensor n T` takes a size and an element type"));
-            }
-            let size = self.size_ty(args[0])?;
-            let elem = self.to_ty(args[1])?;
-            let node = self.ty(Ty::Sized { size, elem });
-            (node, &args[2..])
-        } else {
-            (self.to_ty(head)?, &args[..])
-        };
-        let mut end = self.ast.ty_span(ty).map_or(start, |s| s.end);
-        if tensor {
-            end = self.ast.expr_span(args[1]).map_or(end, |s| s.end);
-            self.ast.ty_spans.insert(ty, Span::new(start, end));
-        }
-        for &arg in rest {
-            let a = self.to_ty(arg)?;
-            end = self.ast.expr_span(arg).map_or(end, |s| s.end);
-            ty = self.ty(Ty::App(ty, a));
-            self.ast.ty_spans.insert(ty, Span::new(start, end));
-        }
-        Ok(ty)
-    }
-
-    /// A tensor size: any expression, which the checker evaluates (#535).
-    fn size_ty(&mut self, e: Aol<Expr>) -> Result<Aol<Ty>> {
-        self.to_ty(e)
+        Ok(e)
     }
 
     /// The fields of a record type, `{x: A, y: B}` or open `{x: A | r}`, with
@@ -2552,11 +2460,9 @@ impl<'a> Parser<'a> {
         // A trailing `: T` ascribes the group's type, e.g. `([] : List Int)`. The
         // colon is otherwise free inside a group, so this is unambiguous.
         let e = if self.eat(|k| matches!(k, Kind::Colon))? {
-            let written = self.parse_type_expr()?;
-            let ty = self.to_ty(written)?;
-            let node = self.expr(Expr::Ascribe { expr: e, ty });
-            self.ascribed.insert(node, written);
-            node
+            let ty = self.parse_type_expr()?;
+            let ty = self.type_checked(ty)?;
+            self.expr(Expr::Ascribe { expr: e, ty })
         } else {
             e
         };

@@ -165,12 +165,12 @@ impl<'a> Checker<'a> {
         let ptr_bits = utilities::Target::host().ptr_bits();
         let mut fields = Vec::with_capacity(info.fields.len());
         for (fname, fty) in &info.fields {
-            let kind = match self.tnode(*fty) {
-                Ty::Con { name: cn, .. } => {
+            let kind = match self.ast.type_con(*fty) {
+                Some((_, cn)) => {
                     // A nullary alias to a C-repr type (`typedef Vector4 Quaternion`)
                     // is C-representable: follow the alias chain when the name is
                     // itself neither a scalar nor a registered crepr struct.
-                    let mut cn = *cn;
+                    let mut cn = cn;
                     let mut steps = 0;
                     let kind = loop {
                         if let Some(k) = scalar_ckind(cn.as_str(), ptr_bits) {
@@ -195,7 +195,7 @@ impl<'a> Checker<'a> {
                     };
                     kind
                 }
-                _ => {
+                None => {
                     return Err(crepr_field_error(name, fname, "a non-scalar type")
                         .fill_span(self.ty_span_or_none(*fty)))
                 }

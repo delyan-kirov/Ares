@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use frontend::{Ast, Expr, FieldInit, FieldPat, Item, Pattern, SliceSlot, Ty, EffectRow, Homes};
+use frontend::{Ast, Expr, FieldInit, FieldPat, Item, Pattern, SliceSlot, EffectRow, Homes};
 use interpreter::machine::data::{Fragment, Quoted};
 use utilities::{Aol, Span, StrId};
 
@@ -310,10 +310,10 @@ impl<'a> Walk<'a> {
                 if let Some(t) = sig {
                     if let Some(fields) = self.ast.ctx_params.get(*t) {
                         for f in self.ast.slice(*fields).to_vec() {
-                            self.ty(f.ty);
+                            self.type_expr(f.ty);
                         }
                     }
-                    self.ty(*t);
+                    self.type_expr(*t);
                 }
                 self.expr(*body);
             }
@@ -322,7 +322,7 @@ impl<'a> Walk<'a> {
                     self.expr(s.expr);
                 }
                 for f in self.ast.slice(*fields).to_vec() {
-                    self.ty(f.ty);
+                    self.type_expr(f.ty);
                 }
             }
             Item::Union { variants, splices, .. } => {
@@ -332,61 +332,26 @@ impl<'a> Walk<'a> {
                 for v in self.ast.slice(*variants).to_vec() {
                     match v.payload {
                         frontend::Payload::None => {}
-                        frontend::Payload::Bare(t) => self.ty(t),
+                        frontend::Payload::Bare(t) => self.type_expr(t),
                         frontend::Payload::Fields(fs) => {
                             for f in self.ast.slice(fs).to_vec() {
-                                self.ty(f.ty);
+                                self.type_expr(f.ty);
                             }
                         }
                     }
                     if let Some(r) = v.result {
-                        self.ty(r);
+                        self.type_expr(r);
                     }
                 }
             }
-            Item::Alias { ty, .. } => self.ty(*ty),
+            Item::Alias { ty, .. } => self.type_expr(*ty),
             Item::Effect { ops, .. } => {
                 for op in self.ast.slice(*ops).to_vec() {
-                    self.ty(op.ty);
+                    self.type_expr(op.ty);
                 }
             }
             Item::Run(e, _) => self.expr(*e),
             Item::Import { .. } | Item::Private => {}
-        }
-    }
-
-    fn ty(&mut self, t: Aol<Ty>) {
-        let span = self.ast.ty_span(t);
-        match self.ast.ty(t).clone() {
-            Ty::Con { module: None, name } => self.type_name(name, span),
-            Ty::Con { module: Some(m), .. } => self.qualified(m, span),
-            Ty::Var(_) | Ty::Nat(_) | Ty::Unit => {}
-            Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) | Ty::App(a, b) => {
-                self.ty(a);
-                self.ty(b);
-            }
-            Ty::Sized { size, elem, .. } => {
-                self.ty(size);
-                self.ty(elem);
-            }
-            Ty::MetaE(e) | Ty::Term(e) => self.expr(e),
-            Ty::Arrow { from, effect, to, .. } => {
-                self.ty(from);
-                if let Some(row) = effect {
-                    self.row(&row);
-                }
-                self.ty(to);
-            }
-            Ty::Tuple(items) => {
-                for t in self.ast.slice(items).to_vec() {
-                    self.ty(t);
-                }
-            }
-            Ty::Record { fields, .. } => {
-                for f in self.ast.slice(fields).to_vec() {
-                    self.ty(f.ty);
-                }
-            }
         }
     }
 
@@ -396,7 +361,7 @@ impl<'a> Walk<'a> {
                 self.expr(e);
             }
             for t in self.ast.slice(entry.args).to_vec() {
-                self.ty(t);
+                self.type_expr(t);
             }
         }
     }
@@ -487,7 +452,7 @@ impl<'a> Walk<'a> {
                 let mark = self.env.len();
                 self.pattern(binding.pat);
                 if let Some(t) = binding.sig {
-                    self.ty(t);
+                    self.type_expr(t);
                 }
                 self.expr(binding.value);
                 self.expr(body);
@@ -516,7 +481,7 @@ impl<'a> Walk<'a> {
                 let mark = self.env.len();
                 for p in self.ast.slice(params).to_vec() {
                     if let Some(t) = p.sig {
-                        self.ty(t);
+                        self.type_expr(t);
                     }
                     self.pattern(p.pat);
                 }
@@ -552,7 +517,7 @@ impl<'a> Walk<'a> {
             }
             Expr::Ascribe { expr, ty } => {
                 self.expr(expr);
-                self.ty(ty);
+                self.type_expr(ty);
             }
             Expr::CtxArg(fields) => {
                 for f in self.ast.slice(fields).to_vec() {
@@ -564,16 +529,17 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// An expression in type position, its names read as [`Walk::ty`] reads
-    /// them: a capitalized name is a type, a lowercase one a type variable.
+    /// An expression in type position: a capitalized name is a type, a
+    /// lowercase one a type variable.
     fn type_expr(&mut self, e: Aol<Expr>) {
         let span = self.ast.expr_span(e);
         match self.ast.expr(e).clone() {
+            Expr::Var { module: None, name } if name.as_str() == "_" => self.expr(e),
             Expr::Var { module: None, name } if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) => {}
             Expr::Var { module: None, name } => self.type_name(name, span),
             Expr::Var { module: Some(m), .. } => self.qualified(m, span),
             Expr::Variant { module: None, ty: Some(m), fields, .. } if self.ast.slice(fields).is_empty() => self.qualified(m, span),
-            Expr::App(a, b) => {
+            Expr::App(a, b) if !self.ast.lambda_headed(e) => {
                 self.type_expr(a);
                 self.type_expr(b);
             }

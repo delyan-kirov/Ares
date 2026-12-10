@@ -28,7 +28,7 @@ impl<'a> Checker<'a> {
     /// Elaborate a signature into the type callers see and, when it has
     /// instance fields, the context parameter that carries them. Both are generalized together (as
     /// one tuple) so a variable they share becomes the same `Generic` in each.
-    pub(super) fn scheme_and_ctx(&mut self, sig: Aol<Ty>) -> (Type, Option<Type>) {
+    pub(super) fn scheme_and_ctx(&mut self, sig: Aol<Expr>) -> (Type, Option<Type>) {
         self.unifier.enter_level();
         let mut tvars = self.sig_tvars(sig);
         let (ctx, exposed) = self.sig_and_ctx(sig, &mut tvars);
@@ -48,7 +48,7 @@ impl<'a> Checker<'a> {
     /// its type variables, split into the context requirement and the type the
     /// caller applies. One map for the whole signature keeps the two aligned, so
     /// `Ito_string t -> t -> @Str` ties the requirement to the argument.
-    pub(super) fn ctx_use_type(&mut self, sig: Aol<Ty>) -> (Type, Type) {
+    pub(super) fn ctx_use_type(&mut self, sig: Aol<Expr>) -> (Type, Type) {
         let mut tvars = self.sig_tvars(sig);
         match self.sig_and_ctx(sig, &mut tvars) {
             (Some(ctx), exposed) => (ctx, exposed),
@@ -68,14 +68,14 @@ impl<'a> Checker<'a> {
     /// type would turn the search into "any value of this type in scope", which
     /// is never what is meant; the error belongs at the declaration rather than
     /// at every call site.
-    pub(super) fn check_ctx_head(&mut self, name: StrId, sig: Aol<Ty>) -> Result<()> {
+    pub(super) fn check_ctx_head(&mut self, name: StrId, sig: Aol<Expr>) -> Result<()> {
         let mut tvars = self.sig_tvars(sig);
         for f in self.use_fields(sig) {
             // An unspliced `!` stands as a fresh variable until expansion.
-            if matches!(self.ast.ty(f.ty), Ty::MetaE(_)) {
+            if matches!(self.ast.expr(f.ty), Expr::Splice(_)) {
                 continue;
             }
-            let ty = self.ty_of_ast(f.ty, &mut tvars);
+            let ty = self.elaborate(f.ty, &mut tvars);
             let part = self.unifier.zonk(ty);
             let (field, span, written) = (format!("`{}`", f.name), f.span, self.ast.ty_source(f.ty));
             // A proposition field is proved at each use, not searched for.
@@ -103,7 +103,7 @@ impl<'a> Checker<'a> {
     /// provides, the Paterson conditions: fewer constructors and variables,
     /// and no variable more often. Search on them then always terminates, so
     /// [`CTX_DEPTH`] is only a backstop.
-    pub(super) fn check_instance_terminates(&mut self, name: StrId, sig: Aol<Ty>, exposed: Type, ctx: Option<Type>) {
+    pub(super) fn check_instance_terminates(&mut self, name: StrId, sig: Aol<Expr>, exposed: Type, ctx: Option<Type>) {
         let Some(ctx) = ctx else { return };
         let fields = self.use_fields(sig);
         let (mut head_size, mut head_occ) = (0, HashMap::new());
@@ -237,7 +237,7 @@ impl<'a> Checker<'a> {
         site: Aol<Expr>,
         fname: StrId,
         req: Type,
-        sig: Option<Aol<Ty>>,
+        sig: Option<Aol<Expr>>,
     ) -> Result<()> {
         if self.expr_types.is_some() {
             self.ctx_reqs.insert(site, req);
@@ -282,7 +282,7 @@ impl<'a> Checker<'a> {
     pub(super) fn split_given(
         &mut self,
         site: Aol<Expr>,
-        uses: Option<Aol<Ty>>,
+        uses: Option<Aol<Expr>>,
         given: Option<Vec<UseOverride>>,
     ) -> Option<Vec<UseOverride>> {
         let given = given?;
@@ -335,7 +335,7 @@ impl<'a> Checker<'a> {
         &mut self,
         site: Aol<Expr>,
         name: StrId,
-        sig: Option<Aol<Ty>>,
+        sig: Option<Aol<Expr>>,
         uses: bool,
         given: &[UseOverride],
     ) -> Result<Type> {
@@ -383,7 +383,7 @@ impl<'a> Checker<'a> {
                 }
                 if self.ast.level_params.get(sig).is_some_and(|ls| self.ast.slice(*ls).iter().any(|l| l.name == f)) {
                     let scoped = self.scoped_tvars.clone();
-                    let level = self.level_of_ast(Written::Expr(value), &scoped)?;
+                    let level = self.level_of_ast(value, &scoped)?;
                     self.unifier
                         .unify(tvars[&f], level, &format!("in the level `{f}` of `{name}`"))
                         .map_err(|d| d.fill_span(span))?;
@@ -424,7 +424,7 @@ impl<'a> Checker<'a> {
     pub(super) fn meet_ctx_scheme(
         &mut self,
         scheme: Type,
-        sig: Aol<Ty>,
+        sig: Aol<Expr>,
         exposed: Type,
         tvars: &HashMap<StrId, Type>,
         name: StrId,
@@ -448,7 +448,7 @@ impl<'a> Checker<'a> {
     /// The scheme the uses of `sig` inside its own definition's component
     /// instantiate: a context scheme generalised in all but its levels, which
     /// stay the definition's own. See Note [Recursive uses share levels].
-    pub(super) fn rec_scheme(&mut self, sig: Aol<Ty>) -> Type {
+    pub(super) fn rec_scheme(&mut self, sig: Aol<Expr>) -> Type {
         self.unifier.enter_level();
         let mut tvars = self.sig_tvars(sig);
         let (_, exposed) = self.sig_and_ctx(sig, &mut tvars);
@@ -483,14 +483,14 @@ impl<'a> Checker<'a> {
 
     /// The `&` levels and variables of `sig` that `tvars` binds, in the
     /// order its context scheme lists them. See Note [Context schemes].
-    pub(super) fn ctx_scheme_names(&self, sig: Aol<Ty>, tvars: &HashMap<StrId, Type>) -> Vec<StrId> {
+    pub(super) fn ctx_scheme_names(&self, sig: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Vec<StrId> {
         let levels = self.ast.level_params.get(sig).map(|fs| self.ast.slice(*fs)).unwrap_or(&[]);
         levels.iter().copied().chain(self.sort_fields(sig)).map(|f| f.name).filter(|n| tvars.contains_key(n)).collect()
     }
 
     /// The variables a context scheme lists after the exposed type, for a
     /// signature with a `&` that binds levels or fields.
-    pub(super) fn ctx_scheme_items(&self, sig: Aol<Ty>, tvars: &HashMap<StrId, Type>) -> Option<Vec<Type>> {
+    pub(super) fn ctx_scheme_items(&self, sig: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Option<Vec<Type>> {
         if self.ast.level_params.get(sig).is_none() && self.sort_fields(sig).is_empty() {
             return None;
         }
@@ -515,7 +515,7 @@ impl<'a> Checker<'a> {
         &mut self,
         fname: StrId,
         req: Type,
-        sig: Option<Aol<Ty>>,
+        sig: Option<Aol<Expr>>,
         uses: &[UseOverride],
     ) -> Result<Vec<(usize, Aol<Expr>)>> {
         let fields: Vec<UseField> = sig.map(|s| self.use_fields(s)).unwrap_or_default();
@@ -1111,15 +1111,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The constructor a written type is headed by: `IOrd` in `IOrd t`.
-    fn ty_head_name(&self, ty: Aol<Ty>) -> Option<StrId> {
-        let mut cur = ty;
-        loop {
-            match self.ast.ty(cur) {
-                Ty::App(f, _) => cur = *f,
-                Ty::Con { name, .. } => return Some(*name),
-                _ => return None,
-            }
-        }
+    fn ty_head_name(&self, ty: Aol<Expr>) -> Option<StrId> {
+        self.ast.type_con(self.ast.spine(ty).0).map(|(_, name)| name)
     }
 }
 
@@ -1141,7 +1134,7 @@ impl<'a> Checker<'a> {
             .zip(args.iter().copied())
             .collect();
         let (field, field_ty) = info.fields[0];
-        let field_ty = self.ty_of_ast(field_ty, &mut tvars);
+        let field_ty = self.elaborate(field_ty, &mut tvars);
         let mut req = self.unifier.types.con(name);
         for a in args {
             req = self.unifier.types.app(req, *a);

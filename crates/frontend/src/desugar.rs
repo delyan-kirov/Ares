@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use crate::parser::data::{
     Ast, Binding, EffectRow, EntrySplice, Expr, FieldInit, FieldPat, Item, LamParam, Pattern,
-    Program, SliceSlot, Ty,
+    Program, SliceSlot,
 };
 use crate::typing::{declarations::payload_fields, CtxVal, HookImpl, Resolved};
 use utilities::{Aol, Slice, Span, StrId};
@@ -310,9 +310,6 @@ impl<'a> Desugarer<'a> {
 impl<'a> Desugarer<'a> {
     fn node(&self, e: Aol<Expr>) -> &'a Expr {
         self.ast.expr(e)
-    }
-    fn tnode(&self, t: Aol<Ty>) -> &'a Ty {
-        self.ast.ty(t)
     }
     fn pnode(&self, p: Aol<Pattern>) -> &'a Pattern {
         self.ast.pat(p)
@@ -1137,27 +1134,26 @@ impl<'a> Desugarer<'a> {
     /// global (`@splice_type#n = X`) forced at compile time; the node's span is recorded
     /// so the driver splices the resulting type source there. Recurses through
     /// every type sub-position an annotation can nest a `!` in.
-    fn collect_meta_types(&mut self, ty: Aol<Ty>) {
-        match self.tnode(ty) {
-            Ty::Term(_) => {}
-            Ty::MetaE(expr) => {
+    fn collect_meta_types(&mut self, ty: Aol<Expr>) {
+        if let Some((a, b)) = self.ast.size_operands(ty) {
+            self.collect_meta_types(a);
+            self.collect_meta_types(b);
+            return;
+        }
+        match self.node(ty) {
+            Expr::Splice(expr) => {
                 let expr = *expr;
-                let span = self.ast.ty_span(ty).unwrap_or_else(|| Span::at(0));
+                let span = self.ast.expr_span(ty).unwrap_or_else(|| Span::at(0));
                 let name = StrId::intern(&format!("@splice_type#{}", self.meta_type_evals.len()));
                 let term = self.watched(name, |lw| lw.operand(expr));
                 self.meta_type_evals.push((name, term, span));
             }
-            Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
+            Expr::App(a, b) if !self.ast.lambda_headed(ty) => {
                 let (a, b) = (*a, *b);
                 self.collect_meta_types(a);
                 self.collect_meta_types(b);
             }
-            Ty::Sized { size, elem, .. } => {
-                let (size, elem) = (*size, *elem);
-                self.collect_meta_types(size);
-                self.collect_meta_types(elem);
-            }
-            Ty::Arrow { from, effect, to, .. } => {
+            Expr::Arrow { from, effect, to, .. } => {
                 let (from, to) = (*from, *to);
                 if let Some(row) = effect {
                     let row = row.clone();
@@ -1166,17 +1162,17 @@ impl<'a> Desugarer<'a> {
                 self.collect_meta_types(from);
                 self.collect_meta_types(to);
             }
-            Ty::Tuple(items) => {
+            Expr::Tuple(items) => {
                 for t in self.ast.slice(*items).to_vec() {
                     self.collect_meta_types(t);
                 }
             }
-            Ty::Record { fields, .. } => {
+            Expr::RecordType { fields, .. } => {
                 for f in self.ast.slice(*fields).to_vec() {
                     self.collect_meta_types(f.ty);
                 }
             }
-            Ty::Con { .. } | Ty::Var(_) | Ty::Nat(_) | Ty::Unit => {}
+            _ => {}
         }
     }
 

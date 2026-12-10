@@ -82,14 +82,14 @@ impl<'a> Checker<'a> {
     }
 
     /// A declared type's recorded span, or the no-location sentinel.
-    pub(super) fn ty_span_or_none(&self, ty: Aol<Ty>) -> Span {
-        self.ast.ty_span(ty).unwrap_or(Span::at(0))
+    pub(super) fn ty_span_or_none(&self, ty: Aol<Expr>) -> Span {
+        self.ast.expr_span(ty).unwrap_or(Span::at(0))
     }
 
     /// Every type variable used across `tys`, each paired with the span of the
     /// type it was found in, so an undeclared one carets that field or payload
     /// rather than the whole declaration.
-    pub(super) fn tyvars_with_spans(&self, tys: impl IntoIterator<Item = Aol<Ty>>) -> Vec<(StrId, Span)> {
+    pub(super) fn tyvars_with_spans(&self, tys: impl IntoIterator<Item = Aol<Expr>>) -> Vec<(StrId, Span)> {
         let mut out: Vec<(StrId, Span)> = Vec::new();
         for ty in tys {
             let mut vs = Vec::new();
@@ -117,23 +117,22 @@ impl<'a> Checker<'a> {
     /// parser checked).
     /// A parameter of any other type, `(b: Bool)`, makes the type depend on
     /// a value, which needs the kernel.
-    pub(super) fn decl_kinds(&self, sig: Aol<Ty>, effect: bool) -> Result<Vec<ParamKind>> {
+    pub(super) fn decl_kinds(&self, sig: Aol<Expr>, effect: bool) -> Result<Vec<ParamKind>> {
         let mut kinds = Vec::new();
         let mut cur = sig;
-        while let Ty::Arrow { from, to, .. } = self.ast.ty(cur) {
+        while let Expr::Arrow { from, to, .. } = self.ast.expr(cur) {
             let Some(kind) = self.kind_of_ast(*from) else {
                 if self.is_effect_kind(*from) {
-                    return Err(label_variable(self.ast.ty_span(*from)));
+                    return Err(label_variable(self.ast.expr_span(*from)));
                 }
-                return Err(dependent_only(self.ast.ty_span(*from), "a type parameter that is a value"));
+                return Err(dependent_only(self.ast.expr_span(*from), "a type parameter that is a value"));
             };
             kinds.push(kind);
             cur = *to;
         }
-        let universe = |t: &Ty| matches!(t, Ty::Con { module: None, name } if name.as_str() == "@Type");
-        let ends_in_universe = match self.ast.ty(cur) {
-            Ty::App(head, _) => universe(self.ast.ty(*head)),
-            t => universe(t),
+        let ends_in_universe = match self.ast.expr(cur) {
+            Expr::App(head, _) => self.ast.is_name(*head, "@Type"),
+            _ => self.ast.is_name(cur, "@Type"),
         };
         if !ends_in_universe && !effect {
             return Err(diag!(
@@ -149,7 +148,7 @@ impl<'a> Checker<'a> {
     /// `@Row`, written or reached through a type-level global
     /// ([`Self::sort_of_ast`]). `None` for any other type, whose binder is a
     /// value.
-    pub(super) fn kind_of_ast(&self, ty: impl Into<Written>) -> Option<ParamKind> {
+    pub(super) fn kind_of_ast(&self, ty: Aol<Expr>) -> Option<ParamKind> {
         match self.sort_of_ast(ty)? {
             ty::UNIVERSE => Some(ParamKind::Type),
             ty::NAT => Some(ParamKind::Nat),
@@ -160,16 +159,16 @@ impl<'a> Checker<'a> {
 
     /// Whether a binder's type is `@Effect`, written or reached through a
     /// type-level global: it stands for one effect.
-    pub(super) fn is_effect_kind(&self, ty: impl Into<Written>) -> bool {
+    pub(super) fn is_effect_kind(&self, ty: Aol<Expr>) -> bool {
         self.sort_of_ast(ty) == Some("@Effect")
     }
 
     /// The names of a type declaration's binders, an unnamed index called
     /// `i1`, `i2`, ... by its position.
-    pub(super) fn decl_binder_names(&self, sig: Aol<Ty>) -> Vec<StrId> {
+    pub(super) fn decl_binder_names(&self, sig: Aol<Expr>) -> Vec<StrId> {
         let mut names = Vec::new();
         let mut cur = sig;
-        while let Ty::Arrow { binder, to, .. } = self.ast.ty(cur) {
+        while let Expr::Arrow { binder, to, .. } = self.ast.expr(cur) {
             names.push(binder.unwrap_or_else(|| StrId::intern(&format!("i{}", names.len() + 1))));
             cur = *to;
         }
@@ -178,15 +177,15 @@ impl<'a> Checker<'a> {
 
     /// A constructor's stated result builds its own union, applied to every
     /// parameter and index: `Cons: &{n: @Nat} -> {a, Vec a n} -> Vec a (n + 1)`.
-    fn check_variant_result(&self, union: StrId, tag: StrId, result: Aol<Ty>, arity: usize) -> Result<()> {
+    fn check_variant_result(&self, union: StrId, tag: StrId, result: Aol<Expr>, arity: usize) -> Result<()> {
         let mut args = 0;
         let mut head = result;
-        while let Ty::App(f, _) = self.ast.ty(head) {
+        while let Expr::App(f, _) = self.ast.expr(head) {
             args += 1;
             head = *f;
         }
         let span = self.ty_span_or_none(result);
-        if !matches!(self.ast.ty(head), Ty::Con { name, .. } if *name == union) {
+        if !matches!(self.ast.type_con(head), Some((_, name)) if name == union) {
             return Err(diag!(
                 Code::TypeMismatch, span, 0,
                 "the constructor `{tag}` states a result that is not `{union}`";
@@ -231,7 +230,7 @@ impl<'a> Checker<'a> {
     /// which says what each ranges over.
     pub(super) fn check_decl_kinds(&mut self, program: &Program) -> Result<()> {
         for item in self.ast.slice(program.items) {
-            let (name, members): (StrId, Vec<Aol<Ty>>) = match item {
+            let (name, members): (StrId, Vec<Aol<Expr>>) = match item {
                 Item::Struct { name, fields, .. } => (*name, self.ast.slice(*fields).iter().map(|f| f.ty).collect()),
                 Item::Effect { name, ops, .. } => (*name, self.ast.slice(*ops).iter().map(|f| f.ty).collect()),
                 Item::Union { name, .. } => (*name, Vec::new()),
@@ -339,10 +338,18 @@ impl<'a> Checker<'a> {
 
     /// Check `ty` stands where a `want` is expected (`None`: unknown, as an
     /// argument of a type-level function or a variable).
-    fn check_kind(&self, ty: Aol<Ty>, want: Option<ParamKind>, env: &mut HashMap<StrId, ParamKind>) -> Result<()> {
+    fn check_kind(&self, ty: Aol<Expr>, want: Option<ParamKind>, env: &mut HashMap<StrId, ParamKind>) -> Result<()> {
         let want_type = Some(ParamKind::Type);
-        match self.ast.ty(ty) {
-            Ty::Var(v) if env.contains_key(v) || !self.is_type_global(*v) => {
+        if let Some((size, elem)) = self.ast.tensor_parts(ty) {
+            self.check_kind(size, Some(ParamKind::Nat), env)?;
+            return self.check_kind(elem, want_type, env);
+        }
+        if let Some((a, b)) = self.ast.size_operands(ty) {
+            self.check_kind(a, Some(ParamKind::Nat), env)?;
+            return self.check_kind(b, Some(ParamKind::Nat), env);
+        }
+        match self.ast.expr(ty) {
+            Expr::Var { module: None, name: v } if self.ast.type_var(ty).is_some() && (env.contains_key(v) || !self.is_type_global(*v)) => {
                 let Some(want) = want else { return Ok(()) };
                 let have = *env.entry(*v).or_insert(want);
                 if have != want {
@@ -353,16 +360,10 @@ impl<'a> Checker<'a> {
                     ));
                 }
             }
-            Ty::App(..) => {
-                let mut args = Vec::new();
-                let mut head = ty;
-                while let Ty::App(f, a) = self.ast.ty(head) {
-                    args.push(*a);
-                    head = *f;
-                }
-                args.reverse();
-                let kinds = match self.ast.ty(head) {
-                    Ty::Con { name, .. } | Ty::Var(name) if !env.contains_key(name) => self.param_kinds(*name),
+            Expr::App(..) if !self.ast.lambda_headed(ty) => {
+                let (head, args) = self.ast.spine(ty);
+                let kinds = match self.ast.type_con(head).or(self.ast.type_var(head).map(|v| (None, v))) {
+                    Some((_, name)) if !env.contains_key(&name) => self.param_kinds(name),
                     _ => None,
                 };
                 for (i, a) in args.into_iter().enumerate() {
@@ -373,15 +374,7 @@ impl<'a> Checker<'a> {
                     self.check_kind(a, want, env)?;
                 }
             }
-            Ty::Sized { size, elem } => {
-                self.check_kind(*size, Some(ParamKind::Nat), env)?;
-                self.check_kind(*elem, want_type, env)?;
-            }
-            Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
-                self.check_kind(*a, Some(ParamKind::Nat), env)?;
-                self.check_kind(*b, Some(ParamKind::Nat), env)?;
-            }
-            Ty::Arrow { from, effect, to, .. } => {
+            Expr::Arrow { from, effect, to, .. } => {
                 self.check_kind(*from, want_type, env)?;
                 self.check_kind(*to, want_type, env)?;
                 if let Some(row) = effect {
@@ -396,12 +389,12 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Ty::Tuple(items) => {
+            Expr::Tuple(items) => {
                 for t in self.ast.slice(*items) {
                     self.check_kind(*t, want_type, env)?;
                 }
             }
-            Ty::Record { fields, tail } => {
+            Expr::RecordType { fields, tail } => {
                 for f in self.ast.slice(*fields) {
                     self.check_kind(f.ty, want_type, env)?;
                 }
@@ -418,7 +411,7 @@ impl<'a> Checker<'a> {
     /// row, a tail `<E | e>` or the argument of a declaration's `@Row`
     /// parameter, is refused, as a declaration's parameter is: `&{e: @Type}
     /// -> Step e` when `Step` takes a `@Row`. (Sizes have their own check.)
-    pub(super) fn check_sig_kinds(&self, sig: Aol<Ty>) -> Result<()> {
+    pub(super) fn check_sig_kinds(&self, sig: Aol<Expr>) -> Result<()> {
         let Some(fields) = self.ast.ctx_params.get(sig) else { return Ok(()) };
         let types: Vec<StrId> =
             self.ast.slice(*fields).iter().filter(|f| self.kind_of_ast(f.ty) == Some(ParamKind::Type)).map(|f| f.name).collect();
@@ -427,32 +420,26 @@ impl<'a> Checker<'a> {
         }
         let mut stack = vec![sig];
         while let Some(t) = stack.pop() {
-            let used = match self.ast.ty(t) {
-                Ty::Arrow { from, effect, to, .. } => {
+            let used = match self.ast.expr(t) {
+                Expr::Arrow { from, effect, to, .. } => {
                     stack.extend([*from, *to]);
                     effect.as_ref().and_then(|r| r.tail).map(|tail| (tail, t))
                 }
-                Ty::App(..) => {
-                    let mut args = Vec::new();
-                    let mut head = t;
-                    while let Ty::App(f, a) = self.ast.ty(head) {
-                        args.push(*a);
-                        head = *f;
-                    }
-                    args.reverse();
+                Expr::App(..) if !self.ast.lambda_headed(t) && self.ast.tensor_parts(t).is_none() => {
+                    let (head, args) = self.ast.spine(t);
                     stack.extend(args.iter().copied());
-                    let kinds = match self.ast.ty(head) {
-                        Ty::Con { name, .. } | Ty::Var(name) => self.param_kinds(*name),
+                    let kinds = match self.ast.type_con(head).or(self.ast.type_var(head).map(|v| (None, v))) {
+                        Some((_, name)) => self.param_kinds(name),
                         _ => None,
                     };
                     kinds.and_then(|ks| {
-                        args.iter().zip(ks).find_map(|(a, k)| match (self.ast.ty(*a), k) {
-                            (Ty::Var(v) | Ty::Con { module: None, name: v }, ParamKind::Row) => Some((*v, *a)),
+                        args.iter().zip(ks).find_map(|(a, k)| match (self.ast.expr(*a), k) {
+                            (Expr::Var { module: None, name: v }, ParamKind::Row) if !matches!(v.as_str(), "_" | "@Tensor") => Some((*v, *a)),
                             _ => None,
                         })
                     })
                 }
-                Ty::Tuple(items) => {
+                Expr::Tuple(items) => {
                     stack.extend(self.ast.slice(*items).iter().copied());
                     None
                 }
@@ -470,7 +457,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A row tail `| e` is a `@Row`.
-    fn check_tail(&self, tail: StrId, at: Aol<Ty>, env: &mut HashMap<StrId, ParamKind>) -> Result<()> {
+    fn check_tail(&self, tail: StrId, at: Aol<Expr>, env: &mut HashMap<StrId, ParamKind>) -> Result<()> {
         let have = *env.entry(tail).or_insert(ParamKind::Row);
         if have != ParamKind::Row {
             return Err(diag!(
@@ -491,7 +478,7 @@ impl<'a> Checker<'a> {
         self.reject_declared_wildcards(program)?;
         for item in self.ast.slice(program.items) {
             if let Item::Def { name, sig: Some(sig), body } = item {
-                if matches!(self.ast.ty(*sig), Ty::Con { module: None, name } if name.as_str() == "@Nat") {
+                if self.ast.is_name(*sig, "@Nat") {
                     self.nat_consts.insert(*name, *body);
                 }
             }
@@ -649,17 +636,15 @@ impl<'a> Checker<'a> {
 
     /// The constant level of each parameter of a type-level function's
     /// signature: `Some(n)` for `@Type n`, `None` for anything else.
-    fn sig_param_levels(&self, sig: Aol<Ty>) -> Vec<Option<u32>> {
+    fn sig_param_levels(&self, sig: Aol<Expr>) -> Vec<Option<u32>> {
         let mut out = Vec::new();
         let mut cur = sig;
-        while let Ty::Arrow { from, to, .. } = self.ast.ty(cur) {
-            out.push(match self.ast.ty(*from) {
-                Ty::App(head, n) if matches!(self.ast.ty(*head), Ty::Con { module: None, name } if name.as_str() == "@Type") => {
-                    match self.ast.ty(*n) {
-                        Ty::Nat(n) => u32::try_from(*n).ok(),
-                        _ => None,
-                    }
-                }
+        while let Expr::Arrow { from, to, .. } = self.ast.expr(cur) {
+            out.push(match self.ast.expr(*from) {
+                Expr::App(head, n) if self.ast.is_name(*head, "@Type") => match self.ast.expr(*n) {
+                    Expr::Int(n) => u32::try_from(*n).ok(),
+                    _ => None,
+                },
                 _ => None,
             });
             cur = *to;
@@ -682,7 +667,7 @@ impl<'a> Checker<'a> {
             let mut tvars = self.level_tvars(sig);
             let mut cur = sig;
             let mut i = 0;
-            while let Ty::Arrow { from, to, .. } = self.ast.ty(cur) {
+            while let Expr::Arrow { from, to, .. } = self.ast.expr(cur) {
                 let (from, to) = (*from, *to);
                 if let Some(p) = params.get(i) {
                     let v = match self.kind_of_ast(from) {
@@ -694,12 +679,12 @@ impl<'a> Checker<'a> {
                 i += 1;
                 cur = to;
             }
-            let result = self.ty_of_ast(cur, &mut tvars.clone());
+            let result = self.elaborate(cur, &mut tvars.clone());
             let outer = std::mem::replace(&mut self.in_type_global, true);
-            let body = self.ty_of_ast(ty, &mut tvars);
+            let body = self.elaborate(ty, &mut tvars);
             self.in_type_global = outer;
             let body_error = std::mem::replace(&mut self.unknown_type, saved);
-            let span = self.ast.ty_span(ty).or(at.name).unwrap_or(at.full);
+            let span = self.ast.expr_span(ty).or(at.name).unwrap_or(at.full);
             let equated = match self.unifier.types.universe_level(self.unifier.resolve(result)) {
                 Some(r) => {
                     let own = self.unifier.level_of(body);
@@ -795,7 +780,7 @@ impl<'a> Checker<'a> {
         let mut tvars = self.level_tvars(d.sig);
         let mut param_levels: Vec<Option<Type>> = Vec::new();
         let mut cur = d.sig;
-        while let Ty::Arrow { from, to, .. } = self.ast.ty(cur) {
+        while let Expr::Arrow { from, to, .. } = self.ast.expr(cur) {
             let (from, to) = (*from, *to);
             let Some(&p) = d.params.get(param_levels.len()) else { break };
             let (v, level) = match self.kind_of_ast(from) {
@@ -813,9 +798,9 @@ impl<'a> Checker<'a> {
         let indices = cur;
         let stated = self.stated_universe(cur);
         // A universe at a level parameter, `@Type u`: exact, like a number.
-        let named = match (stated, self.ast.ty(cur)) {
-            (None, Ty::App(..)) => {
-                let u = self.ty_of_ast(cur, &mut tvars.clone());
+        let named = match (stated, self.ast.expr(cur)) {
+            (None, Expr::App(..)) => {
+                let u = self.elaborate(cur, &mut tvars.clone());
                 self.unifier.types.universe_level(self.unifier.resolve(u))
             }
             _ => None,
@@ -827,7 +812,7 @@ impl<'a> Checker<'a> {
         });
         let mut members: Vec<(Type, Span)> = Vec::new();
         for (tys, ctx) in &d.members {
-            let span = tys.first().and_then(|t| self.ast.ty_span(*t)).unwrap_or(d.span);
+            let span = tys.first().and_then(|t| self.ast.expr_span(*t)).unwrap_or(d.span);
             let mut tvars = tvars.clone();
             for f in ctx.map(|c| self.ast.slice(c).to_vec()).unwrap_or_default() {
                 let t = match self.kind_of_ast(f.ty) {
@@ -844,8 +829,8 @@ impl<'a> Checker<'a> {
                 tvars.insert(f.name, t);
             }
             for ty in tys {
-                let t = self.ty_of_ast(*ty, &mut tvars);
-                let span = self.ast.ty_span(*ty).unwrap_or(span);
+                let t = self.elaborate(*ty, &mut tvars);
+                let span = self.ast.expr_span(*ty).unwrap_or(span);
                 members.push((self.unifier.level_of(t), span));
             }
         }
@@ -884,13 +869,11 @@ impl<'a> Checker<'a> {
         // An index at a universe takes types at its level, a bare `@Type`
         // at the least: its constructors' results fix it, as `Expr @Int`.
         let mut rest = indices;
-        while let Ty::Arrow { from, to, .. } = self.ast.ty(rest) {
-            params.push(match self.ast.ty(*from) {
-                Ty::Con { module: None, name } if name.as_str() == "@Type" => ParamLevel::Stated(1),
-                _ => match self.stated_universe(*from) {
-                    Some(n) => ParamLevel::Stated(n),
-                    None => ParamLevel::Other,
-                },
+        while let Expr::Arrow { from, to, .. } = self.ast.expr(rest) {
+            params.push(match self.stated_universe(*from) {
+                _ if self.ast.is_name(*from, "@Type") => ParamLevel::Stated(1),
+                Some(n) => ParamLevel::Stated(n),
+                None => ParamLevel::Other,
             });
             rest = *to;
         }
@@ -981,13 +964,13 @@ impl<'a> Checker<'a> {
 
     /// The constant `n` of a declaration's stated universe `@Type n`, `None`
     /// for a bare `@Type`.
-    fn stated_universe(&self, ty: Aol<Ty>) -> Option<u32> {
-        let Ty::App(head, n) = self.ast.ty(ty) else { return None };
-        if !matches!(self.ast.ty(*head), Ty::Con { module: None, name } if name.as_str() == ty::UNIVERSE) {
+    fn stated_universe(&self, ty: Aol<Expr>) -> Option<u32> {
+        let Expr::App(head, n) = self.ast.expr(ty) else { return None };
+        if !self.ast.is_name(*head, ty::UNIVERSE) {
             return None;
         }
-        match self.ast.ty(*n) {
-            Ty::Nat(n) => u32::try_from(*n).ok(),
+        match self.ast.expr(*n) {
+            Expr::Int(n) => u32::try_from(*n).ok(),
             _ => None,
         }
     }
@@ -995,17 +978,17 @@ impl<'a> Checker<'a> {
     /// A type-level function's parameters are types or sizes, and it returns
     /// a type of data: `@Type -> @Nat -> @Type`. Anything else is a family
     /// indexed by values, or a universe level, which only the kernel checks.
-    fn check_type_function_sig(&self, sig: Aol<Ty>) -> Result<()> {
-        let is_con = |t: Aol<Ty>, want: &str| matches!(self.ast.ty(t), Ty::Con { module: None, name } if name.as_str() == want);
+    fn check_type_function_sig(&self, sig: Aol<Expr>) -> Result<()> {
+        let is_con = |t: Aol<Expr>, want: &str| self.ast.is_name(t, want);
         let mut cur = sig;
-        while let Ty::Arrow { from, to, .. } = self.ast.ty(cur) {
+        while let Expr::Arrow { from, to, .. } = self.ast.expr(cur) {
             if self.kind_of_ast(*from) != Some(ParamKind::Type) && !is_con(*from, "@Nat") {
-                return Err(dependent_only(self.ast.ty_span(*from), "a type indexed by a value other than a size"));
+                return Err(dependent_only(self.ast.expr_span(*from), "a type indexed by a value other than a size"));
             }
             cur = *to;
         }
         if self.kind_of_ast(cur) != Some(ParamKind::Type) {
-            return Err(dependent_only(self.ast.ty_span(cur), "a type-level function returning something other than a type"));
+            return Err(dependent_only(self.ast.expr_span(cur), "a type-level function returning something other than a type"));
         }
         Ok(())
     }
@@ -1017,7 +1000,7 @@ impl<'a> Checker<'a> {
     fn reject_declared_wildcards(&self, program: &Program) -> Result<()> {
         let ast = self.ast;
         for item in ast.slice(program.items) {
-            let (tys, what): (Vec<Aol<Ty>>, &str) = match item {
+            let (tys, what): (Vec<Aol<Expr>>, &str) = match item {
                 Item::Struct { fields, .. } => (ast.slice(*fields).iter().map(|f| f.ty).collect(), "a type declaration"),
                 Item::Union { variants, .. } => (
                     ast.slice(*variants).iter().flat_map(|v| payload_fields(ast, &v.payload)).map(|(_, t)| t).collect(),
@@ -1043,15 +1026,15 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a signature ends in a universe after its arrows.
-    fn returns_type(&self, sig: Aol<Ty>) -> bool {
+    fn returns_type(&self, sig: Aol<Expr>) -> bool {
         let mut cur = sig;
-        while let Ty::Arrow { to, .. } = self.ast.ty(cur) {
+        while let Expr::Arrow { to, .. } = self.ast.expr(cur) {
             cur = *to;
         }
-        if let Ty::App(head, _) = self.ast.ty(cur) {
+        if let Expr::App(head, _) = self.ast.expr(cur) {
             cur = *head;
         }
-        matches!(self.ast.ty(cur), Ty::Con { module: None, name } if name.as_str() == "@Type")
+        self.ast.is_name(cur, "@Type")
     }
 
     /// A definition the checker cannot take yet (#406): a type-level function
@@ -1120,7 +1103,7 @@ impl<'a> Checker<'a> {
             if let Some(at) = path.iter().position(|n| *n == name) {
                 let mut chain: Vec<&str> = path[at..].iter().map(|n| n.as_str()).collect();
                 chain.push(name.as_str());
-                let span = checker.ast.ty_span(*body).unwrap_or_else(|| Span::at(0));
+                let span = checker.ast.expr_span(*body).unwrap_or_else(|| Span::at(0));
                 return Err(diag!(
                     Code::TypeCycle, span, 0,
                     "type `{name}` unfolds to itself";
@@ -1155,10 +1138,7 @@ impl<'a> Checker<'a> {
         if !params.is_empty() {
             return None;
         }
-        match self.tnode(*body) {
-            Ty::Con { name, .. } => Some(*name),
-            _ => None,
-        }
+        self.ast.type_con(*body).map(|(_, name)| name)
     }
 
     /// Register every declared effect's operations. An operation `op : Arg -> Res`
@@ -1172,7 +1152,7 @@ impl<'a> Checker<'a> {
     /// declaration order), so a generic struct instance `Box Int` bridges by
     /// substituting its type arguments for those parameter vars per use.
     pub(super) fn register_struct_rows(&mut self) {
-        let decls: Vec<(StrId, Vec<StrId>, Vec<(StrId, Aol<Ty>)>)> = self
+        let decls: Vec<(StrId, Vec<StrId>, Vec<(StrId, Aol<Expr>)>)> = self
             .structs
             .iter()
             .filter(|(_, info)| info.own.is_empty())
@@ -1197,7 +1177,7 @@ impl<'a> Checker<'a> {
                 .collect();
             let mut row = self.unifier.types.row_empty();
             for (fname, fty) in fields.iter().rev() {
-                let f = self.ty_of_ast(*fty, &mut tvars);
+                let f = self.elaborate(*fty, &mut tvars);
                 row = self.unifier.types.row_field(*fname, f, row);
             }
             rows.insert(name, (param_ids, row));
@@ -1228,7 +1208,7 @@ impl<'a> Checker<'a> {
     /// See Note [Lazy constructor slots].
     pub(super) fn compute_lazy_slots(&mut self) {
         let mut mentions: HashMap<StrId, Vec<StrId>> = HashMap::new();
-        let mut slot_types: Vec<(StrId, Option<StrId>, Vec<Aol<Ty>>)> = Vec::new();
+        let mut slot_types: Vec<(StrId, Option<StrId>, Vec<Aol<Expr>>)> = Vec::new();
         for (name, info) in &self.structs {
             if info.crepr {
                 continue;
@@ -1371,7 +1351,7 @@ impl<'a> Checker<'a> {
         &mut self,
         effect: StrId,
         params: &[StrId],
-        sig: Aol<Ty>,
+        sig: Aol<Expr>,
     ) -> Result<Type> {
         self.unifier.enter_level();
         let mut tvars = self.sig_tvars(sig);
@@ -1460,7 +1440,7 @@ impl<'a> Checker<'a> {
             own.push((name, v));
         }
         let result = match variant.result {
-            Some(result) if !opaque => self.ty_of_ast(result, &mut subst),
+            Some(result) if !opaque => self.elaborate(result, &mut subst),
             Some(_) => {
                 args.extend(info.kinds[info.uniform..].iter().map(|k| self.fresh_of(*k)));
                 applied(&self.unifier.types, union, &args)
@@ -1471,7 +1451,7 @@ impl<'a> Checker<'a> {
             .payload
             .clone()
             .into_iter()
-            .map(|(name, ast_ty)| (name, self.ty_of_ast(ast_ty, &mut subst)))
+            .map(|(name, ast_ty)| (name, self.elaborate(ast_ty, &mut subst)))
             .collect();
         Some((result, payload, own))
     }
@@ -1605,7 +1585,7 @@ impl<'a> Checker<'a> {
                 return Ok(info
                     .fields
                     .iter()
-                    .map(|(n, fty)| (*n, self.ty_of_ast(*fty, &mut subst)))
+                    .map(|(n, fty)| (*n, self.elaborate(*fty, &mut subst)))
                     .collect());
             }
         }
@@ -1647,7 +1627,7 @@ impl<'a> Checker<'a> {
                 .map(|(_, t)| *t),
             None => info.fields.get(index).map(|(_, t)| *t),
         }?;
-        Some(self.ty_of_ast(ast_ty, subst))
+        Some(self.elaborate(ast_ty, subst))
     }
 
     /// The type a struct pattern's field `name` (or the `index`th) is
@@ -1775,52 +1755,66 @@ pub(super) fn subst_from_args(
 
 /// The type variables of `ty` in order of first use, each with where that use
 /// is written (for a row tail, the record it ends).
-pub(super) fn collect_tyvar_uses(ast: &Ast, ty: Aol<Ty>, out: &mut Vec<(StrId, Option<Span>)>) {
+pub(super) fn collect_tyvar_uses(ast: &Ast, ty: Aol<Expr>, out: &mut Vec<(StrId, Option<Span>)>) {
     let mut push = |name: StrId| {
         if !out.iter().any(|(n, _)| *n == name) {
-            out.push((name, ast.ty_span(ty)));
+            out.push((name, ast.expr_span(ty)));
         }
     };
-    match ast.ty(ty) {
-        Ty::Var(name) => push(*name),
-        Ty::Record { fields, tail } => {
+    if let Some(name) = ast.type_var(ty) {
+        return push(name);
+    }
+    if let Some((a, b)) = ast.size_operands(ty) {
+        collect_tyvar_uses(ast, a, out);
+        return collect_tyvar_uses(ast, b, out);
+    }
+    match ast.expr(ty) {
+        Expr::RecordType { fields, tail } => {
             let tail = *tail;
             ast.slice(*fields).iter().for_each(|f| collect_tyvar_uses(ast, f.ty, out));
             if let Some(t) = tail {
                 if !out.iter().any(|(n, _)| *n == t) {
-                    out.push((t, ast.ty_span(ty)));
+                    out.push((t, ast.expr_span(ty)));
                 }
             }
         }
-        Ty::App(a, b) | Ty::Arrow { from: a, to: b, .. } | Ty::Sized { size: a, elem: b, .. } | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
+        Expr::App(a, b) if !ast.lambda_headed(ty) => {
             collect_tyvar_uses(ast, *a, out);
             collect_tyvar_uses(ast, *b, out);
         }
-        Ty::Tuple(items) => ast.slice(*items).iter().for_each(|t| collect_tyvar_uses(ast, *t, out)),
-        Ty::Con { .. } | Ty::Nat(_) | Ty::Unit | Ty::MetaE(..) | Ty::Term(_) => {}
+        Expr::Arrow { from: a, to: b, .. } => {
+            collect_tyvar_uses(ast, *a, out);
+            collect_tyvar_uses(ast, *b, out);
+        }
+        Expr::Tuple(items) => ast.slice(*items).iter().for_each(|t| collect_tyvar_uses(ast, *t, out)),
+        _ => {}
     }
 }
 
-pub(super) fn collect_tyvars(ast: &Ast, ty: Aol<Ty>, out: &mut Vec<StrId>) {
-    match ast.ty(ty) {
-        Ty::Var(name) => {
-            let name = *name;
-            if !out.contains(&name) {
-                out.push(name);
-            }
+pub(super) fn collect_tyvars(ast: &Ast, ty: Aol<Expr>, out: &mut Vec<StrId>) {
+    if let Some(name) = ast.type_var(ty) {
+        if !out.contains(&name) {
+            out.push(name);
         }
+        return;
+    }
+    if let Some((a, b)) = ast.size_operands(ty) {
+        collect_tyvars(ast, a, out);
+        return collect_tyvars(ast, b, out);
+    }
+    match ast.expr(ty) {
         // The level of `@Type u` names a level, never a type variable.
-        Ty::App(a, _) if matches!(ast.ty(*a), Ty::Con { module: None, name } if name.as_str() == ty::UNIVERSE) => {}
-        Ty::App(a, b) => {
+        Expr::App(a, _) if ast.is_name(*a, ty::UNIVERSE) => {}
+        Expr::App(a, b) if !ast.lambda_headed(ty) => {
             collect_tyvars(ast, *a, out);
             collect_tyvars(ast, *b, out);
         }
-        Ty::Arrow { from, to, .. } => {
+        Expr::Arrow { from, to, .. } => {
             collect_tyvars(ast, *from, out);
             collect_tyvars(ast, *to, out);
         }
-        Ty::Tuple(items) => ast.slice(*items).iter().for_each(|t| collect_tyvars(ast, *t, out)),
-        Ty::Record { fields, tail } => {
+        Expr::Tuple(items) => ast.slice(*items).iter().for_each(|t| collect_tyvars(ast, *t, out)),
+        Expr::RecordType { fields, tail } => {
             ast.slice(*fields).iter().for_each(|f| collect_tyvars(ast, f.ty, out));
             if let Some(t) = tail {
                 let name = *t;
@@ -1829,39 +1823,39 @@ pub(super) fn collect_tyvars(ast: &Ast, ty: Aol<Ty>, out: &mut Vec<StrId>) {
                 }
             }
         }
-        Ty::Sized { size, elem, .. } => {
-            collect_tyvars(ast, *size, out);
-            collect_tyvars(ast, *elem, out);
-        }
-        Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
-            collect_tyvars(ast, *a, out);
-            collect_tyvars(ast, *b, out);
-        }
         // A `!X` type splice contributes no type variables: its type is unknown
         // until the driver expands it, after which this node no longer exists.
-        Ty::Con { .. } | Ty::Nat(_) | Ty::Unit | Ty::MetaE(..) | Ty::Term(_) => {}
+        _ => {}
     }
 }
 
 /// Collect the type variables `ty` uses as sizes: in the size of a
 /// `@Tensor n T`, or under `+` and `*`. They are the parameters of kind `@Nat`.
-pub(super) fn collect_size_vars(ast: &Ast, ty: Aol<Ty>, in_size: bool, out: &mut Vec<StrId>) {
-    match ast.ty(ty) {
-        Ty::Var(name) if in_size && !out.contains(name) => out.push(*name),
-        Ty::App(a, b) | Ty::Arrow { from: a, to: b, .. } => {
+pub(super) fn collect_size_vars(ast: &Ast, ty: Aol<Expr>, in_size: bool, out: &mut Vec<StrId>) {
+    if let Some((size, elem)) = ast.tensor_parts(ty) {
+        collect_size_vars(ast, size, true, out);
+        return collect_size_vars(ast, elem, in_size, out);
+    }
+    if let Some((a, b)) = ast.size_operands(ty) {
+        collect_size_vars(ast, a, true, out);
+        return collect_size_vars(ast, b, true, out);
+    }
+    match ast.expr(ty) {
+        Expr::Var { module: None, name } if ast.type_var(ty).is_some() => {
+            if in_size && !out.contains(name) {
+                out.push(*name);
+            }
+        }
+        Expr::App(a, b) if !ast.lambda_headed(ty) => {
             collect_size_vars(ast, *a, in_size, out);
             collect_size_vars(ast, *b, in_size, out);
         }
-        Ty::Tuple(items) => ast.slice(*items).iter().for_each(|t| collect_size_vars(ast, *t, in_size, out)),
-        Ty::Record { fields, .. } => ast.slice(*fields).iter().for_each(|f| collect_size_vars(ast, f.ty, in_size, out)),
-        Ty::Sized { size, elem } => {
-            collect_size_vars(ast, *size, true, out);
-            collect_size_vars(ast, *elem, in_size, out);
+        Expr::Arrow { from: a, to: b, .. } => {
+            collect_size_vars(ast, *a, in_size, out);
+            collect_size_vars(ast, *b, in_size, out);
         }
-        Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
-            collect_size_vars(ast, *a, true, out);
-            collect_size_vars(ast, *b, true, out);
-        }
+        Expr::Tuple(items) => ast.slice(*items).iter().for_each(|t| collect_size_vars(ast, *t, in_size, out)),
+        Expr::RecordType { fields, .. } => ast.slice(*fields).iter().for_each(|f| collect_size_vars(ast, f.ty, in_size, out)),
         _ => {}
     }
 }
@@ -1875,32 +1869,32 @@ pub(super) fn collect_size_vars(ast: &Ast, ty: Aol<Ty>, in_size: bool, out: &mut
 /// at construction and must stay a plain function: thunking it again would leave
 /// callers applying a thunk. A type variable contributes nothing either, since a
 /// parameter cannot make its owner recursive on its own.
-pub(super) fn collect_tycons(ast: &Ast, ty: Aol<Ty>, out: &mut Vec<StrId>) {
-    match ast.ty(ty) {
-        Ty::Con { name, .. } => {
-            let name = *name;
-            if !out.contains(&name) {
-                out.push(name);
-            }
+pub(super) fn collect_tycons(ast: &Ast, ty: Aol<Expr>, out: &mut Vec<StrId>) {
+    if let Some((_, name)) = ast.type_con(ty) {
+        if !out.contains(&name) {
+            out.push(name);
         }
-        Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => {
+        return;
+    }
+    if let Some((a, b)) = ast.size_operands(ty) {
+        collect_tycons(ast, a, out);
+        return collect_tycons(ast, b, out);
+    }
+    match ast.expr(ty) {
+        Expr::App(a, b) if !ast.lambda_headed(ty) => {
             collect_tycons(ast, *a, out);
             collect_tycons(ast, *b, out);
         }
-        Ty::Sized { size, elem, .. } => {
-            collect_tycons(ast, *size, out);
-            collect_tycons(ast, *elem, out);
-        }
-        Ty::Tuple(items) => ast.slice(*items).iter().for_each(|t| collect_tycons(ast, *t, out)),
-        Ty::Record { fields, .. } => {
+        Expr::Tuple(items) => ast.slice(*items).iter().for_each(|t| collect_tycons(ast, *t, out)),
+        Expr::RecordType { fields, .. } => {
             ast.slice(*fields).iter().for_each(|f| collect_tycons(ast, f.ty, out))
         }
-        Ty::Arrow { .. } | Ty::Var(_) | Ty::Nat(_) | Ty::Unit | Ty::MetaE(..) | Ty::Term(_) => {}
+        _ => {}
     }
 }
 
 /// Normalize a variant payload into `(optional-name, type-handle)` pairs.
-pub(crate) fn payload_fields(ast: &Ast, p: &Payload) -> Vec<(Option<StrId>, Aol<Ty>)> {
+pub(crate) fn payload_fields(ast: &Ast, p: &Payload) -> Vec<(Option<StrId>, Aol<Expr>)> {
     match p {
         Payload::None => vec![],
         Payload::Bare(ty) => vec![(None, *ty)],
@@ -1969,9 +1963,9 @@ const DECL_LEVEL_ROUNDS: usize = 8;
 /// that binds its own variables.
 struct LevelDecl {
     name: StrId,
-    sig: Aol<Ty>,
+    sig: Aol<Expr>,
     params: Vec<StrId>,
-    members: Vec<(Vec<Aol<Ty>>, Option<Slice<UseField>>)>,
+    members: Vec<(Vec<Aol<Expr>>, Option<Slice<UseField>>)>,
     effect: bool,
     span: Span,
 }

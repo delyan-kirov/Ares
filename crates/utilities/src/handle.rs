@@ -37,7 +37,7 @@ fn fresh_tag() -> usize {
 /// A handle to one `T` stored in a [`Store`]: a `tag` (which store) and an
 /// `index` (which slot). `Copy` and free of any lifetime. The
 /// `PhantomData<fn() -> T>` makes the handle typed (an `Aol<Expr>` cannot be
-/// passed where an `Aol<Ty>` is expected) without imposing `T`'s auto-traits or
+/// passed where an `Aol<Pattern>` is expected) without imposing `T`'s auto-traits or
 /// variance on the handle.
 pub struct Aol<T> {
     tag: usize,
