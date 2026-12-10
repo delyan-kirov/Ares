@@ -18,6 +18,15 @@ $ Point : @Type = (\t => { x y: t }) @Float64
 
 $ origin : Point = { .x = 0.0, .y = 0.0 }
 
+# A `let` may name a size, and one `let` may name another.
+$ triple : @Type = let n = 3 in @Tensor n @Int
+
+$ ones : triple = [1, 1, 1]
+
+$ first : @Type = let p = pair @Int in let q = { p, p } in q -> p
+
+$ take : first = \q => q.0
+
 # A parameter of type `@Type` takes a type as its argument. Nothing in the
 # result depends on it, so the checker needs no dependent types here.
 $ arity : @Type -> @Int = \_ => 1
@@ -30,5 +39,6 @@ $ products : @Int = arity ({ @Int, @Int } -> @Int)
 $ test : @Int =
     (if (swap { 1, 2 }).0 == 2 => 0 else 1) + (if origin.x == 0.0 => 0 else 2)
         + (if counted + products == 5 => 0 else 4)
+        + (if (take { { 1, 2 }, { 3, 4 } }).1 == 2 => 0 else 8)
 
 $ !assert (test == 0) "TYPES_AS_TERMS: a check failed"

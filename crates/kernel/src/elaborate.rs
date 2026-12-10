@@ -2253,7 +2253,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     /// An expression standing where a type does, read as the frontend reads
     /// one: a local `let` the frontend evaluates is its value, `{a, b}` is a
-    /// product and `{}` the unit type.
+    /// product and `{}` the unit type, and a `let` or an applied lambda binds
+    /// its names to types.
     fn type_expr(&mut self, e: Aol<Expr>, scope: &Scope) -> Out<Raw> {
         let span = self.expr_span(e);
         match self.ast().expr(e) {
@@ -2263,8 +2264,45 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 let items: Vec<Raw> = self.ast().slice(*items).iter().map(|t| self.type_expr(*t, scope)).collect::<Out<_>>()?;
                 self.product(items, span)
             }
+            Expr::Let { binding, body } if matches!(self.ast().pat(binding.pat), Pattern::Var(_)) => {
+                let name = self.binder(binding.pat)?;
+                self.type_lets(&[(name, binding.value)], *body, scope, span)
+            }
+            Expr::App(..) => {
+                let mut args = Vec::new();
+                let mut head = e;
+                while let Expr::App(f, a) = self.ast().expr(head) {
+                    args.push(*a);
+                    head = *f;
+                }
+                args.reverse();
+                let Expr::Lambda { params, body } = self.ast().expr(head) else { return self.expr(e, scope) };
+                let params = self.ast().slice(*params).to_vec();
+                if params.len() > args.len() || !params.iter().all(|p| matches!(self.ast().pat(p.pat), Pattern::Var(_))) {
+                    return self.expr(e, scope);
+                }
+                let bound: Vec<(StrId, Aol<Expr>)> = params.iter().zip(&args).map(|(p, a)| Ok((self.binder(p.pat)?, *a))).collect::<Out<_>>()?;
+                let mut acc = self.type_lets(&bound, *body, scope, span)?;
+                for a in &args[params.len()..] {
+                    acc = app(acc, self.type_expr(*a, scope)?);
+                }
+                Ok(acc)
+            }
             _ => self.expr(e, scope),
         }
+    }
+
+    /// `body` read as a type under `let`s binding each name to its value,
+    /// each value read as a type where the `let`s start.
+    fn type_lets(&mut self, bound: &[(StrId, Aol<Expr>)], body: Aol<Expr>, scope: &Scope, span: Span) -> Out<Raw> {
+        let mut values = Vec::new();
+        for &(_, v) in bound {
+            values.push(self.type_expr(v, scope)?);
+        }
+        let mut inner = scope.clone();
+        let names: Vec<Name> = bound.iter().map(|&(n, _)| inner.bind(n)).collect();
+        let body = self.type_expr(body, &inner)?;
+        Ok(names.into_iter().zip(values).rev().fold(body, |b, (n, v)| raw(RawKind::Let(n, None, Box::new(v), Box::new(b)), span)))
     }
 
     /// The product of `items`, `{a, b}`, nested pairs ending in the unit type.

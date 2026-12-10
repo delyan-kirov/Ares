@@ -231,6 +231,10 @@ pub struct Checker<'a> {
     nat_consts: HashMap<StrId, Aol<Expr>>,
     /// The `@Nat` constants whose bodies are being unfolded, innermost last.
     unfolding: Vec<StrId>,
+    /// The names a type-level `let` or an applied lambda binds while its body
+    /// is elaborated, innermost last: `let u = {t, t} in u -> u` reads `u` as
+    /// `{t, t}`. See [`signatures::TypeBinding`].
+    type_env: Vec<signatures::TypeBinding>,
     /// Each declared effect's operations, `effect -> op -> its `Arg -> Res`
     /// scheme. Used to type a handler clause head, which cannot be resolved by
     /// inference alone.
@@ -750,6 +754,7 @@ impl<'a> Checker<'a> {
             level_names: HashSet::new(),
             nat_consts: HashMap::new(),
             unfolding: Vec::new(),
+            type_env: Vec::new(),
             effect_ops: HashMap::new(),
             imported_effect_ops: HashMap::new(),
             effect_arity: HashMap::new(),

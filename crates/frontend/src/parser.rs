@@ -48,10 +48,6 @@ pub struct Parser<'a> {
     /// A `&T ->` parameter read in the current signature. It is an error,
     /// raised once the body is parsed, so its fix can rewrite both.
     ctx_written: Option<CtxWritten>,
-    /// The names a `let` or an applied lambda binds while an expression is
-    /// read as a type, innermost last: `let u = {t, t} in u -> u` reads `u`
-    /// as `{t, t}`.
-    ty_env: Vec<(StrId, Aol<Ty>)>,
     /// The type each group ascription `(e : T)` wrote, by the ascription,
     /// so an arrow whose domain names its parameter, `(x: A) -> B`, keeps `A`
     /// as written.
@@ -94,7 +90,6 @@ impl<'a> Parser<'a> {
             last_end: 0,
             errors: Vec::new(),
             ctx_written: None,
-            ty_env: Vec::new(),
             ascribed: std::collections::HashMap::new(),
         }
     }
@@ -1793,21 +1788,9 @@ impl<'a> Parser<'a> {
     /// tuples, arrows, records, splices); any other expression is a `Ty::Term`.
     fn to_ty(&mut self, e: Aol<Expr>) -> Result<Aol<Ty>> {
         let span = self.ast.expr_span(e);
-        if let Expr::Var { module: None, name } = self.ast.expr(e) {
-            if let Some((_, ty)) = self.ty_env.iter().rev().find(|(n, _)| n == name) {
-                return Ok(*ty);
-            }
-        }
         let node = match self.ast.expr(e).clone() {
             Expr::Arrow { binder, from, effect, to } => {
-                let from = self.to_ty(from)?;
-                let to = match binder {
-                    Some(b) => {
-                        let own = self.ty(Ty::Var(b));
-                        self.to_ty_under(&[(b, own)], to)?
-                    }
-                    None => self.to_ty(to)?,
-                };
+                let (from, to) = (self.to_ty(from)?, self.to_ty(to)?);
                 let node = self.ty(Ty::Arrow { binder, from, effect, to });
                 if let Some(&at) = self.ast.arrow_binder_spans.get(e) {
                     self.ast.binder_spans.insert(node, at);
@@ -1824,17 +1807,6 @@ impl<'a> Parser<'a> {
                     .map(|f| Ok(RecField { name: f.name, ty: self.to_ty(f.ty)? }))
                     .collect::<Result<Vec<_>>>()?;
                 Ty::Record { fields: self.ast.make_slice(fields), tail }
-            }
-            // `let x = A in B` in a type: `B` with `x` read as `A`, when that
-            // leaves a type; otherwise the term, for the kernel to read.
-            Expr::Let { binding, body } if self.type_binder(binding.pat).is_some() => {
-                let name = self.type_binder(binding.pat).unwrap();
-                let value = self.to_ty(binding.value)?;
-                let reduced = self.to_ty_under(&[(name, value)], body)?;
-                if !self.holds_term(reduced) {
-                    return Ok(reduced);
-                }
-                Ty::Term(e)
             }
             Expr::Var { module: None, name } if name.as_str() == "@Tensor" => {
                 let span = span.unwrap_or(Span::at(0));
@@ -1860,6 +1832,8 @@ impl<'a> Parser<'a> {
             Expr::Variant { module: None, ty: Some(m), tag, fields } if self.ast.slice(fields).is_empty() => {
                 Ty::Con { module: Some(m), name: tag }
             }
+            // An applied lambda stays a term, which the checker reduces.
+            Expr::App(..) if self.lambda_headed(e) => Ty::Term(e),
             Expr::App(..) => return self.app_ty(e),
             Expr::Int(n) if n >= 0 => Ty::Nat(n as u64),
             Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*") => {
@@ -1891,41 +1865,17 @@ impl<'a> Parser<'a> {
         Ok(node)
     }
 
-    /// `body` read as a type with each of `bound` naming its type.
-    fn to_ty_under(&mut self, bound: &[(StrId, Aol<Ty>)], body: Aol<Expr>) -> Result<Aol<Ty>> {
-        let depth = self.ty_env.len();
-        self.ty_env.extend_from_slice(bound);
-        let ty = self.to_ty(body);
-        self.ty_env.truncate(depth);
-        ty
-    }
-
-    /// Whether `ty` keeps an expression inside it. A `let` or lambda whose
-    /// body does is left as a term: its names are bound in that expression,
-    /// which a type cannot substitute into.
-    fn holds_term(&self, ty: Aol<Ty>) -> bool {
-        match self.ast.ty(ty) {
-            Ty::Term(_) | Ty::MetaE(_) => true,
-            Ty::Con { .. } | Ty::Var(_) | Ty::Nat(_) | Ty::Unit => false,
-            Ty::App(a, b) | Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) => self.holds_term(*a) || self.holds_term(*b),
-            Ty::Sized { size, elem } => self.holds_term(*size) || self.holds_term(*elem),
-            Ty::Arrow { from, to, .. } => self.holds_term(*from) || self.holds_term(*to),
-            Ty::Tuple(items) => self.ast.slice(*items).iter().any(|t| self.holds_term(*t)),
-            Ty::Record { fields, .. } => self.ast.slice(*fields).iter().any(|f| self.holds_term(f.ty)),
+    /// Whether `e` applies a lambda.
+    fn lambda_headed(&self, e: Aol<Expr>) -> bool {
+        let mut head = e;
+        while let Expr::App(f, _) = *self.ast.expr(head) {
+            head = f;
         }
-    }
-
-    /// The name a `let` or lambda binds in a type: one lowercase variable.
-    fn type_binder(&self, pat: Aol<Pattern>) -> Option<StrId> {
-        match self.ast.pat(pat) {
-            Pattern::Var(v) if !is_upper(v.as_str()) => Some(*v),
-            _ => None,
-        }
+        matches!(self.ast.expr(head), Expr::Lambda { .. })
     }
 
     /// An application in type position: `@Tensor n T` at its head is a sized
-    /// tensor, a lambda at its head is applied by binding its parameters, and
-    /// any other head is applied to its arguments one at a time.
+    /// tensor, and any other head is applied to its arguments one at a time.
     fn app_ty(&mut self, e: Aol<Expr>) -> Result<Aol<Ty>> {
         let mut args = Vec::new();
         let mut head = e;
@@ -1936,23 +1886,6 @@ impl<'a> Parser<'a> {
         args.reverse();
         let start = self.ast.expr_span(e).map_or(0, |s| s.start);
         let tensor = matches!(self.ast.expr(head), Expr::Var { module: None, name } if name.as_str() == "@Tensor");
-        if let Expr::Lambda { params, body } = *self.ast.expr(head) {
-            let names: Option<Vec<StrId>> = self.ast.slice(params).iter().map(|p| self.type_binder(p.pat)).collect();
-            if let Some(names) = names.filter(|n| n.len() <= args.len()) {
-                let mut bound = Vec::new();
-                for (name, &arg) in names.into_iter().zip(&args) {
-                    bound.push((name, self.to_ty(arg)?));
-                }
-                let mut ty = self.to_ty_under(&bound, body)?;
-                if !self.holds_term(ty) {
-                    for &arg in &args[bound.len()..] {
-                        let a = self.to_ty(arg)?;
-                        ty = self.ty(Ty::App(ty, a));
-                    }
-                    return Ok(ty);
-                }
-            }
-        }
         let (mut ty, rest) = if tensor {
             if args.len() < 2 {
                 let span = self.ast.expr_span(e).unwrap_or(Span::at(0));
