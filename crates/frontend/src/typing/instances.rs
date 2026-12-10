@@ -383,14 +383,14 @@ impl<'a> Checker<'a> {
                 }
                 if self.ast.level_params.get(sig).is_some_and(|ls| self.ast.slice(*ls).iter().any(|l| l.name == f)) {
                     let scoped = self.scoped_tvars.clone();
-                    let level = self.level_of_expr(value, &scoped)?;
+                    let level = self.level_of_ast(Written::Expr(value), &scoped)?;
                     self.unifier
                         .unify(tvars[&f], level, &format!("in the level `{f}` of `{name}`"))
                         .map_err(|d| d.fill_span(span))?;
                     continue;
                 }
                 if self.is_effect_kind(field.ty) {
-                    let (label, args) = self.label_of_expr(value, span)?;
+                    let (label, args) = self.label_reporting(value, span)?;
                     let want = tvars[&f];
                     let want_args = self.unifier.label_args(want);
                     let where_ = format!("in the `&` field `{f}` of `{name}`");
@@ -495,37 +495,6 @@ impl<'a> Checker<'a> {
             return None;
         }
         Some(self.ctx_scheme_names(sig, tvars).iter().map(|n| tvars[n]).collect())
-    }
-
-    /// The level an explicit `&{.u = l}` argument gives: a number, a
-    /// level `scoped` binds, `l + n` or `@max a b`.
-    pub(super) fn level_of_expr(&mut self, e: Aol<Expr>, scoped: &HashMap<StrId, Type>) -> Result<Type> {
-        let span = self.ast.expr_span(e).unwrap_or(Span::at(0));
-        let bad = || diag!(Code::TypeMismatch, span, 0, "a level is a number, a level name, `l + n` or `@max a b`");
-        match *self.node(e) {
-            Expr::Int(n) => match u32::try_from(n) {
-                Ok(n) => Ok(self.unifier.types.add(TypeNode::Level(n))),
-                Err(_) => Err(bad()),
-            },
-            Expr::Var { module: None, name } => match scoped.get(&name) {
-                Some(&l) if self.level_names.contains(&l) => Ok(l),
-                _ => Err(self.unbound_level(name, span, scoped)),
-            },
-            Expr::BinOp { op, lhs, rhs } if op.as_str() == "+" => {
-                let Expr::Int(k) = *self.node(rhs) else { return Err(bad()) };
-                let k = u32::try_from(k).map_err(|_| bad())?;
-                let l = self.level_of_expr(lhs, scoped)?;
-                Ok(self.unifier.types.add(TypeNode::LevelAdd(l, k)))
-            }
-            Expr::App(f, b) => match *self.node(f) {
-                Expr::App(m, a) if matches!(self.node(m), Expr::Var { module: None, name } if name.as_str() == "@max") => {
-                    let (a, b) = (self.level_of_expr(a, scoped)?, self.level_of_expr(b, scoped)?);
-                    Ok(self.unifier.types.add(TypeNode::LevelMax(a, b)))
-                }
-                _ => Err(bad()),
-            },
-            _ => Err(bad()),
-        }
     }
 
     /// The components of a several-field instance bundle, or nothing for a

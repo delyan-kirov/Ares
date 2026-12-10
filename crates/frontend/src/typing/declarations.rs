@@ -10,7 +10,7 @@
 //! Entry points: [`Checker::register_types`], [`Checker::register_effects`].
 
 use super::*;
-use super::signatures::{ctx_fields, unbound_names, Binder};
+use super::signatures::{ctx_fields, unbound_names, Binder, CtxEdit};
 use super::unify::levels::{DeclLevel, ParamLevel};
 
 // ## Type parameters
@@ -290,7 +290,8 @@ impl<'a> Checker<'a> {
                             (None, Some(at)) => Some(Edit::new(Span::at(at), format!("&{{{fields}}} -> "))),
                             (None, None) => None,
                         };
-                        self.errors.push(unbound_names(&unbound, Binder::Constructor(edit)));
+                        let ctx = CtxEdit { extends: ctx.last().is_some(), edit };
+                        self.errors.push(unbound_names(&unbound, Binder::Constructor(ctx)));
                         own.extend(unbound.into_iter().map(|(x, _, k)| (x, k)));
                     }
                 }

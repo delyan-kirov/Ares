@@ -64,7 +64,7 @@ use crate::typing::unify::Unifier;
 use algorithm_w::*;
 use declarations::*;
 use imports::*;
-use signatures::{FreeNames, Unbound};
+use signatures::{FreeNames, Unbound, Written};
 use ctx_sizes::{SizePending, SizeUse};
 pub use resolved::{
     collect_resolved, CtxVal, Declarations, ExternSpec, HookImpl, LazySlots, ReflectInfo, Resolved, Shape, StructShape,
@@ -302,6 +302,8 @@ pub struct Checker<'a> {
     /// fields each signature takes at run time (own and imported), this
     /// module's to export; and the results lowering reads.
     checking_def: Option<StrId>,
+    /// The signature of the definition whose body is being checked.
+    checking_sig: Option<Aol<Ty>>,
     def_sizes: HashMap<StrId, (Aol<Ty>, Aol<Expr>, Vec<(StrId, Type)>)>,
     /// The variables each definition's signature names, for showing its type
     /// in the signature's own terms.
@@ -769,6 +771,7 @@ impl<'a> Checker<'a> {
             rec_schemes: HashMap::new(),
             ctx_given: HashMap::new(),
             checking_def: None,
+            checking_sig: None,
             def_sizes: HashMap::new(),
             var_names: HashMap::new(),
             size_refs: HashMap::new(),
@@ -1863,7 +1866,7 @@ impl<'a> Checker<'a> {
                 if op.as_str() == ">=" && matches!(self.node(rhs), Expr::Int(0)) {
                     return Err(dependent_only(Some(span), "a level that may be 0 (a universe of propositions)"));
                 }
-                let (a, b) = (self.level_of_expr(lhs, names)?, self.level_of_expr(rhs, names)?);
+                let (a, b) = (self.level_of_ast(Written::Expr(lhs), names)?, self.level_of_ast(Written::Expr(rhs), names)?);
                 let one_more = |c: &mut Self, t: Type| c.unifier.types.add(TypeNode::LevelAdd(t, 1));
                 match op.as_str() {
                     "<" => out.push((one_more(self, a), b)),
