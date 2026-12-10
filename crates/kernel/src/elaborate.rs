@@ -1657,13 +1657,22 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let mut profile = Vec::new();
         let record_rows = self.record_rows_of(sig);
         for f in &fields {
-            let is_row = matches!(self.ast().ty(f.ty), Ty::Con { module: None, name } if name.as_str() == "@Row");
-            let ty = match is_row && record_rows.contains(&f.name) {
-                true => self.fields_type(f.span)?,
-                false => self.ty(f.ty, &inner)?,
+            // A sort may be written through a type-level global, `r: R`.
+            let sort = self.comp.units[scope.unit].checker.field_sort(f.ty);
+            let ty = match sort {
+                Some("@Row") if record_rows.contains(&f.name) => self.fields_type(f.span)?,
+                Some("@Row") => self.row_type(f.span)?,
+                Some("@Effect") => {
+                    self.row_type(f.span)?;
+                    var(LABEL, f.span)
+                }
+                _ => self.ty(f.ty, &inner)?,
             };
-            profile.push(self.solved(f.ty, &ty, &inner));
-            if matches!(&ty.kind, RawKind::Var(n, _) if &**n == LABEL) {
+            profile.push(match sort {
+                Some(_) => Solved::Unified,
+                None => self.solved(f.ty, &ty, &inner),
+            });
+            if sort == Some("@Effect") {
                 inner.labels.push(f.name);
             }
             binders.push((f.name, ty, f.span));
@@ -2885,9 +2894,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
         // See Note [Label variables read off rows].
         let fields = self.ast().ctx_params.get(*sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
+        let unit = self.index.get(&key).map_or(scope.unit, |d| d.0);
         let label_fields: Vec<StrId> = fields
             .iter()
-            .filter(|f| wanted.contains(&f.name) && matches!(self.ast().ty(f.ty), Ty::Con { module: None, name } if name.as_str() == "@Effect"))
+            .filter(|f| wanted.contains(&f.name) && self.comp.units[unit].checker.field_sort(f.ty) == Some("@Effect"))
             .map(|f| f.name)
             .collect();
         let is_label = |n: &StrId| label_fields.contains(n);

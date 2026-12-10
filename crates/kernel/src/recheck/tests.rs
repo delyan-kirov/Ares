@@ -175,6 +175,34 @@ fn a_global_holds_in_what_it_rests_on() {
     recheck_within(&sig, &keep, pr).unwrap();
 }
 
+/// Weakening: a global checked in its cut holds as well in every signature
+/// between the cut and the whole one, each a cut joined with other globals'
+/// cuts.
+/// See Note [The axiom report is complete].
+#[test]
+fn a_global_holds_in_every_signature_between_its_cut_and_the_whole() {
+    for src in [NAT, BOX, PROVED] {
+        let sig = accept(src);
+        let ids = 0..sig.len() as GlobalId;
+        let whole: std::collections::BTreeSet<GlobalId> = ids.clone().collect();
+        let own: Vec<GlobalId> = ids.clone().filter(|g| !sig.is_prelude(*g)).collect();
+        for g in ids {
+            recheck_within(&sig, &whole, g).unwrap_or_else(|e| panic!("`{}` fails in the whole signature: {e}", sig.global(g).name));
+        }
+        for &g in &own {
+            let cut = sig.rests_on(g);
+            let mut wider = cut.clone();
+            for &other in &own {
+                wider.extend(sig.rests_on(other));
+                for keep in [cut.union(&sig.rests_on(other)).copied().collect(), wider.clone()] {
+                    recheck_within(&sig, &keep, g)
+                        .unwrap_or_else(|e| panic!("`{}` fails beside `{}`: {e}", sig.global(g).name, sig.global(other).name));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_global_fails_without_an_axiom_it_needs() {
     let sig = accept(PROVED);

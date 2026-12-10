@@ -290,6 +290,9 @@ pub struct Checker<'a> {
     /// See Note [Context schemes].
     ctx_schemes: HashMap<Aol<Ty>, Type>,
     own_ctx_schemes: Vec<(Aol<Ty>, Type)>,
+    /// While a component is checked, the scheme each signed member's uses
+    /// inside it instantiate. See Note [Recursive uses share levels].
+    rec_schemes: HashMap<Aol<Ty>, Type>,
     /// Explicit `&{...}` arguments, keyed by the head reference site.
     ctx_given: HashMap<Aol<Expr>, Vec<UseOverride>>,
     /// `@Nat` fields passed at run time (see `ctx_sizes`): the definition whose
@@ -316,7 +319,7 @@ pub struct Checker<'a> {
     /// This module's type-level globals by name, each the type it unfolds
     /// to, known before their registration so a `&` field's sort can be
     /// read through one anywhere in the module.
-    own_alias_bodies: HashMap<StrId, Aol<Ty>>,
+    own_alias_bodies: HashMap<StrId, (Vec<StrId>, Aol<Ty>)>,
     /// This module's interface wrappers: a context-bearing definition whose body
     /// only projects one field of its context, mapped to that field (see
     /// [`instances::wrapper_field`]).
@@ -562,6 +565,10 @@ pub struct Checker<'a> {
     /// type variable is a lowercase name, so an unknown capitalized name is a
     /// typo, surfaced at the end of the check.
     unknown_type: Option<Diagnostic>,
+    /// Whether a type-level global's body is being elaborated, where the
+    /// sorts `@Row` and `@Effect` are types of their own (`$ E : @Type 1 =
+    /// @Row`).
+    in_type_global: bool,
     /// Whether elaborating a type reports a lowercase name nothing binds
     /// ([`FreeNames`]), and the names found unbound so far.
     free_names: FreeNames,
@@ -759,6 +766,7 @@ impl<'a> Checker<'a> {
             own_ctx_sigs: Vec::new(),
             ctx_schemes: HashMap::new(),
             own_ctx_schemes: Vec::new(),
+            rec_schemes: HashMap::new(),
             ctx_given: HashMap::new(),
             checking_def: None,
             def_sizes: HashMap::new(),
@@ -843,6 +851,7 @@ impl<'a> Checker<'a> {
             imported_builtins: HashSet::new(),
             ambient,
             unknown_type: None,
+            in_type_global: false,
             free_names: FreeNames::Bind,
             unbound: Vec::new(),
             scoped_tvars: HashMap::new(),
@@ -1257,6 +1266,13 @@ impl<'a> Checker<'a> {
         // See Note [Rémy levels].
         self.unifier.enter_level();
         let level_mark = self.unifier.level_mark();
+        // See Note [Recursive uses share levels].
+        for &i in component {
+            if let Some(sig) = defs[i].sig {
+                let scheme = self.rec_scheme(sig);
+                self.rec_schemes.insert(sig, scheme);
+            }
+        }
         let mut declared = Vec::with_capacity(component.len());
         for &i in component {
             let v = self.unifier.fresh();
@@ -1267,7 +1283,10 @@ impl<'a> Checker<'a> {
             // is only a shape (a partial signature).
             let seen = match (defs[i].sig, defs[i].ctx) {
                 (Some(sig), false) if !self.sig_has_row_tail(sig) && first_wildcard(self.ast, sig).is_none() => {
-                    self.scheme_and_ctx(sig).0
+                    let TypeNode::Tuple(items) = self.unifier.types.node(self.rec_schemes[&sig]) else {
+                        unreachable!("a context scheme is a tuple")
+                    };
+                    self.unifier.types.items(items)[0]
                 }
                 _ => v,
             };
@@ -1327,6 +1346,7 @@ impl<'a> Checker<'a> {
             self.bind(defs[i].name, *decl);
             types.insert(defs[i].name, self.unifier.zonk(*decl));
         }
+        self.rec_schemes.clear();
         for (sig, scheme) in ctx_schemes {
             self.unifier.generalize_except(scheme, &mono);
             let scheme = self.unifier.zonk(scheme);
@@ -1341,7 +1361,10 @@ impl<'a> Checker<'a> {
     fn finish_levels(&mut self) {
         let mut found = std::mem::take(&mut self.universe_errors);
         let mut seen = HashSet::new();
-        found.retain(|d| seen.insert(d.to_string()));
+        found.retain(|d| {
+            let r = d.root();
+            seen.insert((r.span.start, r.span.end, d.to_string()))
+        });
         self.errors.extend(found);
         if let Err((c, lhs, rhs)) = self.unifier.settle_levels(0, &HashSet::new()) {
             self.errors.push(universe_error(c.span.unwrap_or(Span::at(0)), &lhs, &rhs));
@@ -1388,6 +1411,7 @@ impl<'a> Checker<'a> {
         types: &mut HashMap<StrId, Type>,
     ) {
         self.unifier.unwind_level(level);
+        self.rec_schemes.clear();
         let _ = self.unifier.unsolved_size();
         let _ = self.unifier.unsolved_row();
         self.unifier.release_labels();
@@ -1546,6 +1570,13 @@ impl<'a> Checker<'a> {
     /// parameters' levels. See Note [Declaration levels].
     pub fn declared_level(&self, name: StrId) -> Option<&unify::levels::DeclLevel> {
         self.unifier.decl_levels.get(&name)
+    }
+
+    /// The sort a `&` field's written type `ty` is, read through the
+    /// type-level globals at its head: `@Type`, `@Nat`, `@Row`, `@Effect` or
+    /// `@Class`, or `None` for a field instance search or a proof solves.
+    pub fn field_sort(&self, ty: Aol<Ty>) -> Option<&'static str> {
+        self.sort_of_ast(ty)
     }
 
     /// The level of type variable `id`, zonked, when it carries one.

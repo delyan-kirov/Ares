@@ -570,6 +570,8 @@ impl Signature {
 // names it. So the cut is a signature of its own, and the whole signature
 // extends it with globals no term of `g`'s derivation names, which the
 // derivation cannot meet: `g` holds there too, and is not checked again.
+// The tests check this weakening for every signature between the cut and
+// the whole one.
 //
 // One check stays on the whole signature: a declaration's record of its
 // globals must run without a gap, and a global between them that the

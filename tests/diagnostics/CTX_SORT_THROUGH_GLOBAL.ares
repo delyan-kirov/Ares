@@ -1,7 +1,11 @@
 $ @mod CTX_SORT_THROUGH_GLOBAL
 
 # A field whose type is a global standing for a sort binds a variable of that
-# sort (#590): `n` is a type variable, which a size cannot be.
+# sort (#590): `n` is a type variable, which a size cannot be. The error
+# names the global as written (#630). A sort reached through a global is
+# checked as written: `@Nat` is no `@Type 2`.
 $ Ty : @Type 2 = @Type
+$ Big : (s: @Type 2) -> @Type 2 = s
 
-$ width : &{ n: Ty } -> @Tensor n @Int -> @Int = \_ => 0  #~ error[TYPE_MISMATCH]: `n` is a `@Type`, but the signature uses it as a size
+$ width : &{ n: Ty } -> @Tensor n @Int -> @Int = \_ => 0  #~ error[TYPE_MISMATCH]: `n` is a `Ty`, but the signature uses it as a size
+$ large : &{ n: Big @Nat } -> @Int = 0  #~ error[TYPE_MISMATCH]: universe level mismatch in a type argument: expected 2, found 1

@@ -27,38 +27,58 @@ const UNFOLD_LIMIT: usize = 64;
 
 impl<'a> Checker<'a> {
     /// The sort `ty` is, read through the type-level globals at the head of
-    /// its spine, or `None` for a type that is no sort.
+    /// its spine, or `None` for a type that is no sort. A global applied to
+    /// arguments unfolds with its parameters bound to them, so a parameter
+    /// at the head of its body reads on through the argument.
     pub(super) fn sort_of_ast(&self, ty: Aol<Ty>) -> Option<&'static str> {
-        let mut cur = ty;
+        // Each argument is read in the binding of the global it was written
+        // to, so a frame is the parameters bound and the frame they come from.
+        let mut frames: Vec<(HashMap<StrId, Option<Aol<Ty>>>, usize)> = vec![(HashMap::new(), 0)];
+        let (mut cur, mut frame) = (ty, 0);
         for _ in 0..UNFOLD_LIMIT {
             let mut head = cur;
-            while let Ty::App(h, _) = self.tnode(head) {
+            let mut args = Vec::new();
+            while let Ty::App(h, a) = self.tnode(head) {
+                args.push(*a);
                 head = *h;
             }
+            args.reverse();
             let name = match self.tnode(head) {
                 Ty::Con { name, .. } | Ty::Var(name) => *name,
                 _ => return None,
             };
+            if let Some(&arg) = frames[frame].0.get(&name) {
+                // A parameter left unapplied, or one applied in turn, is no
+                // sort this reading can name.
+                let arg = arg.filter(|_| args.is_empty())?;
+                (cur, frame) = (arg, frames[frame].1);
+                continue;
+            }
             if let Some(sort) = SORTS.iter().find(|s| **s == name.as_str()) {
                 return Some(sort);
             }
-            cur = self.type_global_body(name)?;
+            let (params, body) = self.type_global_body(name)?;
+            let mut given = args.into_iter();
+            let bound = params.iter().map(|p| (*p, given.next())).collect();
+            frames.push((bound, frame));
+            (cur, frame) = (body, frames.len() - 1);
         }
         None
     }
 
-    /// The type a type-level global `name` unfolds to: this module's own
-    /// first, registered or not yet, then one an import brought in.
-    fn type_global_body(&self, name: StrId) -> Option<Aol<Ty>> {
-        self.own_alias_bodies.get(&name).copied().or_else(|| self.aliases.get(&name).map(|(_, body)| *body))
+    /// The parameters and body of a type-level global `name`: this module's
+    /// own first, registered or not yet, then one an import brought in.
+    fn type_global_body(&self, name: StrId) -> Option<(Vec<StrId>, Aol<Ty>)> {
+        self.own_alias_bodies.get(&name).cloned().or_else(|| self.aliases.get(&name).cloned())
     }
 
     /// Note this module's type-level globals, so a field's sort reads through
     /// one wherever it is declared.
     pub(super) fn note_type_globals(&mut self, program: &Program) {
         for item in self.ast.slice(program.items) {
-            if let Item::Alias { name, ty, .. } = item {
-                self.own_alias_bodies.insert(*name, *ty);
+            if let Item::Alias { name, params, ty, .. } = item {
+                let params = self.ast.slice(*params).to_vec();
+                self.own_alias_bodies.insert(*name, (params, *ty));
             }
         }
     }

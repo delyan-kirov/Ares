@@ -175,7 +175,11 @@ general: `recheck` checks every global in the signature cut down to the
 globals it rests on, renumbered, so the global holds with only the axioms
 reported for it (#582, Note [The axiom report is complete] in
 `crates/kernel/src/signature.rs`). Every re-checked script, and every one
-`ares check` hands to the kernel, shows it for each of its globals.
+`ares check` hands to the kernel, shows it for each of its globals. That a
+global checked in its cut holds in the whole signature too is weakening,
+argued in that Note and tested for every signature between the two
+(`a_global_holds_in_every_signature_between_its_cut_and_the_whole`, #630);
+the Lean model does not state it.
 
 ## Rules
 
@@ -239,7 +243,7 @@ reported for it (#582, Note [The axiom report is complete] in
 | Quot-Elim | PT22, PLT25 | PT22 Section 4.1, Q-elim; the respect premise in PLT25 Section 7.6's direction | published | PT22 Quotients, Lean Consistency | - | yes |
 | Quot-Beta | PT22 | Section 4.1, Q-elim on π(u) | published | PT22 Quotients, Lean Consistency | - | yes |
 | Frontend-Univ | PT23 | Fig. 2, Univ with 𝒜(𝒰ᵢ, 𝒰ᵢ₊₁); the frontend checker's mirror of Univ, without cumulativity | published | PT23 Consistency | - | yes |
-| Frontend-Level-Polymorphism | ST14 | not checked: not vendored; the frontend checker's mirror of Level-Polymorphism, with constraints between levels stated by an `if` or inferred from the body | published-uncovered | - | - | yes |
+| Frontend-Level-Polymorphism | ST14 | not checked: not vendored; the frontend checker's mirror of Level-Polymorphism, with constraints between levels stated by an `if` or inferred from the body, and the uses inside a definition's own recursive group at its own levels | published-uncovered | - | - | yes |
 | Frontend-Data-Level | PLT25 | Section 4.1, the fields of an inductive definition in its universe; the frontend checker's mirror of Data-Form and Data-Ctor, for structs and unions | published | PLT25 Consistency | - | yes |
 | Frontend-Positivity | PLT25, Dyb94, AAG05, Lean4-inductive | PLT25 Section 4.1, recursive calls in strictly positive positions; Dyb94 and AAG05 not checked: not vendored; inductive.cpp:973-1166, a nested occurrence through a type whose parameter is positive. The frontend checker's mirror of Positivity-Restricted, Positivity-Branching, Data-Nested, Data-Mutual and Positivity-Eff, read compositionally: a struct or union, with the types and effects declared through it, occurs in its fields only as a field, in a tuple or record, as the result of an arrow whose domain is free of the block, as the result of a computation whose domain and row are free of it (an effect counts as mentioning what its operations mention), or as an argument of a type that holds that parameter strictly positively, by a greatest fixpoint over its fields or by the builtin table; never in an index or in an argument of its own recursive occurrence | deviation | - | #569 | yes |
 | Frontend-Effect-Level | - | an effect, of kind `@Effect` and in no universe, has the level of the largest of its parameters' and its operations' types, and an effectful arrow's level includes its effects' arguments and the level of each effect variable, equated with its effect's when solved | conjecture | - | #544 | yes |

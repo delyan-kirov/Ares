@@ -1552,6 +1552,30 @@ fn a_signature_binds_its_levels() {
     blocked("$ f : &{u: @l, v: @l if u < v && v < u} -> (t: @Type u) -> @Int = 0\n", "cannot all hold");
 }
 
+// Test [Frontend-Level-Polymorphism]
+#[test]
+fn a_recursive_use_meets_the_levels_its_body_bounds() {
+    // Inside its own group a definition is polymorphic in types and
+    // monomorphic in levels, so a recursive use sees what the body needs (#630).
+    let count = "$ @mod T\n$ count : (t: @Type 1) -> @Int = 0\n";
+    let applies = |src: &str| assert_eq!(errors(&format!("{count}{src}")), "", "{src}");
+    let blocked = |src: &str| {
+        let e = errors(&format!("{count}{src}"));
+        assert!(e.contains("universe level mismatch"), "{src}: got {e:?}");
+    };
+    let body = "@Int -> @Int = \\n => if n == 0 => count t else";
+    applies(&format!("$ r : &{{t: @Type}} -> {body} r &{{.t = @Int}} (n - 1)\n"));
+    applies(&format!("$ r : &{{t: @Type}} -> {body} r &{{.t = {{@Int, @Str}}}} (n - 1)\n"));
+    applies(&format!("$ r : (t: @Type) -> {body} r @Str (n - 1)\n"));
+    applies("$ r : &{u: @l} -> (t: @Type u) -> @Int -> @Int = \\n => if n == 0 => 0 else r t (n - 1)\n");
+    blocked(&format!("$ r : &{{t: @Type}} -> {body} r &{{.t = @Type 1}} (n - 1)\n"));
+    blocked(&format!("$ r : (t: @Type) -> {body} r (@Type 1) (n - 1)\n"));
+    blocked(&format!("$ r : &{{t: @Type}} -> {body} s &{{.t = @Type 1}} n\n$ s : &{{t: @Type}} -> @Int -> @Int = \\n => r &{{.t = t}} n\n"));
+    // Outside the group the levels are polymorphic again.
+    applies("$ r : &{t: @Type} -> @Int -> @Int = \\n => if n == 0 => 0 else r &{.t = t} (n - 1)\n\
+             $ a : @Int = r &{.t = @Int} 1\n$ b : @Int = r &{.t = @Type 1} 1\n");
+}
+
 /// An explicit `&{.f = e}` argument is the expression written, read by
 /// its field's sort: a type, a size or a level.
 #[test]

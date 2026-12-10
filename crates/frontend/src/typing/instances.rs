@@ -203,6 +203,24 @@ impl<'a> Checker<'a> {
 // See Note [Level constraints].
 // See Note [Label variable levels].
 
+// Note [Recursive uses share levels]
+//
+// A use inside the definition's own component cannot instantiate its
+// scheme, which is made only once the bodies are checked, so it would see
+// the signature alone, without the level bounds the body puts on it:
+// `rec &{.t = @Type 1} n` inside a `rec : &{t: @Type} -> ..` whose body
+// passes `t` to a `(t: @Type 1)` would go through (#630).
+//
+// So the uses inside the component instantiate a scheme of the signature
+// generalised in its types but not in its levels (`rec_scheme`): its
+// exposed type and its `&` variables, as a context scheme lists them, with
+// every type and label variable given a level first. Each body meets the
+// same scheme at its own elaboration, so the levels the body bounds are the
+// ones each recursive use meets. Recursion is polymorphic in types and
+// monomorphic in levels, as Lean's is in universe parameters; once the
+// component is generalised, its uses outside are polymorphic in both.
+// See Note [Context schemes].
+
 // ## Resolution
 
 impl<'a> Checker<'a> {
@@ -332,21 +350,9 @@ impl<'a> Checker<'a> {
         let mut tvars = self.sig_tvars(sig);
         let (req, full) = self.sig_and_ctx(sig, &mut tvars);
         // See Note [Context schemes].
-        if let Some(&scheme) = self.ctx_schemes.get(&sig) {
-            let inst = self.unifier.instantiate(scheme);
-            let TypeNode::Tuple(items) = self.unifier.types.node(inst) else {
-                unreachable!("a context scheme is a tuple")
-            };
-            let items = self.unifier.types.items(items).to_vec();
-            let exposed = full;
-            let where_ = format!("against the signature of `{name}`");
-            self.unifier.pair_labels(items[0], exposed)?;
-            self.unifier.unify(items[0], exposed, &where_)?;
-            let names = self.ctx_scheme_names(sig, &tvars);
-            assert_eq!(names.len() + 1, items.len(), "a context scheme has one item per `&` variable");
-            for (f, &item) in names.iter().zip(&items[1..]) {
-                self.unifier.unify(item, tvars[f], &where_)?;
-            }
+        // See Note [Recursive uses share levels].
+        if let Some(&scheme) = self.rec_schemes.get(&sig).or_else(|| self.ctx_schemes.get(&sig)) {
+            self.meet_ctx_scheme(scheme, sig, full, &tvars, name)?;
         }
         let mut seen: Vec<StrId> = Vec::new();
         for u in given {
@@ -410,6 +416,69 @@ impl<'a> Checker<'a> {
             }
             _ => Ok(full),
         }
+    }
+
+    /// Equate an elaboration of `name`'s signature `sig`, its exposed type
+    /// `exposed` and its `&` variables `tvars`, with an instance of the
+    /// context scheme `scheme`. See Note [Context schemes].
+    pub(super) fn meet_ctx_scheme(
+        &mut self,
+        scheme: Type,
+        sig: Aol<Ty>,
+        exposed: Type,
+        tvars: &HashMap<StrId, Type>,
+        name: StrId,
+    ) -> Result<()> {
+        let inst = self.unifier.instantiate(scheme);
+        let TypeNode::Tuple(items) = self.unifier.types.node(inst) else {
+            unreachable!("a context scheme is a tuple")
+        };
+        let items = self.unifier.types.items(items).to_vec();
+        let where_ = format!("against the signature of `{name}`");
+        self.unifier.pair_labels(items[0], exposed)?;
+        self.unifier.unify(items[0], exposed, &where_)?;
+        let names = self.ctx_scheme_names(sig, tvars);
+        assert_eq!(names.len() + 1, items.len(), "a context scheme has one item per `&` variable");
+        for (f, &item) in names.iter().zip(&items[1..]) {
+            self.unifier.unify(item, tvars[f], &where_)?;
+        }
+        Ok(())
+    }
+
+    /// The scheme the uses of `sig` inside its own definition's component
+    /// instantiate: a context scheme generalised in all but its levels, which
+    /// stay the definition's own. See Note [Recursive uses share levels].
+    pub(super) fn rec_scheme(&mut self, sig: Aol<Ty>) -> Type {
+        self.unifier.enter_level();
+        let mut tvars = self.sig_tvars(sig);
+        let (_, exposed) = self.sig_and_ctx(sig, &mut tvars);
+        let names = self.ctx_scheme_names(sig, &tvars);
+        let level_names: Vec<StrId> = match self.ast.level_params.get(sig) {
+            Some(fs) => self.ast.slice(*fs).iter().map(|f| f.name).collect(),
+            None => Vec::new(),
+        };
+        let rows: Vec<StrId> = self
+            .sort_fields(sig)
+            .iter()
+            .filter(|f| self.kind_of_ast(f.ty) == Some(ParamKind::Row))
+            .map(|f| f.name)
+            .collect();
+        let mut levels = HashSet::new();
+        self.unifier.level_of(exposed);
+        let mut items = vec![exposed];
+        for n in &names {
+            if level_names.contains(n) {
+                self.unifier.collect_vars(tvars[n], &mut levels);
+            } else if !rows.contains(n) {
+                self.unifier.level_of(tvars[n]);
+            }
+            items.push(tvars[n]);
+        }
+        let bundle = self.unifier.types.tuple(items);
+        self.unifier.level_vars(bundle, &mut levels);
+        self.unifier.leave_level();
+        self.unifier.generalize_except(bundle, &levels);
+        self.unifier.zonk(bundle)
     }
 
     /// The `&` levels and variables of `sig` that `tvars` binds, in the
