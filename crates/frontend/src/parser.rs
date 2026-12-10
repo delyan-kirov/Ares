@@ -52,6 +52,10 @@ pub struct Parser<'a> {
     /// read as a type, innermost last: `let u = {t, t} in u -> u` reads `u`
     /// as `{t, t}`.
     ty_env: Vec<(StrId, Aol<Ty>)>,
+    /// The type each group ascription `(e : T)` wrote, by the ascription,
+    /// so an arrow whose domain names its parameter, `(x: A) -> B`, keeps `A`
+    /// as written.
+    ascribed: std::collections::HashMap<Aol<Expr>, Aol<Expr>>,
 }
 
 /// Where a signature wrote the reserved `&T ->` parameter.
@@ -91,6 +95,7 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             ctx_written: None,
             ty_env: Vec::new(),
+            ascribed: std::collections::HashMap::new(),
         }
     }
 
@@ -1684,14 +1689,19 @@ impl<'a> Parser<'a> {
     // `Ty::Term`, which the kernel reads and the checker rejects.
 
     fn parse_type(&mut self) -> Result<Aol<Ty>> {
+        let e = self.parse_type_expr()?;
+        self.to_ty(e)
+    }
+
+    /// An expression in type position, as written.
+    fn parse_type_expr(&mut self) -> Result<Aol<Expr>> {
         if self.at_ctx()? && matches!(self.peek_kind_at(1)?, Kind::LBrace) {
             return Err(self.ctx_param_misplaced()?);
         }
         if self.at_ctx()? {
             return Err(self.ctx_reserved()?);
         }
-        let e = self.parse_expr(0)?;
-        self.to_ty(e)
+        self.parse_expr(0)
     }
 
     /// One argument of an effect row entry, `<Chan @Int e>`: an atom read as a
@@ -1734,19 +1744,15 @@ impl<'a> Parser<'a> {
         effect: Option<EffectRow>,
         to: Aol<Expr>,
     ) -> Result<Aol<Expr>> {
-        let (binder, from) = self.arrow_domain(from)?;
-        let to = self.to_ty(to)?;
-        let ty = self.arrow_ty(start, binder, from, effect, to);
-        let node = self.expr(Expr::Type(ty));
-        Ok(self.stamp(start, node))
-    }
-
-    /// The parameter an arrow's domain names, if any, and its type.
-    fn arrow_domain(&mut self, from: Aol<Expr>) -> Result<(Option<(StrId, Span)>, Aol<Ty>)> {
-        if let Some((name, span, ty)) = self.named_param(from) {
-            return Ok((Some((name, span)), ty));
+        let (binder, from) = match self.named_param(from) {
+            Some((name, span, _)) => (Some((name, span)), self.ascribed[&from]),
+            None => (None, from),
+        };
+        let node = self.expr(Expr::Arrow { binder: binder.map(|b| b.0), from, effect, to });
+        if let Some((_, span)) = binder {
+            self.ast.arrow_binder_spans.insert(node, span);
         }
-        Ok((None, self.to_ty(from)?))
+        Ok(self.stamp(start, node))
     }
 
     /// `(x: A)`: an ascription of a bare lowercase name.
@@ -1757,6 +1763,14 @@ impl<'a> Parser<'a> {
             return None;
         }
         Some((*name, self.ast.expr_span(*expr)?, *ty))
+    }
+
+    /// The parameter a signature arrow's domain names, if any, and its type.
+    fn arrow_domain(&mut self, from: Aol<Expr>) -> Result<(Option<(StrId, Span)>, Aol<Ty>)> {
+        if let Some((name, span, ty)) = self.named_param(from) {
+            return Ok((Some((name, span)), ty));
+        }
+        Ok((None, self.to_ty(from)?))
     }
 
     fn arrow_ty(
@@ -1776,7 +1790,7 @@ impl<'a> Parser<'a> {
 
     /// The type an expression in type position denotes. The checker's own
     /// forms keep their shape (names, applications, `@Tensor n T`, sizes,
-    /// tuples, records, splices); any other expression is a `Ty::Term`.
+    /// tuples, arrows, records, splices); any other expression is a `Ty::Term`.
     fn to_ty(&mut self, e: Aol<Expr>) -> Result<Aol<Ty>> {
         let span = self.ast.expr_span(e);
         if let Expr::Var { module: None, name } = self.ast.expr(e) {
@@ -1785,8 +1799,32 @@ impl<'a> Parser<'a> {
             }
         }
         let node = match self.ast.expr(e).clone() {
-            Expr::Type(ty) if self.ty_env.is_empty() => return Ok(ty),
-            Expr::Type(ty) => return self.subst_ty(ty),
+            Expr::Arrow { binder, from, effect, to } => {
+                let from = self.to_ty(from)?;
+                let to = match binder {
+                    Some(b) => {
+                        let own = self.ty(Ty::Var(b));
+                        self.to_ty_under(&[(b, own)], to)?
+                    }
+                    None => self.to_ty(to)?,
+                };
+                let node = self.ty(Ty::Arrow { binder, from, effect, to });
+                if let Some(&at) = self.ast.arrow_binder_spans.get(e) {
+                    self.ast.binder_spans.insert(node, at);
+                }
+                if let Some(span) = span {
+                    self.ast.ty_spans.insert(node, span);
+                }
+                return Ok(node);
+            }
+            Expr::RecordType { fields, tail } => {
+                let fields = self.ast.slice(fields).to_vec();
+                let fields = fields
+                    .into_iter()
+                    .map(|f| Ok(RecField { name: f.name, ty: self.to_ty(f.ty)? }))
+                    .collect::<Result<Vec<_>>>()?;
+                Ty::Record { fields: self.ast.make_slice(fields), tail }
+            }
             // `let x = A in B` in a type: `B` with `x` read as `A`, when that
             // leaves a type; otherwise the term, for the kernel to read.
             Expr::Let { binding, body } if self.type_binder(binding.pat).is_some() => {
@@ -1860,59 +1898,6 @@ impl<'a> Parser<'a> {
         let ty = self.to_ty(body);
         self.ty_env.truncate(depth);
         ty
-    }
-
-    /// `ty` with each name `ty_env` binds read as its type. A function type
-    /// or record type is built as it is parsed, before an enclosing `let`
-    /// is known, so its names are replaced here.
-    fn subst_ty(&mut self, ty: Aol<Ty>) -> Result<Aol<Ty>> {
-        let node = match self.ast.ty(ty).clone() {
-            Ty::Var(name) => {
-                let bound = self.ty_env.iter().rev().find(|(n, _)| *n == name);
-                return Ok(bound.map_or(ty, |(_, t)| *t));
-            }
-            Ty::Term(e) => return self.to_ty(e),
-            Ty::Con { .. } | Ty::Nat(_) | Ty::Unit | Ty::MetaE(_) => return Ok(ty),
-            Ty::App(a, b) => Ty::App(self.subst_ty(a)?, self.subst_ty(b)?),
-            Ty::SizeAdd(a, b) => Ty::SizeAdd(self.subst_ty(a)?, self.subst_ty(b)?),
-            Ty::SizeMul(a, b) => Ty::SizeMul(self.subst_ty(a)?, self.subst_ty(b)?),
-            Ty::Sized { size, elem } => Ty::Sized { size: self.subst_ty(size)?, elem: self.subst_ty(elem)? },
-            Ty::Arrow { binder, from, effect, to } => {
-                let from = self.subst_ty(from)?;
-                let to = match binder {
-                    Some(b) => {
-                        let own = self.ty(Ty::Var(b));
-                        self.ty_env.push((b, own));
-                        let to = self.subst_ty(to);
-                        self.ty_env.pop();
-                        to?
-                    }
-                    None => self.subst_ty(to)?,
-                };
-                Ty::Arrow { binder, from, effect, to }
-            }
-            Ty::Tuple(items) => {
-                let items = self.ast.slice(items).to_vec();
-                let items = items.into_iter().map(|t| self.subst_ty(t)).collect::<Result<Vec<_>>>()?;
-                Ty::Tuple(self.ast.make_slice(items))
-            }
-            Ty::Record { fields, tail } => {
-                let fields = self.ast.slice(fields).to_vec();
-                let fields = fields
-                    .into_iter()
-                    .map(|f| Ok(RecField { name: f.name, ty: self.subst_ty(f.ty)? }))
-                    .collect::<Result<Vec<_>>>()?;
-                Ty::Record { fields: self.ast.make_slice(fields), tail }
-            }
-        };
-        let node = self.ty(node);
-        if let Some(span) = self.ast.ty_span(ty) {
-            self.ast.ty_spans.insert(node, span);
-        }
-        if let Some(&span) = self.ast.binder_spans.get(ty) {
-            self.ast.binder_spans.insert(node, span);
-        }
-        Ok(node)
     }
 
     /// Whether `ty` keeps an expression inside it. A `let` or lambda whose
@@ -2014,8 +1999,8 @@ impl<'a> Parser<'a> {
             let (names, mark) = self.group_names(n)?;
             for (_, name) in names {
                 self.group_type(mark);
-                let ty = self.parse_type()?;
-                fields.push(RecField { name, ty });
+                let ty = self.parse_type_expr()?;
+                fields.push(RecordTypeField { name, ty });
             }
             // `{ x: A, y: B | r }`: `| r` opens the record with a row variable.
             if self.at_op("|")? {
@@ -2029,9 +2014,7 @@ impl<'a> Parser<'a> {
         }
         expect!(self, Kind::RBrace, "expected '}' to close the record type");
         let fields = self.ast.make_slice(fields);
-        let ty = self.ty(Ty::Record { fields, tail });
-        let ty = self.stamp_ty(start, ty);
-        let node = self.expr(Expr::Type(ty));
+        let node = self.expr(Expr::RecordType { fields, tail });
         Ok(self.stamp(start, node))
     }
 
@@ -2636,8 +2619,11 @@ impl<'a> Parser<'a> {
         // A trailing `: T` ascribes the group's type, e.g. `([] : List Int)`. The
         // colon is otherwise free inside a group, so this is unambiguous.
         let e = if self.eat(|k| matches!(k, Kind::Colon))? {
-            let ty = self.parse_type()?;
-            self.expr(Expr::Ascribe { expr: e, ty })
+            let written = self.parse_type_expr()?;
+            let ty = self.to_ty(written)?;
+            let node = self.expr(Expr::Ascribe { expr: e, ty });
+            self.ascribed.insert(node, written);
+            node
         } else {
             e
         };

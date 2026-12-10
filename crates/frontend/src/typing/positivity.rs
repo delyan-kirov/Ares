@@ -304,7 +304,7 @@ impl<'a> Checker<'a> {
             TypeNode::Con(_) | TypeNode::Var(_) => None,
             TypeNode::Arrow(from, to, row) => {
                 let (w_from, w_row, w_to) = match shape {
-                    Some(Shape::Arrow { from, effect, to, .. }) => (Some(Written::Ty(from)), effect, Some(Written::Ty(to))),
+                    Some(Shape::Arrow { from, effect, to, .. }) => (Some(from), effect, Some(to)),
                     _ => (None, None, None),
                 };
                 if self.mentions(from, targets) {
@@ -331,7 +331,7 @@ impl<'a> Checker<'a> {
             }
             TypeNode::Record(row) => {
                 let fields = match shape {
-                    Some(Shape::Record { fields, .. }) => self.ast.slice(fields).to_vec(),
+                    Some(Shape::Record { fields, .. }) => fields,
                     _ => Vec::new(),
                 };
                 let mut row = row;
@@ -339,7 +339,7 @@ impl<'a> Checker<'a> {
                     row = self.unifier.resolve(row);
                     match self.unifier.types.node(row) {
                         TypeNode::RowField(label, ty, rest) => {
-                            let w = fields.iter().find(|f| f.name == label).map(|f| Written::Ty(f.ty));
+                            let w = fields.iter().find(|f| f.0 == label).map(|f| f.1);
                             if let Some(o) = self.strict(ty, w, targets, st) {
                                 return Some(self.at_least(o, span));
                             }

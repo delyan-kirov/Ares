@@ -75,7 +75,7 @@ use frontend::typing::resolved::CtxVal;
 use frontend::typing::types::VarId;
 use frontend::typing::unify::levels::ParamLevel;
 use frontend::{
-    Arm, Ast, Checker, Expr, FieldInit, FieldPat, Homes, Item as AstItem, LamParam, Pattern, Payload, Program, Resolved, SliceSlot, Ty, Type,
+    Arm, Ast, Checker, EffectRow, Expr, FieldInit, FieldPat, Homes, Item as AstItem, LamParam, Pattern, Payload, Program, Resolved, SliceSlot, Ty, Type,
     TypeNode, UseField,
 };
 use utilities::{Aol, Code, Diagnostic, Span, StrId};
@@ -2188,10 +2188,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             return Ok(raw(RawKind::Sort(level.clone()), span));
         }
         match self.ast().ty(ty) {
-            Ty::Term(e) => match self.ast().expr(*e) {
-                Expr::Var { module: None, name } if scope.let_static(*name).is_some() => Ok(scope.let_static(*name).expect("a value").clone()),
-                _ => self.expr(*e, scope),
-            },
+            Ty::Term(e) => self.type_expr(*e, scope),
             Ty::Con { module: None, name } | Ty::Var(name) if scope.let_static(*name).is_some() => Ok(scope.let_static(*name).expect("a value").clone()),
             Ty::Con { module: None, name } | Ty::Var(name) if scope.is_local(*name) => Ok(var(scope.local(*name).expect("a local"), span)),
             Ty::Con { module, name } => self.type_name(*module, *name, scope, span),
@@ -2215,28 +2212,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             }
             Ty::Arrow { binder, from, effect, to } => {
                 let dom = self.ty(*from, scope)?;
-                let mut cod = self.ty(*to, &scope.with(*binder))?;
-                if let Some(row) = effect {
-                    if !self.ast().slice(row.entries).is_empty() || row.tail.is_some() {
-                        let row = self.written_row(row, scope, span)?;
-                        cod = self.computation(row, cod, span)?;
-                    }
-                }
-                let name: Name = binder.map_or("_".into(), |b| b.as_str().into());
-                Ok(raw(RawKind::Pi(name, Box::new(dom), Box::new(cod)), span))
+                let cod = self.ty(*to, &scope.with(*binder))?;
+                self.arrow(*binder, dom, effect.as_ref(), cod, scope, span)
             }
             Ty::Unit => self.unit_type(span),
             Ty::Tuple(items) => {
                 let items: Vec<Raw> = self.ast().slice(*items).iter().map(|t| self.ty(*t, scope)).collect::<Out<_>>()?;
-                let end = self.unit_type(span)?;
-                Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Sigma("_".into(), Box::new(t), Box::new(acc)), span)))
+                self.product(items, span)
             }
             Ty::Nat(n) => Ok(raw(RawKind::Nat(*n), span)),
             Ty::SizeAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.ty(*a, scope)?, self.ty(*b, scope)?]), span)),
             Ty::SizeMul(a, b) => Ok(raw(RawKind::Operator("*".into(), vec![self.ty(*a, scope)?, self.ty(*b, scope)?]), span)),
             Ty::Record { fields, tail } => {
-                let fields = self.ast().slice(*fields).to_vec();
-                self.written_record(&fields, *tail, scope, span)
+                let mut entries = Vec::new();
+                for f in self.ast().slice(*fields).to_vec() {
+                    entries.push((f.name, self.ty(f.ty, scope)?));
+                }
+                self.written_record(entries, *tail, scope, span)
             }
             Ty::Sized { size, elem } => {
                 let tensor = self.machine_type("@Tensor", span)?;
@@ -2244,6 +2236,41 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             }
             Ty::MetaE(_) => Err("a splice".into()),
         }
+    }
+
+    /// The function type from `dom` to `cod`, a computation when `effect`
+    /// names an effect.
+    fn arrow(&mut self, binder: Option<StrId>, dom: Raw, effect: Option<&EffectRow>, mut cod: Raw, scope: &Scope, span: Span) -> Out<Raw> {
+        if let Some(row) = effect {
+            if !self.ast().slice(row.entries).is_empty() || row.tail.is_some() {
+                let row = self.written_row(row, scope, span)?;
+                cod = self.computation(row, cod, span)?;
+            }
+        }
+        let name: Name = binder.map_or("_".into(), |b| b.as_str().into());
+        Ok(raw(RawKind::Pi(name, Box::new(dom), Box::new(cod)), span))
+    }
+
+    /// An expression standing where a type does, read as the frontend reads
+    /// one: a local `let` the frontend evaluates is its value, `{a, b}` is a
+    /// product and `{}` the unit type.
+    fn type_expr(&mut self, e: Aol<Expr>, scope: &Scope) -> Out<Raw> {
+        let span = self.expr_span(e);
+        match self.ast().expr(e) {
+            Expr::Var { module: None, name } if scope.let_static(*name).is_some() => Ok(scope.let_static(*name).expect("a value").clone()),
+            Expr::Unit => self.unit_type(span),
+            Expr::Tuple(items) => {
+                let items: Vec<Raw> = self.ast().slice(*items).iter().map(|t| self.type_expr(*t, scope)).collect::<Out<_>>()?;
+                self.product(items, span)
+            }
+            _ => self.expr(e, scope),
+        }
+    }
+
+    /// The product of `items`, `{a, b}`, nested pairs ending in the unit type.
+    fn product(&mut self, items: Vec<Raw>, span: Span) -> Out<Raw> {
+        let end = self.unit_type(span)?;
+        Ok(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Sigma("_".into(), Box::new(t), Box::new(acc)), span)))
     }
 
     /// A saturated use of a type-level function with a parameter at any
@@ -2399,7 +2426,18 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 let ty = self.machine_type(name, span)?;
                 self.postulate(&format!("{name} {x:?}"), ty, span)
             }
-            Expr::Type(t) => self.ty(*t, scope),
+            Expr::Arrow { binder, from, effect, to } => {
+                let dom = self.type_expr(*from, scope)?;
+                let cod = self.type_expr(*to, &scope.with(*binder))?;
+                self.arrow(*binder, dom, effect.as_ref(), cod, scope, span)
+            }
+            Expr::RecordType { fields, tail } => {
+                let mut entries = Vec::new();
+                for f in self.ast().slice(*fields).to_vec() {
+                    entries.push((f.name, self.type_expr(f.ty, scope)?));
+                }
+                self.written_record(entries, *tail, scope, span)
+            }
             Expr::Var { module: None, name } if scope.is_local(*name) => Ok(var(scope.local(*name).expect("a local"), span)),
             Expr::Var { module, name } if !resolved.blessed_sites.contains_key(&e) && self.names_type(*module, *name, scope) => {
                 self.type_name(*module, *name, scope, span)

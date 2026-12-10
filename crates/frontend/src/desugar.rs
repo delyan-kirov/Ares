@@ -877,7 +877,7 @@ impl<'a> Desugarer<'a> {
                 }
             }
 
-            Expr::CtxArg(_) | Expr::Type(_) => self.fault("a dependent form the checker rejects"),
+            Expr::CtxArg(_) | Expr::Arrow { .. } | Expr::RecordType { .. } => self.fault("a dependent form the checker rejects"),
 
             Expr::Ascribe { expr, ty } => {
                 let (expr, ty) = (*expr, *ty);

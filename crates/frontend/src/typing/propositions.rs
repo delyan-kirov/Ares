@@ -235,9 +235,9 @@ impl<'a> Checker<'a> {
                 tvars.remove(&x);
                 self.static_of(body, &tvars, &inner)
             }
-            Expr::Type(t) => {
+            Expr::Arrow { .. } | Expr::RecordType { .. } => {
                 let mut tvars = tvars.clone();
-                Ok(Static::Type(self.ty_reporting(t, &mut tvars, None)))
+                Ok(Static::Type(self.ty_reporting(Written::Expr(e), &mut tvars, None)))
             }
             Expr::App(..) => self.static_type_app(e, tvars, env),
             _ => Err(not_evaluated(span)),
@@ -435,7 +435,7 @@ impl<'a> Checker<'a> {
     pub(super) fn is_static_value(&self, e: Aol<Expr>) -> bool {
         match self.node(e) {
             Expr::Int(n) => *n >= 0,
-            Expr::Bool(_) | Expr::Type(_) => true,
+            Expr::Bool(_) | Expr::Arrow { .. } | Expr::RecordType { .. } => true,
             Expr::BinOp { op, lhs, rhs } => {
                 (matches!(op.as_str(), "+" | "*") || comparison(op.as_str()).is_some())
                     && self.is_static_value(*lhs)

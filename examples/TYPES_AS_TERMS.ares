@@ -24,8 +24,11 @@ $ arity : @Type -> @Int = \_ => 1
 
 $ counted : @Int = arity @Int + arity (pair @Str) + arity (@Int -> Bool) + arity { x: @Int }
 
+# In a type `{a, b}` is a product, also inside one standing as a value.
+$ products : @Int = arity ({ @Int, @Int } -> @Int)
+
 $ test : @Int =
     (if (swap { 1, 2 }).0 == 2 => 0 else 1) + (if origin.x == 0.0 => 0 else 2)
-        + (if counted == 4 => 0 else 4)
+        + (if counted + products == 5 => 0 else 4)
 
 $ !assert (test == 0) "TYPES_AS_TERMS: a check failed"

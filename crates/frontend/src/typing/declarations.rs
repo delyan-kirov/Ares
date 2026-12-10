@@ -149,7 +149,7 @@ impl<'a> Checker<'a> {
     /// `@Row`, written or reached through a type-level global
     /// ([`Self::sort_of_ast`]). `None` for any other type, whose binder is a
     /// value.
-    pub(super) fn kind_of_ast(&self, ty: Aol<Ty>) -> Option<ParamKind> {
+    pub(super) fn kind_of_ast(&self, ty: impl Into<Written>) -> Option<ParamKind> {
         match self.sort_of_ast(ty)? {
             ty::UNIVERSE => Some(ParamKind::Type),
             ty::NAT => Some(ParamKind::Nat),
@@ -160,7 +160,7 @@ impl<'a> Checker<'a> {
 
     /// Whether a binder's type is `@Effect`, written or reached through a
     /// type-level global: it stands for one effect.
-    pub(super) fn is_effect_kind(&self, ty: Aol<Ty>) -> bool {
+    pub(super) fn is_effect_kind(&self, ty: impl Into<Written>) -> bool {
         self.sort_of_ast(ty) == Some("@Effect")
     }
 

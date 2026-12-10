@@ -17,6 +17,7 @@
 //! [`Checker::sig_and_ctx`], [`Checker::bind_use_fields`].
 
 use super::*;
+use super::signatures::Shape;
 
 /// The sorts: a `&` field of one of these types binds a variable.
 const SORTS: [&str; 5] = [ty::UNIVERSE, ty::NAT, "@Row", "@Effect", "@Class"];
@@ -30,21 +31,15 @@ impl<'a> Checker<'a> {
     /// its spine, or `None` for a type that is no sort. A global applied to
     /// arguments unfolds with its parameters bound to them, so a parameter
     /// at the head of its body reads on through the argument.
-    pub(super) fn sort_of_ast(&self, ty: Aol<Ty>) -> Option<&'static str> {
+    pub(super) fn sort_of_ast(&self, ty: impl Into<Written>) -> Option<&'static str> {
         // Each argument is read in the binding of the global it was written
         // to, so a frame is the parameters bound and the frame they come from.
-        let mut frames: Vec<(HashMap<StrId, Option<Aol<Ty>>>, usize)> = vec![(HashMap::new(), 0)];
-        let (mut cur, mut frame) = (ty, 0);
+        let mut frames: Vec<(HashMap<StrId, Option<Written>>, usize)> = vec![(HashMap::new(), 0)];
+        let (mut cur, mut frame) = (ty.into(), 0);
         for _ in 0..UNFOLD_LIMIT {
-            let mut head = cur;
-            let mut args = Vec::new();
-            while let Ty::App(h, a) = self.tnode(head) {
-                args.push(*a);
-                head = *h;
-            }
-            args.reverse();
-            let name = match self.tnode(head) {
-                Ty::Con { name, .. } | Ty::Var(name) => *name,
+            let (head, args) = self.written_spine(cur);
+            let name = match self.shape(head) {
+                Shape::Con { name, .. } | Shape::Var(name) => name,
                 _ => return None,
             };
             if let Some(&arg) = frames[frame].0.get(&name) {
@@ -61,7 +56,7 @@ impl<'a> Checker<'a> {
             let mut given = args.into_iter();
             let bound = params.iter().map(|p| (*p, given.next())).collect();
             frames.push((bound, frame));
-            (cur, frame) = (body, frames.len() - 1);
+            (cur, frame) = (body.into(), frames.len() - 1);
         }
         None
     }

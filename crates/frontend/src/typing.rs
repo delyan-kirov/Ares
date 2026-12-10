@@ -2309,7 +2309,7 @@ fn free_globals(
             }
         }
         Expr::Ascribe { expr, .. } => free_globals(ast, *expr, globals, bound, out),
-        Expr::Type(_) => {}
+        Expr::Arrow { .. } | Expr::RecordType { .. } => {}
     }
 }
 

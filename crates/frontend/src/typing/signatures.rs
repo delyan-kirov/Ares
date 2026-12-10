@@ -13,7 +13,6 @@
 
 use super::*;
 use super::unify::levels::ParamLevel;
-use crate::parser::data::RecField;
 
 // ## Binding type variables
 
@@ -53,8 +52,7 @@ impl From<Aol<Ty>> for Written {
     }
 }
 
-/// What a written type is, with its parts still written. An arrow and a
-/// record type are type syntax only: an expression spells them `Expr::Type`.
+/// What a written type is, with its parts still written.
 pub(super) enum Shape {
     Con { module: Option<StrId>, name: StrId },
     Var(StrId),
@@ -64,27 +62,15 @@ pub(super) enum Shape {
     Sized { size: Written, elem: Written },
     App(Written, Written),
     MetaE(Aol<Expr>),
-    Arrow { binder: Option<StrId>, from: Aol<Ty>, effect: Option<EffectRow>, to: Aol<Ty> },
+    Arrow { binder: Option<StrId>, from: Written, effect: Option<EffectRow>, to: Written },
     Unit,
     Tuple(Vec<Written>),
     /// An expression no other shape spells: a proposition, `_`, or a value.
     Term(Aol<Expr>),
-    Record { fields: Slice<RecField>, tail: Option<StrId> },
+    Record { fields: Vec<(StrId, Written)>, tail: Option<StrId> },
 }
 
 impl<'a> Checker<'a> {
-    /// `at` with an expression that is a type written as one (`Expr::Type`)
-    /// read as that type syntax.
-    pub(super) fn written(&self, at: Written) -> Written {
-        match at {
-            Written::Expr(e) => match *self.node(e) {
-                Expr::Type(t) => Written::Ty(t),
-                _ => at,
-            },
-            Written::Ty(_) => at,
-        }
-    }
-
     pub(super) fn written_span(&self, at: Written) -> Option<Span> {
         match at {
             Written::Ty(t) => self.ast.ty_span(t),
@@ -109,12 +95,15 @@ impl<'a> Checker<'a> {
                     Ty::App(h, a) => Shape::App((*h).into(), (*a).into()),
                     Ty::MetaE(e) => Shape::MetaE(*e),
                     Ty::Arrow { binder, from, effect, to } => {
-                        Shape::Arrow { binder: *binder, from: *from, effect: effect.clone(), to: *to }
+                        Shape::Arrow { binder: *binder, from: (*from).into(), effect: effect.clone(), to: (*to).into() }
                     }
                     Ty::Unit => Shape::Unit,
                     Ty::Tuple(items) => Shape::Tuple(self.ast.slice(*items).iter().map(|&t| t.into()).collect()),
                     Ty::Term(e) => Shape::Term(*e),
-                    Ty::Record { fields, tail } => Shape::Record { fields: *fields, tail: *tail },
+                    Ty::Record { fields, tail } => Shape::Record {
+                        fields: self.ast.slice(*fields).iter().map(|f| (f.name, f.ty.into())).collect(),
+                        tail: *tail,
+                    },
                 };
             }
             Written::Expr(e) => e,
@@ -124,7 +113,13 @@ impl<'a> Checker<'a> {
         }
         let is_tensor = |c: &Self, h: Aol<Expr>| matches!(c.node(h), Expr::Var { module: None, name } if name.as_str() == "@Tensor");
         match *self.node(e) {
-            Expr::Type(t) => self.shape(Written::Ty(t)),
+            Expr::Arrow { binder, from, ref effect, to } => {
+                Shape::Arrow { binder, from: Written::Expr(from), effect: effect.clone(), to: Written::Expr(to) }
+            }
+            Expr::RecordType { fields, tail } => Shape::Record {
+                fields: self.ast.slice(fields).iter().map(|f| (f.name, Written::Expr(f.ty))).collect(),
+                tail,
+            },
             Expr::Var { module: None, name } if name.as_str() == "_" || name.as_str() == "@Tensor" => Shape::Term(e),
             Expr::Var { module: None, name } if name.as_str().starts_with(|c: char| c.is_ascii_lowercase()) => Shape::Var(name),
             Expr::Var { module, name } => Shape::Con { module, name },
@@ -245,9 +240,9 @@ impl<'a> Checker<'a> {
     /// A fresh type variable ranging over the universe `universe` (`@Type`,
     /// `@Type n` or `@Type u` for a level `tvars` binds).
     /// See Note [Level constraints].
-    pub(super) fn leveled_var(&mut self, universe: Aol<Ty>, tvars: &HashMap<StrId, Type>) -> Type {
+    pub(super) fn leveled_var(&mut self, universe: impl Into<Written>, tvars: &HashMap<StrId, Type>) -> Type {
         let t = self.unifier.fresh();
-        let u = self.ty_of_ast(universe, &mut tvars.clone());
+        let u = self.elaborate(universe.into(), &mut tvars.clone());
         if let Some(l) = self.unifier.types.universe_level(self.unifier.resolve(u)) {
             self.unifier.set_var_level(t, l);
         }
@@ -300,11 +295,12 @@ impl<'a> Checker<'a> {
     /// Elaborate `ty` reporting the names nothing binds: `sig` is the
     /// signature it is, whose `&` the fix extends, or `None` for an
     /// annotation inside a body.
-    pub(super) fn ty_reporting(&mut self, ty: Aol<Ty>, tvars: &mut HashMap<StrId, Type>, sig: Option<Aol<Ty>>) -> Type {
+    pub(super) fn ty_reporting(&mut self, ty: impl Into<Written>, tvars: &mut HashMap<StrId, Type>, sig: Option<Aol<Ty>>) -> Type {
+        let ty = ty.into();
         let saved = std::mem::replace(&mut self.free_names, FreeNames::Report);
         let (ctx, t) = match sig {
-            Some(s) if s == ty => self.sig_and_ctx(s, tvars),
-            _ => (None, self.ty_of_ast(ty, tvars)),
+            Some(s) if Written::Ty(s) == ty => self.sig_and_ctx(s, tvars),
+            _ => (None, self.elaborate(ty, tvars)),
         };
         self.free_names = saved;
         if let Some(ctx) = ctx {
@@ -1074,7 +1070,6 @@ impl<'a> Checker<'a> {
     /// Elaborate a tensor size: a `Nat` literal, or a (Nat-kinded) size variable
     /// bound by name in `tvars` so `@Tensor n T -> @Tensor n U` shares the one size.
     pub(super) fn size_ty_of_ast(&mut self, ty: Written, tvars: &mut HashMap<StrId, Type>) -> Type {
-        let ty = self.written(ty);
         let span = self.written_span(ty);
         if !self.unfolding.is_empty() {
             return self.const_size_of_ast(ty, span, tvars);
@@ -1204,13 +1199,17 @@ impl<'a> Checker<'a> {
 
     /// `(x: A) -> B` whose result names `x`: a dependent function type, which
     /// needs the elaborator of #406. Until then `x` in `B` is a type variable.
-    fn dependent_arrow(&mut self, arrow: Aol<Ty>, binder: StrId, to: Aol<Ty>) {
-        let Some(at) = self.ast.ty_mention(to, binder) else { return };
+    fn dependent_arrow(&mut self, arrow: Written, binder: StrId, to: Written) {
+        let Some(at) = self.written_mention(to, binder) else { return };
         if self.unknown_type.is_some() {
             return;
         }
-        let name_span = self.ast.binder_spans.get(arrow).copied().unwrap_or(Span::at(0));
-        let span = self.ast.ty_span(at).unwrap_or(name_span);
+        let name_span = match arrow {
+            Written::Ty(t) => self.ast.binder_spans.get(t),
+            Written::Expr(e) => self.ast.arrow_binder_spans.get(e),
+        };
+        let name_span = name_span.copied().unwrap_or(Span::at(0));
+        let span = self.written_span(at).unwrap_or(name_span);
         self.unknown_type = Some(
             diag!(
                 Code::UnexpectedToken, span, 0,
@@ -1221,6 +1220,37 @@ impl<'a> Checker<'a> {
             )
             .with_label(name_span, "the parameter"),
         );
+    }
+
+    /// The first place `at` names the type variable `name`. A term is not
+    /// looked into.
+    fn written_mention(&self, at: Written, name: StrId) -> Option<Written> {
+        let row_mentions = |row: &Option<EffectRow>| row.as_ref().is_some_and(|row| row.tail == Some(name));
+        match self.shape(at) {
+            Shape::Var(v) if v == name => Some(at),
+            Shape::Var(_) | Shape::Con { .. } | Shape::Nat(_) | Shape::Unit | Shape::MetaE(_) | Shape::Term(_) => None,
+            Shape::SizeAdd(a, b) | Shape::SizeMul(a, b) | Shape::App(a, b) | Shape::Sized { size: a, elem: b } => {
+                self.written_mention(a, name).or_else(|| self.written_mention(b, name))
+            }
+            Shape::Arrow { from, effect, to, .. } => {
+                if row_mentions(&effect) {
+                    return Some(at);
+                }
+                let args: Vec<Aol<Ty>> = effect.as_ref().map_or_else(Vec::new, |row| {
+                    self.ast.slice(row.entries).iter().flat_map(|e| self.ast.slice(e.args).to_vec()).collect()
+                });
+                self.written_mention(from, name)
+                    .or_else(|| self.written_mention(to, name))
+                    .or_else(|| args.into_iter().find_map(|a| self.written_mention(a.into(), name)))
+            }
+            Shape::Tuple(items) => items.into_iter().find_map(|t| self.written_mention(t, name)),
+            Shape::Record { fields, tail } => {
+                if tail == Some(name) {
+                    return Some(at);
+                }
+                fields.into_iter().find_map(|(_, t)| self.written_mention(t, name))
+            }
+        }
     }
 
     pub(super) fn con_of_ast(&mut self, ty: Written) -> Type {
@@ -1303,7 +1333,6 @@ impl<'a> Checker<'a> {
 
     /// Elaborate a written type: type syntax, or an expression read as one.
     pub(super) fn elaborate(&mut self, ty: Written, tvars: &mut HashMap<StrId, Type>) -> Type {
-        let ty = self.written(ty);
         let span = self.written_span(ty);
         // A local `let` of a type, or of a boolean, is what it binds.
         // Rule [Frontend-Let-Transparent]
@@ -1444,7 +1473,6 @@ impl<'a> Checker<'a> {
                 self.unifier.fresh()
             }
             Shape::Arrow { from, effect, to, binder } => {
-                let Written::Ty(ty) = ty else { unreachable!("an arrow is type syntax") };
                 // `(t: @Type) -> B` and `(n: @Nat) -> B`: `B` may name the
                 // parameter, whose argument fixes it at each call.
                 let singleton = match (binder, self.kind_of_ast(from)) {
@@ -1468,16 +1496,16 @@ impl<'a> Checker<'a> {
                 // An unannotated arrow is pure.
                 let eff = match effect {
                     Some(row) => {
-                        let foreign = self.foreign_tys.contains(&ty);
+                        let foreign = self.is_foreign(ty);
                         self.row_of_ast(row.entries, row.tail, row.tail_span, foreign, tvars)
                     }
                     None => self.unifier.types.row_empty(),
                 };
                 let f = match singleton {
                     Some(s) => s,
-                    None => self.ty_of_ast(from, tvars),
+                    None => self.elaborate(from, tvars),
                 };
-                let t = self.ty_of_ast(to, tvars);
+                let t = self.elaborate(to, tvars);
                 self.unifier.types.arrow_eff(f, t, eff)
             }
             Shape::Unit => self.unifier.types.con(ty::UNIT),
@@ -1494,11 +1522,10 @@ impl<'a> Checker<'a> {
                     Some(tvar) => self.free_name(tvar, span, tvars, ParamKind::Row),
                     None => self.unifier.types.row_empty(),
                 };
-                let decls: Vec<_> = self.ast.slice(fields).to_vec();
                 let mut row = rest;
-                for f in decls.iter().rev() {
-                    let fty = self.ty_of_ast(f.ty, tvars);
-                    row = self.unifier.types.row_field(f.name, fty, row);
+                for &(name, written) in fields.iter().rev() {
+                    let fty = self.elaborate(written, tvars);
+                    row = self.unifier.types.row_field(name, fty, row);
                 }
                 self.unifier.types.record(row)
             }
