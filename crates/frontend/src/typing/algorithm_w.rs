@@ -955,8 +955,7 @@ impl<'a> Checker<'a> {
                     "<|" if self.is_lambda(lhs) => return self.infer_applied_lambda(lhs, rhs),
                     // A proposition where a value stands is a type, erased.
                     "~" => {
-                        let tvars = self.scoped_tvars.clone();
-                        let prop = self.proposition_of(e, &tvars)?;
+                        let prop = self.proposition_in_body(e)?;
                         self.type_terms.insert(e);
                         return Ok(self.universe_holding(prop));
                     }

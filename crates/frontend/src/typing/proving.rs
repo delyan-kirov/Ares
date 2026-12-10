@@ -9,7 +9,7 @@
 //! and [`Checker::arm_facts`] (what a branch establishes),
 //! [`Checker::hypotheses_in_scope`].
 
-use super::propositions::Static;
+use super::propositions::Sorted;
 use super::*;
 use crate::parser::data::Arm;
 use crate::typing::types::BoolOp;
@@ -85,14 +85,14 @@ impl<'a> Checker<'a> {
 
     /// The value `e` has for the checker, when it evaluates it: a size or a
     /// boolean built from the sizes in scope.
-    fn static_value(&mut self, e: Aol<Expr>) -> Option<Static> {
+    fn static_value(&mut self, e: Aol<Expr>) -> Option<Sorted> {
         if !self.is_static_value(e) {
             return None;
         }
         let tvars = self.scoped_tvars.clone();
         let save = self.unifier.save();
-        match self.static_of(e, &tvars, &[]) {
-            Ok(s @ (Static::Size(_) | Static::Bool(_))) => Some(s),
+        match self.elaborate_sorted(e, &tvars) {
+            Ok(s @ (Sorted::Size(_) | Sorted::Bool(_))) => Some(s),
             _ => {
                 self.unifier.restore(save);
                 None
@@ -104,7 +104,7 @@ impl<'a> Checker<'a> {
     /// establishes, `cond ~ value`.
     // Rule [Frontend-Branch-Hypothesis]
     pub(super) fn branch_fact(&mut self, cond: Aol<Expr>, value: bool) -> Option<Type> {
-        let Some(Static::Bool(b)) = self.static_value(cond) else { return None };
+        let Some(Sorted::Bool(b)) = self.static_value(cond) else { return None };
         let v = self.unifier.types.bool_lit(value);
         Some(self.unifier.types.prop_eq(b, v))
     }
@@ -184,10 +184,10 @@ impl<'a> Checker<'a> {
 
     /// The value a literal pattern `p` stands for, matched against `s`: a
     /// number against a size, `.True`/`.False` against a boolean.
-    fn literal_of(&self, p: Aol<Pattern>, s: Static) -> Option<Type> {
+    fn literal_of(&self, p: Aol<Pattern>, s: Sorted) -> Option<Type> {
         match (self.pnode(p), s) {
-            (&Pattern::Int(k), Static::Size(_)) if k >= 0 => Some(self.unifier.types.nat(k as u64)),
-            (&Pattern::Variant { tag, fields, .. }, Static::Bool(_)) if self.ast.slice(fields).is_empty() => match tag.as_str() {
+            (&Pattern::Int(k), Sorted::Size(_)) if k >= 0 => Some(self.unifier.types.nat(k as u64)),
+            (&Pattern::Variant { tag, fields, .. }, Sorted::Bool(_)) if self.ast.slice(fields).is_empty() => match tag.as_str() {
                 "True" => Some(self.unifier.types.bool_lit(true)),
                 "False" => Some(self.unifier.types.bool_lit(false)),
                 _ => None,
@@ -197,10 +197,10 @@ impl<'a> Checker<'a> {
     }
 
     /// The fact that `s` is not `k`.
-    fn differs(&self, s: Static, k: Type) -> Type {
+    fn differs(&self, s: Sorted, k: Type) -> Type {
         let types = &self.unifier.types;
         let (b, v) = match s {
-            Static::Bool(b) => (b, types.bool_op(BoolOp::Not, &[k])),
+            Sorted::Bool(b) => (b, types.bool_op(BoolOp::Not, &[k])),
             _ => (types.bool_op(BoolOp::Eq, &[s.ty(), k]), types.bool_lit(false)),
         };
         types.prop_eq(b, v)
