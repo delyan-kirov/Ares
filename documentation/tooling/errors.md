@@ -238,6 +238,22 @@ Add an arm for it, or a catch-all `| _ => ...`. A refutable pattern in a `let`
 or a lambda parameter is reported here too: match it instead, which can handle
 every case: `e |> \ | pat => ... | _ => ...`.
 
+## NON_POSITIVE_TYPE
+
+A declared type occurs in its own fields other than strictly positively: to
+the left of an arrow (`Bad = Mk: { Bad -> Bad }`), in the effects of a
+computation (an effect whose operation mentions the type), under a type that
+does not hold its parameter strictly positively (a struct of a function taking
+its parameter), in a proposition, in an index of a family, or in an argument
+of its own recursive occurrence. Types and effects that mention each other are
+one block, and an occurrence of any of them counts. Such a type would let a
+program loop without recursion, and the kernel would prove anything with it.
+
+Make the occurrence positive: take the argument's type as a parameter of the
+type, hold the data a function would compute in place of the function, or keep
+the type out of the effect and return it as the computation's result. See the
+language reference, 6.6.
+
 ## UNREACHABLE_ARM
 
 A match arm can never be chosen, because earlier arms already match every value

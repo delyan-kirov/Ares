@@ -1,0 +1,6 @@
+$ @mod MAIN
+
+# An imported type's parameter is looked at as this module's are.
+$ @import SINK
+
+$ Node : @Type = @struct out: Sink Node, kids: List Node  #~ error[NON_POSITIVE_TYPE]: `Node` occurs under `Sink` in its own declaration

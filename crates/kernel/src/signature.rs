@@ -238,11 +238,27 @@ pub struct Signature {
     /// global may take a prelude global's name, which then names it.
     prelude: GlobalId,
     builtins: Option<Builtins>,
+    /// For each postulated effect label, the names of the declared types its
+    /// operations reach. See Note [Computations are strictly positive].
+    label_reach: HashMap<GlobalId, Rc<[Name]>>,
 }
 
 impl Signature {
     pub fn new() -> Signature {
         Signature::default()
+    }
+
+    /// Record that the operations of the effect label `label` reach the
+    /// declared types `names`, so a row naming it mentions them.
+    /// See Note [Computations are strictly positive].
+    pub fn set_label_reach(&mut self, label: GlobalId, names: Vec<Name>) {
+        self.label_reach.insert(label, names.into());
+    }
+
+    /// The declared types the operations of the effect label `label` reach,
+    /// none when no reach is recorded.
+    pub fn label_reach(&self, label: GlobalId) -> &[Name] {
+        self.label_reach.get(&label).map_or(&[], |r| r)
     }
 
     pub fn global(&self, id: GlobalId) -> &Global {

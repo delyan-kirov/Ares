@@ -176,6 +176,7 @@ pub const ALL_CODES: &[Code] = &[
     Code::MetaWarning,
     Code::IntLiteralRange,
     Code::NonExhaustiveMatch,
+    Code::NonPositiveType,
     Code::UnreachableArm,
     Code::RuntimeFault,
     Code::ExpansionLimit,

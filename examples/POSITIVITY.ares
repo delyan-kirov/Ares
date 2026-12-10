@@ -1,0 +1,43 @@
+$ @mod POSITIVITY
+
+# A declared type occurs in its own fields only strictly positively: as a
+# field, as what a function or a computation returns, or nested in a type that
+# holds its parameter so (#569). Each type here is one the check accepts.
+
+# Nested through a declared container, and through a builtin one.
+$ Rose : (a: @Type) -> @Type = @union Node: { a, List (Rose a) }
+$ Json : @Type = @union
+    Num: @Int,
+    Arr: @Vec Json,
+    Obj: List { @Str, Json },
+    Maybe: Opt (List Json),
+
+# Declared through each other: one block.
+$ Expr : @Type = @union Lit: @Int, Block: { List Stmt, Expr }
+$ Stmt : @Type = @union Eval: Expr, Repeat: { @Int, {} -> Stmt }
+
+# Infinitely branching, and in a record of fields.
+$ Tree : @Type = @struct label: @Int, child: @Int -> Opt Tree, pair: { @Int, Opt Tree }
+
+# A location holds no value of its parameter, which types the store at its
+# address, so a type may hold a location of itself anywhere: a linked list in
+# transactional memory.
+$ Node : @Type = @struct value: @Int, next: @TVar (Opt Node)
+
+# What a computation returns: finished, or paused with the rest of the work.
+$ Tick : @Effect = tick : @Int -> {}
+$ Step : (e: @Row) -> @Type = @union Done: @Int, More: { {} -> <e> Step e }
+$ Ticks : @Type = @union Stop: {}, Next: { @Int -> <Tick> Ticks }
+
+$ size : Rose @Int -> @Int = \r => r |> \ | Rose.Node.{ _, kids } => 1 + sum_sizes kids
+$ sum_sizes : List (Rose @Int) -> @Int = \l => l |> \ | List.Cons.{ h, t } => size h + sum_sizes t | _ => 0
+
+$ count : &{ e: @Row } -> Step e -> <e> @Int = \s => s |> \ | Step.Done.{ n } => n | Step.More.{ k } => count (k {})
+
+$ countdown : &{ e: @Row } -> @Int -> Step e = \n => if n == 0 => Step.Done.{ 0 } else Step.More.{ \_ => countdown (n - 1) }
+
+$ test : @Int =
+    let tree = Rose.Node.{ 1, [Rose.Node.{ 2, [] }, Rose.Node.{ 3, [] }] } in
+    if size tree == 3 && count (countdown 4) == 0 => 0 else 1
+
+$ !assert (test == 0) "POSITIVITY: a check failed"

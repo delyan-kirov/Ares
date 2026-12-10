@@ -1,0 +1,6 @@
+$ @mod NON_POSITIVE_TYPE_MUTUAL
+
+# `A` and `B` are declared through each other, so `B` left of an arrow in `A`
+# is `A` left of an arrow.
+$ A : @Type = @union Mk: { B -> @Int }, End: {}  #~ error[NON_POSITIVE_TYPE]: `B` occurs to the left of an arrow in the declaration of `A`
+$ B : @Type = @union Wrap: A

@@ -1351,6 +1351,61 @@ argument is evaluated at the call, as any argument is. `List.Cons.{ n, from (n
 + 1) }` suspends the tail; `cons n (from (n + 1))` does not, because `from (n +
 1)` is an argument to `cons`.
 
+## 6.6 Recursive occurrences are strictly positive
+A type may occur in its own fields only where a value of it is built, never
+where one is taken: strictly positively. A type that takes itself,
+`Bad = Mk: { Bad -> Bad }`, would let a function loop without recursion, and
+the kernel, which reads programs as proofs, would prove anything with it. So
+the checker refuses it (`NON_POSITIVE_TYPE`):
+
+```ares-fragment
+$ Bad : @Type = @union Mk: { Bad -> Bad }
+# error[NON_POSITIVE_TYPE]: `Bad` occurs to the left of an arrow in its own declaration
+```
+
+Types and effects that mention each other are one block, and an occurrence of
+any member counts as an occurrence of all. A member of the block may occur:
+
+- as a field, or in a tuple or a record of fields;
+- as what a function returns, `A -> D`, when `A` does not mention the block;
+- as what a computation returns, `A -> <r> D`, when neither `A` nor the row `r`
+  mentions the block. An effect whose operation mentions `D`, directly or
+  through another declared type, could hand one to the computation, so naming
+  it in `r`, or passing `D` to an effect there, is refused;
+- as an argument of a type that holds that parameter strictly positively: a
+  declared type whose fields hold it so (`List`, `Opt`, `Result`, a tree), or a
+  builtin container. An index of a family is never such a position, and the
+  arguments of a recursive occurrence do not mention the block.
+
+```ares
+$ Rose : (a: @Type) -> @Type = @union Node: { a, List (Rose a) }
+$ Json : @Type = @union Num: @Int, Arr: @Vec Json, Obj: List { @Str, Json }
+$ Expr : @Type = @union Lit: @Int, Block: { List Stmt, Expr }
+$ Stmt : @Type = @union Eval: Expr, Loop: { Expr, {} -> Stmt }
+$ Step : (e: @Row) -> @Type = @union Done: {}, More: { @Int -> <e> Step e }
+```
+
+The builtin formers that take a type:
+
+| Former | Holds its type parameter | Why |
+|---|---|---|
+| `@Vec a` | strictly positively | a container |
+| `@Tensor n a` | strictly positively | a container of `n` elements |
+| `@Future a` | strictly positively | a value still being computed |
+| `@Chan a` | not at all, so `a` may mention the type anywhere | a location: `a` types the store at its address |
+| `@TVar a` | not at all, so `a` may mention the type anywhere | a location: `a` types the store at its address |
+
+A location is read and written only through the operations of `<STM>` and
+`<Async>`, so to pure code it is an address that holds no value of its
+parameter, and a type may hold a location of itself anywhere, as a linked list
+in transactional memory does: `Node = @struct value: @Int, next: @TVar (Opt Node)`.
+
+The other builtins (`@Int`, `@Str`, `@Ptr`, `@Array`, ...) take no type, and a
+C-layout `@struct @extern` is checked as any struct. A type variable applied to
+arguments, or a proposition, shows no fields, so the block may not occur under
+one. There is no separate codata: an unbounded structure is a recursive type
+with lazy slots (6.5), or one holding `{} -> D`, and both are positive.
+
 ---
 
 # 7. Functions

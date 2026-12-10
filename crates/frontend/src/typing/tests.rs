@@ -1674,6 +1674,44 @@ fn an_effectful_arrow_lives_with_its_effects() {
     blocked(&format!("{run}{st}$ c : @Int = run &{{.l = St (@Type 1)}} (\\_ => 0)\n"));
 }
 
+// Test [Frontend-Positivity]
+#[test]
+fn a_declared_type_occurs_in_its_fields_strictly_positively() {
+    let applies = |src: &str| assert_eq!(errors(&format!("$ @mod T\n{src}")), "", "{src}");
+    let blocked = |src: &str, want: &str| {
+        let e = errors(&format!("$ @mod T\n{src}"));
+        assert!(e.contains("NON_POSITIVE_TYPE") && e.contains(want), "{src}: got {e:?}");
+    };
+    // A field, the result of a function or a computation, a tuple, a record.
+    applies("$ R : @Type = @struct a: R, b: @Int -> R, c: { @Int, R }, d: { x: R }, e: {} -> <@IO> R,\n");
+    applies("$ S : (e: @Row) -> @Type = @union Done: {}, More: { @Int -> <e> S e },\n");
+    blocked("$ Bad : @Type = @union Mk: { Bad -> Bad },\n", "`Bad` occurs to the left of an arrow");
+    blocked("$ Bad : @Type = @struct f: (Bad -> @Int) -> @Int,\n", "to the left of an arrow");
+    // Nested through a type that holds its parameter positively, found as a
+    // greatest fixpoint over that type's own recursion.
+    applies("$ L : (a: @Type) -> @Type = @union N: {}, C: { a, L a },\n$ Rose : @Type = @union Node: L Rose,\n");
+    applies("$ V : @Type = @union Mk: { @Vec V, @Tensor 2 V, @Future V }, End: {},\n");
+    blocked("$ P : (a: @Type) -> @Type = @struct f: a -> {},\n$ T : @Type = @union Mk: P (P T), End: {},\n", "occurs under `P`");
+    // A location's parameter types the store, not the value: held anywhere.
+    applies("$ Node : @Type = @struct value: @Int, next: @TVar (Opt Node), inbox: @Chan Node,\n");
+    applies("$ C : @Type = @struct f: @TVar C -> @Int, g: @TVar (C -> @Int),\n");
+    blocked("$ T : @Type = @union Mk: { T ~ T }, End: {},\n", "occurs in a proposition");
+    // An effect whose operation reaches the type through another declaration.
+    blocked(
+        "$ S : @Type = @union P: { Bool -> <Ui> S }, D: {},\n$ M : @Type = @struct s: S,\n$ Ui : @Effect = get : {} -> M,\n",
+        "`Ui` occurs in the effects",
+    );
+    // Through each other, and through an effect whose operation mentions the type.
+    blocked("$ A : @Type = @union Mk: { B -> @Int }, End: {},\n$ B : @Type = @union W: A,\n", "`B` occurs to the left of an arrow in the declaration of `A`");
+    blocked("$ G : @Effect = get : {} -> T,\n$ T : @Type = @union Mk: { {} -> <G> T }, End: {},\n", "`G` occurs in the effects");
+    blocked("$ St : (s: @Type) -> @Effect = get : {} -> s,\n$ T : @Type = @union Mk: { {} -> <St T> T }, End: {},\n", "in the effects");
+    // Not in an index, nor in an argument of its own occurrence.
+    blocked("$ E : @Type -> @Type = @union I: { @Int } -> E @Int,\n$ T : @Type = @union Mk: E T, End: {},\n", "in an index of `E`");
+    blocked("$ B : (a: @Type) -> @Type = @union L: {}, F: { a, B (B a) },\n", "in an argument of `B`");
+    // A non-uniform occurrence is still strictly positive.
+    applies("$ N : (a: @Type) -> @Type = @union L: {}, F: { a, N { a, a } },\n");
+}
+
 // Test [Frontend-Effect-Label-Var]
 #[test]
 fn an_effect_variable_is_one_effect_solved_only_when_unique() {

@@ -1,0 +1,4 @@
+$ @mod NON_POSITIVE_TYPE_DEEP
+
+# Left of an arrow at any depth: `T` is what a function's argument takes.
+$ T : @Type = @struct run: (T -> @Int) -> @Int  #~ error[NON_POSITIVE_TYPE]: `T` occurs to the left of an arrow in its own declaration

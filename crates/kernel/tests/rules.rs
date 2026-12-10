@@ -29,6 +29,13 @@ $ parity : Parity -> Bool = \q => @qelim (\_ => Bool) even (\x y e => e) q
 /// `Comp` renamed to the elaborator's effect formers `@Eff` and `@Comp`,
 /// which a script cannot name.
 fn check(src: &str) -> utilities::Result<Signature> {
+    check_reaching(src, &[])
+}
+
+/// `check`, with each label of `reach` recorded, once declared, as reaching
+/// the declared types named beside it, as the elaborator records an effect's
+/// operations.
+fn check_reaching(src: &str, reach: &[(&str, &[&str])]) -> utilities::Result<Signature> {
     let mut items = parse_script(src)?;
     for item in &mut items {
         item.name = effect_former(&item.name);
@@ -53,6 +60,11 @@ fn check(src: &str) -> utilities::Result<Signature> {
             end += 1;
         }
         checked.check_block(&items[i..end])?;
+        for item in &items[i..end] {
+            if let Some((label, names)) = reach.iter().find(|(l, _)| **l == *item.name) {
+                checked.set_label_reach(label, names.iter().map(|n| Name::from(*n)).collect());
+            }
+        }
         i = end;
     }
     Ok(checked.finish())
@@ -575,6 +587,17 @@ $ one : Nat = head Row.Empty (Pull.More.{ Nat.Succ.{ Nat.Zero }, \_ => Pull.Done
     for src in refused {
         blocked(&format!("{effects}{src}"), "may only occur as the result of a field's type or of a computation");
     }
+    // A label whose operations reach the type: the launcher's `Scan` once
+    // resumed in `Ui`, whose `model` returns the `Model` that holds a `Scan`.
+    // The row's term does not mention `Scan`; the label's recorded reach does.
+    let scan = "$ Ui : Label = @axiom\n$ Scan : @Type 1 = @union Done: {}, Paused: {k: Bool -> Comp &{.u = 0} (Row.Extend.{ Ui, Row.Empty }) Scan}\n";
+    let all = format!("{PRELUDE}{effects}{scan}");
+    match check_reaching(&all, &[("Ui", &["Scan", "Model"])]) {
+        Ok(_) => panic!("accepted a row whose label reaches the type"),
+        Err(e) => assert!(e.render(&all, "RULE.ares").contains("of a computation whose effects do not mention it")),
+    }
+    let sig = check_reaching(&all, &[("Ui", &["Model"])]).unwrap_or_else(|e| panic!("rejected:\n{}", e.render(&all, "RULE.ares")));
+    kernel::recheck(&sig).unwrap_or_else(|e| panic!("does not re-check: {e}"));
 }
 
 // Test [Effect-Postulates]

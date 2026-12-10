@@ -145,6 +145,39 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
     elab.report
 }
 
+/// The unqualified type and effect names written in `t`, its rows' labels
+/// included.
+fn ty_names(ast: &Ast, t: Aol<Ty>, out: &mut Vec<StrId>) {
+    match ast.ty(t) {
+        Ty::Con { module: None, name } => out.push(*name),
+        Ty::SizeAdd(a, b) | Ty::SizeMul(a, b) | Ty::App(a, b) | Ty::Sized { size: a, elem: b } => {
+            ty_names(ast, *a, out);
+            ty_names(ast, *b, out);
+        }
+        Ty::Arrow { from, effect, to, .. } => {
+            ty_names(ast, *from, out);
+            ty_names(ast, *to, out);
+            for e in effect.iter().flat_map(|r| ast.slice(r.entries)) {
+                out.push(e.name);
+                for a in ast.slice(e.args) {
+                    ty_names(ast, *a, out);
+                }
+            }
+        }
+        Ty::Tuple(items) => {
+            for i in ast.slice(*items) {
+                ty_names(ast, *i, out);
+            }
+        }
+        Ty::Record { fields, .. } => {
+            for f in ast.slice(*fields) {
+                ty_names(ast, f.ty, out);
+            }
+        }
+        Ty::Con { .. } | Ty::Var(_) | Ty::Nat(_) | Ty::MetaE(_) | Ty::Unit | Ty::Term(_) => {}
+    }
+}
+
 fn item_name(item: &AstItem) -> Option<StrId> {
     match item {
         AstItem::Def { name, .. }
@@ -1277,7 +1310,56 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let level_params = levels.into_iter().map(|l| (l, span)).collect();
         let item = Item { name: name.clone(), span, level_params, ty, body: ItemBody::Axiom };
         self.emit(item).map_err(|d| self.type_rejected(key, d))?;
+        let reach = self.effect_reach(key);
+        self.items.set_label_reach(&name, reach);
         Ok(name)
+    }
+
+    /// The declared types of effect `key`'s module, by kernel name, that its
+    /// operations reach through the module's declarations: a row that names
+    /// the effect may hand any of them to a computation. A type of another
+    /// module cannot reach back into this one, so the walk stays in it.
+    /// See Note [Computations are strictly positive].
+    fn effect_reach(&self, key: Key) -> Vec<Name> {
+        let module = key.0;
+        let mut seen: Vec<StrId> = vec![key.1];
+        let mut reach = Vec::new();
+        let mut todo: Vec<Aol<Ty>> = match self.index.get(&key) {
+            Some((_, AstItem::Effect { ops, .. }, _)) => self.ast().slice(*ops).iter().map(|op| op.ty).collect(),
+            _ => Vec::new(),
+        };
+        while let Some(t) = todo.pop() {
+            let mut names = Vec::new();
+            ty_names(self.ast(), t, &mut names);
+            for n in names {
+                if seen.contains(&n) {
+                    continue;
+                }
+                seen.push(n);
+                let Some((_, item, _)) = self.index.get(&(module, n)) else { continue };
+                let ast = self.ast();
+                match item {
+                    AstItem::Struct { fields, .. } => {
+                        reach.push(Self::kernel_name((module, n)));
+                        todo.extend(ast.slice(*fields).iter().map(|f| f.ty));
+                    }
+                    AstItem::Union { variants, .. } => {
+                        reach.push(Self::kernel_name((module, n)));
+                        for v in ast.slice(*variants) {
+                            match &v.payload {
+                                Payload::None => {}
+                                Payload::Bare(t) => todo.push(*t),
+                                Payload::Fields(fs) => todo.extend(ast.slice(*fs).iter().map(|f| f.ty)),
+                            }
+                        }
+                    }
+                    AstItem::Effect { ops, .. } => todo.extend(ast.slice(*ops).iter().map(|op| op.ty)),
+                    AstItem::Alias { ty, .. } => todo.push(*ty),
+                    _ => {}
+                }
+            }
+        }
+        reach
     }
 
     /// `@Unit`, the type of `{}`, defined the first time it is needed.

@@ -1,0 +1,5 @@
+$ @mod NON_POSITIVE_TYPE_NESTED
+
+# `Pred` takes its parameter, so nesting `T` in it puts `T` left of an arrow.
+$ Pred : (a: @Type) -> @Type = @struct test: a -> Bool
+$ T : @Type = @union Mk: Pred T, Done: {}  #~ error[NON_POSITIVE_TYPE]: `T` occurs under `Pred` in its own declaration
