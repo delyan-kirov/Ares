@@ -237,7 +237,9 @@ decided:
   as another type its `@IIntLit`, `@IStrLit` or `@IRealLit`. The
   instance's own type fields are read off the type the literal builds,
   its interface's last parameter. An interpolated string is the reading
-  the checker chose for it.
+  the checker chose for it. A string the checker built as `@Code`, a
+  quotation, is what its instance builds marked as written in its module,
+  `@quote "M" code`, as the desugarer marks it; `@quote` is an extern.
 - A record is the nested pairs its row computes to. A record row is data,
   `@Fields.Empty` or `@Fields.Extend.{ l, t, r }` with each field name a
   postulated `@Field`, and `@Rec (Extend l t r)` is `{@Slot l t, @Rec r}`,
@@ -288,8 +290,7 @@ decided:
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (tensor
-builtins, patterns and slices; literals
-built through an interface at compile time; proofs of `&` propositions,
+builtins, patterns and slices; proofs of `&` propositions,
 #540). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form

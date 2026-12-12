@@ -2565,7 +2565,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let span = self.expr_span(e);
         let resolved = self.comp.resolved;
         match self.ast().expr(e) {
-            Expr::Int(_) | Expr::Str(_) | Expr::Real(_) if resolved.literal_hooks.contains_key(&e) && !resolved.quotations.contains(&e) => {
+            Expr::Int(_) | Expr::Str(_) | Expr::Real(_) if resolved.literal_hooks.contains_key(&e) => {
                 let f = self.hook(e, scope, span)?.expect("a literal hook");
                 let payload = match self.ast().expr(e) {
                     Expr::Int(n) if *n < 0 => raw(RawKind::Operator("neg".into(), vec![raw(RawKind::Nat(n.unsigned_abs()), span)]), span),
@@ -2580,7 +2580,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     }
                     _ => unreachable!("a literal"),
                 };
-                Ok(self.annotate(e, app(f, payload), scope))
+                let built = self.annotate(e, app(f, payload), scope);
+                self.quotation(e, built, scope, span)
             }
             Expr::Int(n) => match self.machine_literal_type(e, scope) {
                 Some(ty) => {
@@ -2600,11 +2601,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 Ok(var(if *b { "true" } else { "false" }, span))
             }
             Expr::Unit => self.unit_value(span),
-            Expr::Str(s) if !resolved.literal_hooks.contains_key(&e) && !resolved.quotations.contains(&e) => {
+            Expr::Str(s) => {
                 let ty = self.machine_type("@Str", span)?;
                 self.postulate(&format!("@Str {:?}", s.as_str()), ty, span)
             }
-            Expr::Real(x) if !resolved.literal_hooks.contains_key(&e) => {
+            Expr::Real(x) => {
                 let name = self.machine_literal_type(e, scope).unwrap_or("@Float64");
                 let ty = self.machine_type(name, span)?;
                 self.postulate(&format!("{name} {x:?}"), ty, span)
@@ -2816,15 +2817,29 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::Interp { .. } if resolved.interp_quoted.contains(&e) => Err("an interpolated string quoted as code".into()),
             Expr::Interp { default, target, .. } => {
                 let chosen = if resolved.interp_targets.contains(&e) { *target } else { *default };
-                self.expr(chosen, scope)
+                let code = self.expr(chosen, scope)?;
+                self.quotation(e, code, scope, span)
             }
-            Expr::Str(_) | Expr::Real(_) => Err("a literal built through an interface".into()),
             Expr::Handle { body, handler: None } => self.expr(*body, scope),
             Expr::Handle { body, handler: Some(handler) } => self.handle(e, *body, handler, scope),
             Expr::Splice(_) => Err("a splice".into()),
             Expr::Extern { .. } | Expr::Builtin => Err("an extern".into()),
             Expr::CtxArg(_) => Err("a `&{..}` argument outside an application".into()),
         }
+    }
+
+    /// `code`, built for literal or interpolated string `site`, as the
+    /// desugarer builds it: a quotation, a string the checker built as
+    /// `@Code`, is marked as written in this module, `@quote "M" code`.
+    fn quotation(&mut self, site: Aol<Expr>, code: Raw, scope: &Scope, span: Span) -> Out<Raw> {
+        if !self.comp.resolved.quotations.contains(&site) {
+            return Ok(code);
+        }
+        let quote = self.reference((StrId::intern(CORE), StrId::intern("@quote")), scope)?;
+        let module = self.comp.units[scope.unit].checker.module_name();
+        let str_ty = self.machine_type("@Str", span)?;
+        let module = self.postulate(&format!("@Str {:?}", module.as_str()), str_ty, span)?;
+        Ok(app(app(var(&quote, span), module), code))
     }
 
     /// The interface field the checker resolved for literal, range or
