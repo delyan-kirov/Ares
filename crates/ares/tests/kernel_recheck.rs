@@ -489,3 +489,90 @@ fn check_prints_the_axioms_each_definition_rests_on() {
     let fib5 = line("fib5");
     assert!(fib5.contains("CORE.@iadd") && fib5.ends_with(" (assuming the recursion of fib terminates)"), "{fib5}");
 }
+
+/// A copy of the corpus in a directory of its own, laid out as the
+/// repository is: `examples/`, `library/`, and a program
+/// `tests/ROOT.ares` that imports every example and does nothing, so
+/// `ares run tests/ROOT.ares` there re-checks the whole corpus.
+fn corpus_copy(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ares-kernel-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["examples", "library"] {
+        std::fs::create_dir_all(dir.join(sub)).expect("a directory");
+        for entry in std::fs::read_dir(root().join(sub)).expect("corpus directory").flatten() {
+            if entry.path().extension().is_some_and(|x| x == "ares") {
+                std::fs::copy(entry.path(), dir.join(sub).join(entry.file_name())).expect("a copy");
+            }
+        }
+    }
+    let mut src = String::from("$ @mod ROOT\n\n");
+    for entry in std::fs::read_dir(dir.join("examples")).expect("examples").flatten() {
+        src.push_str(&format!("$ @import {}\n", entry.path().file_stem().expect("a name").to_string_lossy()));
+    }
+    src.push_str("\n$ @main : @Vec @Str -> <@IO> @Int = \\_ => 0\n");
+    std::fs::create_dir_all(dir.join("tests")).expect("a directory");
+    std::fs::write(dir.join("tests/ROOT.ares"), src).expect("the root");
+    dir
+}
+
+/// `ares run tests/ROOT.ares` in `dir`: the corpus with every module
+/// re-checked by the kernel. Fails on a rejection.
+fn run_corpus(dir: &Path) {
+    let out = Command::new(env!("CARGO_BIN_EXE_ares")).args(["run", "tests/ROOT.ares"]).current_dir(dir).output().expect("ares runs");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!text.contains("compiler bug (#634)"), "{text}");
+    assert!(out.status.success(), "{text}");
+}
+
+/// The verdict cached for each module: its key, and when it was written.
+fn verdicts(dir: &Path) -> std::collections::BTreeMap<String, (String, std::time::SystemTime)> {
+    std::fs::read_dir(dir.join("tests/ares-artifacts/kernel"))
+        .expect("a verdict cache")
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "ok"))
+        .map(|e| {
+            let key = std::fs::read_to_string(e.path()).expect("a verdict");
+            let written = e.metadata().and_then(|m| m.modified()).expect("a time");
+            (e.path().file_stem().expect("a name").to_string_lossy().into_owned(), (key, written))
+        })
+        .collect()
+}
+
+/// `ares run` (and `ares build`) re-check every module of the program, and
+/// cache each module's verdict under a key of its source, the sources it
+/// can reach and the compiler. A second run that changed every example
+/// re-checks each of them with the standard library trusted, its
+/// definitions axioms at their types: nothing it accepted before is
+/// rejected, and no library module is checked again.
+/// See Note [Units re-checked before].
+#[test]
+fn run_rechecks_every_module_once_and_trusts_the_unchanged() {
+    let dir = corpus_copy("run");
+    run_corpus(&dir);
+    let cold = verdicts(&dir);
+    for module in ["ROOT", "CORE", "ARESxVEC", "INDEXED_FAMILIES", "EFFECTS", "UNIVERSE_LEVELS"] {
+        assert!(cold.contains_key(module), "no verdict for `{module}`: {:?}", cold.keys());
+    }
+    let examples: Vec<PathBuf> = std::fs::read_dir(dir.join("examples"))
+        .expect("examples")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "ares"))
+        .collect();
+    for file in &examples {
+        let mut src = std::fs::read_to_string(file).expect("an example");
+        src.push_str("\n# changed\n");
+        std::fs::write(file, src).expect("an example");
+    }
+    run_corpus(&dir);
+    let warm = verdicts(&dir);
+    let library: Vec<&String> = cold.keys().filter(|m| dir.join("library").join(format!("{m}.ares")).exists()).collect();
+    assert!(library.len() > 10, "{library:?}");
+    for m in library {
+        assert_eq!(cold[m], warm[m], "library module `{m}` was checked again");
+    }
+    for m in ["ROOT", "INDEXED_FAMILIES", "EFFECTS", "UNIVERSE_LEVELS"] {
+        assert_ne!(cold[m].0, warm[m].0, "`{m}` changed and kept its key");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

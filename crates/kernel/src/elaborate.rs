@@ -60,7 +60,11 @@
 //! type-level function is unfolded at each use.
 //! See Note [Levels from the checker].
 //!
-//! Entry point: [`recheck_module`].
+//! `ares build` and `ares run` re-check every unit once, trusting the units
+//! an earlier compile re-checked from the same sources.
+//! See Note [Units re-checked before].
+//!
+//! Entry points: [`recheck_module`], [`recheck_units`].
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -158,31 +162,10 @@ fn rests_on_assuming(sig: &Signature, id: GlobalId) -> (BTreeSet<GlobalId>, Vec<
 /// rests on, so the axioms reported for it are checked to be all it needs; a
 /// failure is a rejection. See Note [The axiom report is complete].
 pub fn recheck_module(comp: &Compilation, root: usize, src: &str, cut: bool) -> Report {
-    let module = comp.units[root].checker.module_name();
-    let mut elab = Elab::new(comp, src, root);
-    let items = comp.ast.slice(comp.units[root].program.items);
-    let mut held = Vec::new();
-    for item in items {
-        let Some(name) = item_name(item) else { continue };
-        let key = (module, name);
-        let shown = name.to_string();
-        match elab.require(key) {
-            Ok(global) => {
-                if !elab.rejected.contains_key(&key) {
-                    held.push((key, shown.clone(), global));
-                }
-                if let Some(reason) = elab.axioms.get(&key) {
-                    elab.report.opaque.push((shown, reason.clone()));
-                } else if elab.assumed.get(&key) == Some(&true) || elab.lifted.contains(&key) {
-                    elab.report.assumed.push(shown);
-                } else if !elab.rejected.contains_key(&key) {
-                    elab.report.checked.push(shown);
-                }
-            }
-            Err(reason) if !elab.rejected.contains_key(&key) => elab.report.opaque.push((shown, reason)),
-            Err(_) => {}
-        }
-    }
+    let reported = (0..comp.units.len()).map(|u| u == root).collect();
+    let mut elab = Elab::new(comp, src, reported, vec![false; comp.units.len()]);
+    let mut report = Report::default();
+    let held = elab.unit(root, &mut report);
     let sig = elab.items.signature();
     let mut rechecked: HashMap<GlobalId, Option<String>> = HashMap::new();
     for (key, name, global) in held {
@@ -202,12 +185,34 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str, cut: bool) -> 
         let shown = |g: &GlobalId| sig.global(*g).name.to_string();
         let axioms = all.iter().filter(|g| matches!(sig.global(**g).kind, GlobalKind::Axiom) && !assumed.contains(g)).map(shown).collect();
         let assumed = assumed.iter().map(shown).collect();
-        elab.report.rests_on.push(RestsOn { name, axioms, assumed });
+        report.rests_on.push(RestsOn { name, axioms, assumed });
     }
     let mut rejected: Vec<_> = elab.rejected.drain().collect();
     rejected.sort_by_key(|((_, n), _)| n.as_str());
-    elab.report.rejected = rejected.into_iter().map(|((_, n), d)| (n.to_string(), d)).collect();
-    elab.report
+    report.rejected = rejected.into_iter().map(|((_, n), d)| (n.to_string(), d)).collect();
+    report
+}
+
+/// Elaborate the definitions of every unit not `trusted`, each once, in
+/// `order` (dependencies first), and check them with the kernel: what
+/// `ares build` and `ares run` do. A trusted unit was re-checked by an
+/// earlier compile from the same sources, and a use of one of its
+/// definitions takes it as an axiom at its type, unless it returns a type.
+/// See Note [Units re-checked before]. One report per unit, empty for a
+/// trusted one, with no `rests_on`.
+pub fn recheck_units(comp: &Compilation, order: &[usize], trusted: &[bool]) -> Vec<Report> {
+    let reported = trusted.iter().map(|t| !t).collect();
+    let mut elab = Elab::new(comp, "", reported, trusted.to_vec());
+    let mut reports: Vec<Report> = comp.units.iter().map(|_| Report::default()).collect();
+    for &u in order.iter().filter(|&&u| !trusted[u]) {
+        elab.unit(u, &mut reports[u]);
+    }
+    let mut rejected: Vec<_> = elab.rejected.drain().collect();
+    rejected.sort_by_key(|((_, n), _)| n.as_str());
+    for (key, d) in rejected {
+        reports[elab.index[&key].0].rejected.push((key.1.to_string(), d));
+    }
+    reports
 }
 
 /// The unqualified type and effect names written in `t`, its rows' labels
@@ -484,6 +489,11 @@ const STRUCT_TAG: &str = "@mk";
 
 struct Elab<'c, 'a, 's> {
     comp: &'c Compilation<'c, 'a>,
+    /// Per unit, whether its definitions are reported: a rejection or why
+    /// one is named is recorded only for these.
+    reported: Vec<bool>,
+    /// Per unit, whether it is trusted. See Note [Units re-checked before].
+    trusted: Vec<bool>,
     items: Items<'s>,
     homes: Vec<Homes>,
     /// Each definition: the unit that declares it and its item.
@@ -493,7 +503,7 @@ struct Elab<'c, 'a, 's> {
     /// solves it.
     profiles: HashMap<Key, Vec<(StrId, Solved)>>,
     data: HashMap<Key, Data>,
-    /// Definitions of the root module taken as axioms, with why.
+    /// Definitions of the reported units taken as axioms, with why.
     axioms: HashMap<Key, String>,
     /// The type of each definition whose body is being elaborated.
     pending: HashMap<Key, Raw>,
@@ -519,9 +529,6 @@ struct Elab<'c, 'a, 's> {
     /// Each type in `parts`, and the position on `stack` of the type it
     /// recurses through.
     waiting: HashMap<Key, usize>,
-    report: Report,
-    /// The unit whose definitions are reported.
-    root: usize,
     /// How many fresh names the elaboration has made.
     fresh: u32,
     /// Each definition whose signature writes an effect without its
@@ -782,6 +789,26 @@ fn sort(level: u32, span: Span) -> Raw {
 // definition was before. A constant at an empty type would prove anything;
 // the frontend allows `loop : Void = loop`, and #546 is what rules it out.
 
+// Note [Units re-checked before]
+//
+// `ares build` and `ares run` re-check every unit of the program, and keep
+// a unit's verdict in the build's cache, keyed by its source, the sources
+// of every unit it can reach and the compiler. A unit whose verdict is
+// cached is trusted: its definitions are not elaborated for their own
+// sake, and a definition of it that another unit uses goes to the kernel
+// as an axiom at its type, its body not elaborated or checked. That is
+// what makes a build that changed one module pay for that module only.
+//
+// An axiom at the type of a definition that has a body takes definitional
+// equalities away and adds none, so what checks against it checks against
+// the definition too, and a verdict reached with trusted units holds of
+// the whole program. A definition that returns a type keeps its body, since
+// conversion unfolds such definitions wherever their uses appear in types,
+// and so does each of CORE's `@Nat` instances, which the kernel prelude's
+// operations stand for. A use that needed another definition to unfold
+// fails to check; the driver then re-checks the whole program with nothing
+// trusted, and only a rejection found that way is reported.
+
 // Note [Recursive lets lifted]
 //
 // A recursive local `let f : T = v`, which `v` mentions, is lifted out and
@@ -877,6 +904,16 @@ fn sort(level: u32, span: Span) -> Raw {
 // kernel finds ill-typed, is put down to that difference and named, until
 // the elaboration passes the proofs (#549); it is not reported as a bug.
 
+/// Whether a definition of type `ty` returns a type: `ty` is a universe
+/// under its binders.
+fn returns_type(ty: &Raw) -> bool {
+    match &ty.kind {
+        RawKind::Pi(_, _, cod) => returns_type(cod),
+        RawKind::Sort(_) => true,
+        _ => false,
+    }
+}
+
 /// Whether `r` uses `name` outside the arms of every match in it, where the
 /// kernel never takes a call as structural.
 /// See Note [Recursion assumed to terminate].
@@ -914,7 +951,7 @@ fn ends_in_sort(ty: &Raw) -> bool {
 }
 
 impl<'c, 'a, 's> Elab<'c, 'a, 's> {
-    fn new(comp: &'c Compilation<'c, 'a>, src: &'s str, root: usize) -> Self {
+    fn new(comp: &'c Compilation<'c, 'a>, src: &'s str, reported: Vec<bool>, trusted: Vec<bool>) -> Self {
         let mut index = HashMap::new();
         for (u, unit) in comp.units.iter().enumerate() {
             let module = unit.checker.module_name();
@@ -928,6 +965,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
         Elab {
             comp,
+            reported,
+            trusted,
             items: Items::new(src).settling_free_levels().without_suggestions(),
             homes: comp.units.iter().map(|u| u.checker.homes()).collect(),
             index,
@@ -944,8 +983,6 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             low: HashMap::new(),
             parts: Vec::new(),
             waiting: HashMap::new(),
-            report: Report::default(),
-            root,
             fresh: 0,
             hidden: HashMap::new(),
             closing: false,
@@ -956,6 +993,35 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
 
     fn ast(&self) -> &'a Ast {
         self.comp.ast
+    }
+
+    /// Elaborate the definitions of unit `u`, recording in `report` what the
+    /// kernel made of each, and return the ones it holds as globals.
+    fn unit(&mut self, u: usize, report: &mut Report) -> Vec<(Key, String, Name)> {
+        let module = self.comp.units[u].checker.module_name();
+        let mut held = Vec::new();
+        for item in self.ast().slice(self.comp.units[u].program.items) {
+            let Some(name) = item_name(item) else { continue };
+            let key = (module, name);
+            let shown = name.to_string();
+            match self.require(key) {
+                Ok(global) => {
+                    if !self.rejected.contains_key(&key) {
+                        held.push((key, shown.clone(), global));
+                    }
+                    if let Some(reason) = self.axioms.get(&key) {
+                        report.opaque.push((shown, reason.clone()));
+                    } else if self.assumed.get(&key) == Some(&true) || self.lifted.contains(&key) {
+                        report.assumed.push(shown);
+                    } else if !self.rejected.contains_key(&key) {
+                        report.checked.push(shown);
+                    }
+                }
+                Err(reason) if !self.rejected.contains_key(&key) => report.opaque.push((shown, reason)),
+                Err(_) => {}
+            }
+        }
+        held
     }
 
     fn expr_span(&self, e: Aol<Expr>) -> Span {
@@ -1062,10 +1128,16 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             AstItem::Def { sig: Some(sig), body, .. } | AstItem::Alias { sig, body, .. } => {
                 let (ty, ctx_names, profile, labels) = self.signature(*sig, hidden.as_ref(), &scope)?;
                 self.profiles.insert(key, ctx_names.iter().copied().zip(profile).collect());
+                // See Note [Units re-checked before].
+                if self.trusted[unit] && matches!(item, AstItem::Def { .. }) && !returns_type(&ty) && !Self::is_nat_instance(key) {
+                    let item = Item { name: name.clone(), span, level_params, ty, body: ItemBody::Axiom };
+                    self.emit(item).map_err(|d| self.type_rejected(key, d))?;
+                    return Ok(name);
+                }
                 if matches!(item, AstItem::Def { .. }) {
                     self.pending.insert(key, ty.clone());
                 }
-                let own = unit == self.root;
+                let own = self.reported[unit];
                 let mut inner = scope.with(ctx_names.iter().copied());
                 inner.labels = labels;
                 let mut cur = &ty;
@@ -1158,7 +1230,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// The body of definition `key`, `item`, under its `&` binders.
     fn def_body(&mut self, key: Key, item: &'a AstItem, body: Aol<Expr>, ctx_names: &[StrId], inner: &Scope, span: Span) -> Out<Raw> {
         let body_raw = match (item, self.ast().expr(body)) {
-            _ if key.0.as_str() == CORE && NAT_INSTANCES.iter().any(|(n, _)| *n == key.1.as_str()) => self.nat_instance(key, span),
+            _ if Self::is_nat_instance(key) => self.nat_instance(key, span),
             (_, Expr::Extern { .. } | Expr::Builtin) => Err("an extern".to_string()),
             // A type-level function's body is read as a type.
             (AstItem::Alias { params, ty: body_ty, .. }, _) => {
@@ -1221,6 +1293,12 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         matches!(d.root().code, Code::Unsupported | Code::TypeAnnotationRequired)
     }
 
+    /// Whether `key` is one of CORE's instances on `@Nat` that the kernel
+    /// prelude's operations stand for.
+    fn is_nat_instance(key: Key) -> bool {
+        key.0.as_str() == CORE && NAT_INSTANCES.iter().any(|(n, _)| *n == key.1.as_str())
+    }
+
     /// CORE's instance `key` on `@Nat`, built from the kernel prelude's
     /// operation, which computes: `IAdd.@mk (+)`.
     fn nat_instance(&mut self, key: Key, span: Span) -> Out<Raw> {
@@ -1240,7 +1318,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             return format!("the kernel cannot yet: {}", d.root().msg);
         }
         let why = format!("the kernel rejects its type: {}", d.root().msg.clone());
-        if self.index.get(&key).is_some_and(|(u, ..)| *u == self.root) {
+        if self.index.get(&key).is_some_and(|(u, ..)| self.reported[*u]) {
             self.rejected.insert(key, d);
         }
         why
