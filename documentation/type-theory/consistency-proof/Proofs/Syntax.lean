@@ -344,8 +344,11 @@ inductive Field where
   /-- `(b₁ : B₁) -> ... -> (bₙ : Bₙ) -> D_i params ys`: member `i` of the
   block being declared, at its own uniform parameters and indices `ys`, after
   the branching binders `Δ`, each over the ones before it, with `ys` over all
-  of them. A whole recursive field when `Δ` is empty. -/
-  | recur (i : Nat) (Δ : List (Tm × Nat)) (ys : List Tm)
+  of them. A whole recursive field when `Δ` is empty. When member `i` is a
+  nested occurrence `I Ds`, member `iI` of declaration `kI` with `Ds` over
+  the uniform parameters, `hd` is `(kI, iI, Ds)`, the field's type is
+  `(b₁ : B₁) -> ... -> I Ds` and `ys` is empty (Rule [Data-Nested]). -/
+  | recur (i : Nat) (Δ : List (Tm × Nat)) (ys : List Tm) (hd : Option (Nat × Nat × List Tm))
 
 structure Ctor where
   fields : List Field
@@ -354,7 +357,17 @@ structure Ctor where
 
 -- Rule [Data-Ford]: the indices are parameters after the uniform ones, and each
 -- constructor states the indices of its result
-/-- A member of a block. -/
+/-- A nested occurrence `I Ds` (Rule [Data-Nested], Note [Nested
+occurrences]): member `member` of declaration `data`, a type without
+indices, at the arguments `args`, which are over the block's uniform
+parameters and mention the block's own types. -/
+structure Nest where
+  data : Nat
+  member : Nat
+  args : List Tm
+
+/-- A member of a block: a declared type, or a nested occurrence, whose
+constructors are its type's at its arguments. -/
 structure Decl where
   /-- The uniform parameters, then the indices, each with its sort, each over
   the ones before it. -/
@@ -363,6 +376,8 @@ structure Decl where
   /-- The type's sort, `@Type level`. -/
   level : Nat
   ctors : List Ctor
+  /-- The nested occurrence this member is, if it is one. -/
+  nest : Option Nest
 
 /-- A declaration: the members of a mutual block, in order. -/
 abbrev Block := List Decl
@@ -375,19 +390,26 @@ open Tm
 /-- The variables for the `u` uniform parameters, under `j` binders. -/
 def paramVars (u j : Nat) : List Tm := (List.range u).map fun i => var (j + (u - 1 - i))
 
+/-- The type of member `i` of declaration `k` at indices `ys`, under `n`
+binders after the `u` uniform parameters: the member's type former at its
+parameters, or for a nested occurrence `(kI, iI, Ds)`, `I Ds`. -/
+@[simp] def recHead (k u i : Nat) : Option (Nat × Nat × List Tm) → Nat → List Tm → Tm
+  | none, n, ys => apps (glob (.data k i)) (paramVars u n ++ ys)
+  | some (kI, iI, Ds), n, ys => apps (glob (.data kI iI)) (Ds.map (lift 0 n) ++ ys)
+
 /-- A field's type, under the `j` fields before it, in declaration `k` of
 sort `lv`. -/
 def Field.ty (k u lv j : Nat) : Field → Tm
   | .plain A _ => A
-  | .recur i Δ ys => pis Δ (apps (glob (.data k i)) (paramVars u (j + Δ.length) ++ ys)) lv
+  | .recur i Δ ys hd => pis Δ (recHead k u i hd (j + Δ.length) ys) lv
 
 def Field.isRec : Field → Bool
-  | .recur _ _ _ => true
+  | .recur _ _ _ _ => true
   | .plain _ _ => false
 
 def Field.level (level : Nat) : Field → Nat
   | .plain _ l => l
-  | .recur _ Δ _ => pisSort Δ level
+  | .recur _ Δ _ _ => pisSort Δ level
 
 /-- Fields from number `j` on as a telescope. -/
 def fieldsTele (k : Nat) (d : Decl) : Nat → List Field → List (Tm × Nat)
@@ -493,12 +515,35 @@ variable (k : Nat) (d : Decl)
 
 def indices : List (Tm × Nat) := d.params.drop d.uniform
 
+/-- The key of member `d` as a recursive field's target. -/
+def key : Option (Nat × Nat × List Tm) := d.nest.map fun N => (N.data, N.member, N.args)
+
+/-- Member `j`, `d`, at indices `ys`, under `n` binders after the uniform
+parameters. -/
+def former (j n : Nat) (ys : List Tm) : Tm := recHead k d.uniform j d.key n ys
+
+/-- Constructor `c` of member `j`, `d`, at its uniform parameters (under `n`
+binders after them) and the fields `fs`: for a nested occurrence `I Ds`,
+`I`'s constructor at `Ds`. -/
+def ctorApp (j c n : Nat) (fs : List Tm) : Tm :=
+  match d.nest with
+  | none => apps (glob (.ctor k j c)) (paramVars d.uniform n ++ fs)
+  | some N => apps (glob (.ctor N.data N.member c)) (N.args.map (lift 0 n) ++ fs)
+
+theorem former_of_none {d : Decl} (h : d.nest = none) (j n : Nat) (ys : List Tm) :
+    d.former k j n ys = apps (glob (.data k j)) (paramVars d.uniform n ++ ys) := by
+  simp [former, key, h]
+
+theorem ctorApp_of_none {d : Decl} (h : d.nest = none) (j c n : Nat) (fs : List Tm) :
+    d.ctorApp k j c n fs = apps (glob (.ctor k j c)) (paramVars d.uniform n ++ fs) := by
+  simp [ctorApp, h]
+
 /-- Member `j`'s motive, `(indices) -> D_j params indices -> @Type m`, over
 the parameters and the `j` motives before it; `d` is member `j`. -/
 def motive (j m : Nat) : Tm :=
   let ni := d.indices.length
   pis (liftTele j 0 d.indices)
-    (pi d.level (m + 1) (apps (glob (.data k j)) (paramVars d.uniform (ni + j) ++ paramVars ni 0)) (sort m))
+    (pi d.level (m + 1) (d.former k j (ni + j) (paramVars ni 0)) (sort m))
     (imax d.level (m + 1))
 
 def motiveSort (m : Nat) : Nat := pisSort d.indices (imax d.level (m + 1))
@@ -517,7 +562,7 @@ member `p`'s motive into `@Type (ms.getD p 0)`. -/
 def ihTele (o nf : Nat) : List Field → Nat → Nat → List (Tm × Nat)
   | [], _, _ => []
   | .plain _ _ :: Fs, f, h => ihTele o nf Fs (f + 1) h
-  | .recur p Δ ys :: Fs, f, h =>
+  | .recur p Δ ys _ :: Fs, f, h =>
     (pis (renameTele (ihRen o nf f h) 0 Δ)
         (apps (var (h + nf + o - 1 - p + Δ.length))
           (ys.map (rename (upN Δ.length (ihRen o nf f h))) ++
@@ -530,9 +575,9 @@ def fieldTele (o : Nat) (C : Ctor) : List (Tm × Nat) := liftTele o 0 (C.tele k 
 /-- How many fields of `C` are recursive. -/
 def Ctor.recCount (C : Ctor) : Nat := (C.fields.filter Field.isRec).length
 
-/-- The method for constructor `c` of member `j`, over the parameters and the
-`o` motives and methods before it: `(fields) -> (P_p ys f for each recursive
-field f of member p) -> P_j indices (c params fields)`. -/
+/-- The method for constructor `c` of member `j`, `d`, over the parameters
+and the `o` motives and methods before it: `(fields) -> (P_p ys f for each
+recursive field f of member p) -> P_j indices (c params fields)`. -/
 def methodTele (o : Nat) (C : Ctor) : List (Tm × Nat) :=
   fieldTele k d o C ++ ihTele ms o C.fields.length C.fields 0 0
 
@@ -540,7 +585,7 @@ def methodResult (o j c : Nat) (C : Ctor) : Tm :=
   let (nf, nr) := (C.fields.length, Ctor.recCount C)
   apps (var (nr + nf + o - 1 - j))
     (C.result.map (fun y => rename (fun n => liftAt nf o n + nr) y) ++
-      [apps (glob (.ctor k j c)) (paramVars d.uniform (nr + nf + o) ++ paramVars nf nr)])
+      [d.ctorApp k j c (nr + nf + o) (paramVars nf nr)])
 
 def method (o j c : Nat) (C : Ctor) : Tm × Nat :=
   (pis (methodTele k d ms o C) (methodResult k d o j c C) (ms.getD j 0),
@@ -555,19 +600,15 @@ theorem fieldsTele_congr {k : Nat} {d d' : Decl} (hu : d.uniform = d'.uniform) (
   | _, [] => rfl
   | j, F :: Fs => by simp only [fieldsTele, hu, hl, fieldsTele_congr hu hl (j + 1) Fs]
 
-theorem Decl.method_congr {k : Nat} {d d' : Decl} (hu : d.uniform = d'.uniform) (hl : d.level = d'.level)
-    (ms : List Nat) (o j c : Nat) (C : Ctor) : Decl.method k d ms o j c C = Decl.method k d' ms o j c C := by
-  simp only [Decl.method, Decl.methodTele, Decl.fieldTele, Ctor.tele, Decl.methodResult, hu,
-    fieldsTele_congr hu hl]
-
 /-- The arguments of member `i`'s recursor, member `i` being `d`, with member
-`j`'s motive into `@Type (ms.getD j 0)`, as a telescope. -/
+`j`'s motive into `@Type (ms.getD j 0)`, as a telescope. Each method is
+read with its own member's declaration, whose constructors it is for. -/
 def Block.elimTele (k : Nat) (B : Block) (i : Nat) (d : Decl) (ms : List Nat) : List (Tm × Nat) :=
   let (u, ni, n, nc) := (d.uniform, d.indices.length, B.length, B.ctors.length)
   d.params.take u ++ B.mapIdx (fun j dj => (Decl.motive k dj j (ms.getD j 0), Decl.motiveSort dj (ms.getD j 0))) ++
-    B.ctors.mapIdx (fun q e => Decl.method k d ms (n + q) e.1 e.2.1 e.2.2) ++
+    B.ctors.mapIdx (fun q e => Decl.method k (B[e.1]?.getD d) ms (n + q) e.1 e.2.1 e.2.2) ++
     d.indices.mapIdx (fun ii A => (lift ii (n + nc) A.1, A.2)) ++
-    [(apps (glob (.data k i)) (paramVars u (ni + nc + n) ++ paramVars ni 0), d.level)]
+    [(d.former k i (ni + nc + n) (paramVars ni 0), d.level)]
 
 /-! ## Terms the computation rules build -/
 
@@ -582,7 +623,7 @@ is `\Δ => elim_p (x Δ)`, and `irr` when that is a proof. -/
 def ihArgs (ps Ps Ms fs : List Tm) : List Field → Nat → List Tm
   | [], _ => []
   | .plain _ _ :: Fs, j => ihArgs ps Ps Ms fs Fs (j + 1)
-  | .recur p Δ ys :: Fs, j =>
+  | .recur p Δ ys _ :: Fs, j =>
     (if Δ = [] ∨ ms.getD p 0 ≠ 0 then
       lams (substTele (ps ++ fs.take j) 0 Δ)
         (apps (glob (.elim k p ms)) ((ps ++ Ps ++ Ms).map (shiftN Δ.length) ++
@@ -623,7 +664,7 @@ bound as `@Top`, since nothing after it may use it. -/
 def fieldCtx : List Tm → List Field → List Tm
   | Γ, [] => Γ
   | Γ, .plain A _ :: Fs => fieldCtx (A :: Γ) Fs
-  | Γ, .recur _ _ _ :: Fs => fieldCtx (.top :: Γ) Fs
+  | Γ, .recur _ _ _ _ :: Fs => fieldCtx (.top :: Γ) Fs
 
 /-- The terms at field position `j` (a field's type, or its binders and
 indices), each with the number of binders it is under there, or the result's
@@ -631,12 +672,12 @@ indices at the end. -/
 def Ctor.termsAt (C : Ctor) (j : Nat) : List (Nat × Tm) :=
   match C.fields[j]? with
   | some (.plain A _) => [(0, A)]
-  | some (.recur _ Δ ys) => (Δ.mapIdx fun i p => (i, p.1)) ++ ys.map ((Δ.length, ·))
+  | some (.recur _ Δ ys _) => (Δ.mapIdx fun i p => (i, p.1)) ++ ys.map ((Δ.length, ·))
   | none => C.result.map ((0, ·))
 
 /-- No term after a recursive field mentions it. -/
 def Ctor.recursiveUnused (C : Ctor) : Prop :=
-  ∀ j p Δ ys, C.fields[j]? = some (.recur p Δ ys) → ∀ j', j < j' → j' ≤ C.fields.length →
+  ∀ j p Δ ys hd, C.fields[j]? = some (.recur p Δ ys hd) → ∀ j', j < j' → j' ≤ C.fields.length →
     ∀ q ∈ C.termsAt j', q.2.occurs (q.1 + (j' - 1 - j)) = false
 
 /-- Every term the declaration stores names only globals before `k`. -/
@@ -645,7 +686,7 @@ def Decl.scoped (k : Nat) (d : Decl) : Prop :=
   ∀ C ∈ d.ctors, (∀ t ∈ C.result, t.globsBelow k) ∧
     ∀ F ∈ C.fields, match F with
       | .plain A _ => A.globsBelow k
-      | .recur _ Δ ys => (∀ p ∈ Δ, p.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k
+      | .recur _ Δ ys _ => (∀ p ∈ Δ, p.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k
 
 /-! ## Quotients
 

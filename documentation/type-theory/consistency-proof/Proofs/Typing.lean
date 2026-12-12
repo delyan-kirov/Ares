@@ -436,7 +436,7 @@ and the fields before them. -/
 def FieldsTyped (J : Jdg → Prop) (B : Block) (d : Decl) : List Tm → Nat → List Field → Prop
   | _, _, [] => True
   | Γ, j, .plain A l :: Fs => J (.ty Γ A (.sort l)) ∧ l ≤ d.level ∧ FieldsTyped J B d (A :: Γ) (j + 1) Fs
-  | Γ, j, .recur p Δ ys :: Fs => (∃ dp, B[p]? = some dp ∧ BranchTyped J dp Γ j Δ ys) ∧
+  | Γ, j, .recur p Δ ys hd :: Fs => (hd = none ∧ ∃ dp, B[p]? = some dp ∧ BranchTyped J dp Γ j Δ ys) ∧
       FieldsTyped J B d (.top :: Γ) (j + 1) Fs
 
 /-- The parameters' context. -/
@@ -463,6 +463,8 @@ structure BlockWith (J : Jdg → Prop) (k : Nat) (B : Block) : Prop where
   shared : ∀ d ∈ B, ∀ d' ∈ B, d.uniform = d'.uniform ∧ d.level = d'.level ∧
     d.params.take d.uniform = d'.params.take d'.uniform
   decls : ∀ d ∈ B, DeclWith J k B d
+  /-- Every member is a declared type. -/
+  declared : ∀ d ∈ B, d.nest = none
 
 theorem BlockWith.uniform_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
     (hd : d ∈ B) (hd' : d' ∈ B) : d'.uniform = d.uniform := (BW.shared d' hd' d hd).1
@@ -486,9 +488,23 @@ theorem FieldsTyped.append {J : Jdg → Prop} {B : Block} {d : Decl} :
   | _, _, .plain _ _ :: _, _, ⟨t, hl, h⟩ =>
     let ih := FieldsTyped.append h
     ⟨⟨t, hl, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
-  | _, _, .recur _ _ _ :: _, _, ⟨t, h⟩ =>
+  | _, _, .recur _ _ _ _ :: _, _, ⟨t, h⟩ =>
     let ih := FieldsTyped.append h
     ⟨⟨t, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
+
+/-- Every recursive field is of a declared member. -/
+theorem FieldsTyped.head_none {J : Jdg → Prop} {B : Block} {d : Decl} :
+    {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J B d Γ i Fs →
+    ∀ p Δ ys hh, Field.recur p Δ ys hh ∈ Fs → hh = none
+  | _, _, [], _, _, _, _, _, h => absurd h List.not_mem_nil
+  | _, _, .plain _ _ :: _, ⟨_, _, ts⟩, p, Δ, ys, hh, h => by
+    rcases List.mem_cons.1 h with e | h
+    · cases e
+    · exact ts.head_none p Δ ys hh h
+  | _, _, .recur _ _ _ _ :: _, ⟨⟨h0, _⟩, ts⟩, p, Δ, ys, hh, h => by
+    rcases List.mem_cons.1 h with e | h
+    · cases e; exact h0
+    · exact ts.head_none p Δ ys hh h
 
 theorem BranchTyped.map {J J' : Jdg → Prop} {d : Decl} (h : ∀ j, J j → J' j) :
     {Γ : List Tm} → {i : Nat} → {Δ : List (Tm × Nat)} → {ys : List Tm} →
@@ -500,7 +516,7 @@ theorem FieldsTyped.map {J J' : Jdg → Prop} {B : Block} {d : Decl} (h : ∀ j,
     {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J B d Γ i Fs → FieldsTyped J' B d Γ i Fs
   | _, _, [], t => t
   | _, _, .plain _ _ :: _, ⟨t, hl, ts⟩ => ⟨h _ t, hl, FieldsTyped.map h ts⟩
-  | _, _, .recur _ _ _ :: _, ⟨⟨dp, hp, t⟩, ts⟩ => ⟨⟨dp, hp, t.map h⟩, FieldsTyped.map h ts⟩
+  | _, _, .recur _ _ _ _ :: _, ⟨⟨hh, dp, hp, t⟩, ts⟩ => ⟨⟨hh, dp, hp, t.map h⟩, FieldsTyped.map h ts⟩
 
 theorem DeclWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} {d : Decl} (h : ∀ j, J j → J' j)
     (w : DeclWith J k B d) : DeclWith J' k B d :=
@@ -509,7 +525,7 @@ theorem DeclWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} {d : Decl} (h :
 
 theorem BlockWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} (h : ∀ j, J j → J' j)
     (w : BlockWith J k B) : BlockWith J' k B :=
-  ⟨w.shared, fun d hd => (w.decls d hd).map h⟩
+  ⟨w.shared, fun d hd => (w.decls d hd).map h, w.declared⟩
 
 /-- Block `B` is well formed as the next declaration after `sig`. -/
 abbrev BlockOk (N : Nat) (sig : Sig) (B : Block) : Prop := BlockWith (Deriv N sig) sig.length B

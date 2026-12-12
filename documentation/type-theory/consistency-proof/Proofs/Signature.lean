@@ -59,7 +59,7 @@ theorem semTele_eq_nil {Δ : List (Tm × Nat)} : semTele H S Δ = [] ↔ Δ = []
 
 noncomputable def sField : Field → SField.{u}
   | .plain A l => .plain (fun env => interp H S A (envOf env)) l
-  | .recur p Δ ys => .recur p (semTele H S Δ) fun env => ys.map (interp H S · (envOf env))
+  | .recur p Δ ys _ => .recur p (semTele H S Δ) fun env => ys.map (interp H S · (envOf env))
 
 /-- Constructor `C` of member `j`, whose values carry the tag `t`. -/
 noncomputable def sCtor (j t : Nat) (C : Ctor) : SCtor.{u} :=
@@ -358,6 +358,12 @@ theorem interp_pis_congr {X₁ X₂ : List ZFSet.{u}} {B : Tm} {lv : Nat} :
         (fun bs hbs => hB bs (by simp; omega)) (x :: pre) (by simp [hp])
     simp only [interp, hA, hrest]
 
+/-- A term moved past `M` is read past it. -/
+theorem interp_lift0 {t : Tm} {n : Nat} {M R : List ZFSet.{u}} (h : M.length = n) :
+    interp H S (Tm.lift 0 n t) (envOf (M ++ R)) = interp H S t (envOf R) := by
+  subst h
+  simpa using interp_lift H S (t := t) (L := []) (M := M) (R := R)
+
 /-! ## Recursive fields are unused -/
 
 /-- The fields with each recursive one's value replaced by `∅`: what the
@@ -365,12 +371,12 @@ context of a declaration's premises, which binds a recursive field as
 `@Top`, sees. -/
 def zeroRec : List Field → List ZFSet.{u} → List ZFSet.{u}
   | .plain _ _ :: Fs, x :: xs => x :: zeroRec Fs xs
-  | .recur _ _ _ :: Fs, _ :: xs => empty :: zeroRec Fs xs
+  | .recur _ _ _ _ :: Fs, _ :: xs => empty :: zeroRec Fs xs
   | _, xs => xs
 
 theorem zeroRec_length : (Fs : List Field) → (fs : List ZFSet.{u}) → (zeroRec Fs fs).length = fs.length
   | .plain _ _ :: Fs, _ :: xs => congrArg (· + 1) (zeroRec_length Fs xs)
-  | .recur _ _ _ :: Fs, _ :: xs => congrArg (· + 1) (zeroRec_length Fs xs)
+  | .recur _ _ _ _ :: Fs, _ :: xs => congrArg (· + 1) (zeroRec_length Fs xs)
   | [], _ => rfl
   | _ :: _, [] => by cases ‹Field› <;> rfl
 
@@ -379,22 +385,22 @@ theorem zeroRec_plain : {Fs : List Field} → {fs : List ZFSet.{u}} → {n : Nat
   | .plain _ _ :: _, _ :: _, 0, _, _, _ => rfl
   | .plain _ _ :: _, _ :: _, _ + 1, _, _, h => by
     simp only [zeroRec, List.getElem?_cons_succ]; exact zeroRec_plain (by simpa using h)
-  | .recur _ _ _ :: _, _ :: _, 0, _, _, h => by simp at h
-  | .recur _ _ _ :: _, _ :: _, _ + 1, _, _, h => by
+  | .recur _ _ _ _ :: _, _ :: _, 0, _, _, h => by simp at h
+  | .recur _ _ _ _ :: _, _ :: _, _ + 1, _, _, h => by
     simp only [zeroRec, List.getElem?_cons_succ]; exact zeroRec_plain (by simpa using h)
   | [], _, _, _, _, h => by simp at h
   | .plain _ _ :: _, [], _, _, _, _ => rfl
-  | .recur _ _ _ :: _, [], _, _, _, _ => rfl
+  | .recur _ _ _ _ :: _, [], _, _, _, _ => rfl
 
 /-- What `zeroRec` keeps of a field's value. -/
 def fieldVal : Field → ZFSet.{u} → ZFSet.{u}
   | .plain _ _, x => x
-  | .recur _ _ _, _ => empty
+  | .recur _ _ _ _, _ => empty
 
 theorem zeroRec_nil : (Fs : List Field) → zeroRec Fs ([] : List ZFSet.{u}) = []
   | [] => rfl
   | .plain _ _ :: _ => rfl
-  | .recur _ _ _ :: _ => rfl
+  | .recur _ _ _ _ :: _ => rfl
 
 theorem zeroRec_snoc {x : ZFSet.{u}} : {Fs : List Field} → {done : List ZFSet.{u}} → {F : Field} →
     Fs[done.length]? = some F → zeroRec Fs (done ++ [x]) = zeroRec Fs done ++ [fieldVal F x]
@@ -414,16 +420,16 @@ theorem zeroRec_take : {Fs : List Field} → {fs : List ZFSet.{u}} → {j : Nat}
   | _ :: _, _ :: _, 0, h => by simp at h
   | .plain _ _ :: _, _ :: _, _ + 1, h => by
     simp only [List.take_succ_cons, zeroRec]; rw [zeroRec_take (by simp at h; omega)]
-  | .recur _ _ _ :: _, _ :: _, _ + 1, h => by
+  | .recur _ _ _ _ :: _, _ :: _, _ + 1, h => by
     simp only [List.take_succ_cons, zeroRec]; rw [zeroRec_take (by simp at h; omega)]
 
 theorem zeroed_sField : {Fs : List Field} → {fs : List ZFSet.{u}} →
     zeroed (Fs.map (sField H S)) fs = zeroRec Fs fs
   | .plain _ _ :: _, _ :: _ => by simp only [List.map_cons, sField, zeroed, zeroRec, zeroed_sField]
-  | .recur _ _ _ :: _, _ :: _ => by simp only [List.map_cons, sField, zeroed, zeroRec, zeroed_sField]
+  | .recur _ _ _ _ :: _, _ :: _ => by simp only [List.map_cons, sField, zeroed, zeroRec, zeroed_sField]
   | [], _ => rfl
   | .plain _ _ :: _, [] => rfl
-  | .recur _ _ _ :: _, [] => rfl
+  | .recur _ _ _ _ :: _, [] => rfl
 
 /-- A term at field position `j`, under `e` binders there, does not see the
 recursive fields before it. -/
@@ -451,8 +457,8 @@ theorem interp_unused {C : Ctor} (hu : C.recursiveUnused) {j : Nat} (hj : j ≤ 
       | some F =>
         cases F with
         | plain A l => rw [zeroRec_plain hF]
-        | recur p Δ ys =>
-          have := hu _ _ Δ ys hF j (by omega) hj _ ht
+        | recur p Δ ys hh =>
+          have := hu _ _ Δ ys hh hF j (by omega) hj _ ht
           have e' : e + (j - 1 - (fs.length - 1 - i')) = e + i' := by omega
           simp only at this
           rw [e', hi'] at this
@@ -466,7 +472,7 @@ theorem interp_unused₀ {C : Ctor} (hu : C.recursiveUnused) {j : Nat} (hj : j �
   simpa using interp_unused hu hj ht hl [] R rfl
 
 theorem mem_termsAt_branch {C : Ctor} {j p : Nat} {Δ : List (Tm × Nat)} {ys : List Tm}
-    (hF : C.fields[j]? = some (.recur p Δ ys)) {i : Nat} (hi : i < Δ.length) : (i, Δ[i].1) ∈ C.termsAt j := by
+    (hF : C.fields[j]? = some (.recur p Δ ys hh)) {i : Nat} (hi : i < Δ.length) : (i, Δ[i].1) ∈ C.termsAt j := by
   simp only [Ctor.termsAt, hF]
   refine List.mem_append_left _ ?_
   have : (Δ.mapIdx fun i p => (i, p.1))[i]'(by simpa using hi) = (i, Δ[i].1) := by simp
@@ -474,7 +480,7 @@ theorem mem_termsAt_branch {C : Ctor} {j p : Nat} {Δ : List (Tm × Nat)} {ys : 
   exact List.getElem_mem _
 
 theorem mem_termsAt_index {C : Ctor} {j p : Nat} {Δ : List (Tm × Nat)} {ys : List Tm}
-    (hF : C.fields[j]? = some (.recur p Δ ys)) {y : Tm} (hy : y ∈ ys) : (Δ.length, y) ∈ C.termsAt j := by
+    (hF : C.fields[j]? = some (.recur p Δ ys hh)) {y : Tm} (hy : y ∈ ys) : (Δ.length, y) ∈ C.termsAt j := by
   simp only [Ctor.termsAt, hF]
   exact List.mem_append_right _ (List.mem_map.2 ⟨y, hy, rfl⟩)
 
@@ -488,27 +494,41 @@ theorem interp_fieldTy_unused {C : Ctor} (hu : C.recursiveUnused) {j : Nat} (hj 
   | plain A l =>
     have ht : (0, A) ∈ C.termsAt j := by simp [Ctor.termsAt, hF]
     simpa [Field.ty] using interp_unused₀ (H := H) (S := S) hu (Nat.le_of_lt hj) ht hl R
-  | recur p Δ ys =>
+  | recur p Δ ys hh =>
     have hz := zeroRec_length C.fields fs
     have := interp_pis_congr (H := H) (S := S) (X₁ := fs.reverse ++ R) (X₂ := (zeroRec C.fields fs).reverse ++ R)
-      (B := Tm.apps (.glob (.data k p)) (paramVars u (j + Δ.length) ++ ys)) (lv := lv) Δ 0
+      (B := recHead k u p hh (j + Δ.length) ys) (lv := lv) Δ 0
       (fun i hi bs hbs => by
         have := interp_unused (H := H) (S := S) hu (Nat.le_of_lt hj) (mem_termsAt_branch hF hi) hl bs R
           (by omega)
         simpa only [List.append_assoc] using this)
       (fun bs hbs => by
-        rw [interp_apps, interp_apps, List.map_append, List.map_append]
-        have e1 := paramVars_skip (H := H) (S := S) (X := bs ++ fs.reverse)
-          (Y := bs ++ (zeroRec C.fields fs).reverse) (Z := R) (u := u) (j := j + Δ.length)
-          (by simp [hz]) (by simp [hbs, hl]; omega)
         have e2 : ys.map (interp H S · (envOf (bs ++ (fs.reverse ++ R)))) =
             ys.map (interp H S · (envOf (bs ++ ((zeroRec C.fields fs).reverse ++ R)))) :=
           List.map_congr_left fun y hy => by
             have := interp_unused (H := H) (S := S) hu (Nat.le_of_lt hj) (mem_termsAt_index hF hy) hl bs R
               (by omega)
             simpa only [List.append_assoc] using this
-        simp only [List.append_assoc] at e1
-        rw [e1, e2]; rfl)
+        cases hh with
+        | none =>
+          simp only [recHead]
+          rw [interp_apps, interp_apps, List.map_append, List.map_append]
+          have e1 := paramVars_skip (H := H) (S := S) (X := bs ++ fs.reverse)
+            (Y := bs ++ (zeroRec C.fields fs).reverse) (Z := R) (u := u) (j := j + Δ.length)
+            (by simp [hz]) (by simp [hbs, hl]; omega)
+          simp only [List.append_assoc] at e1
+          rw [e1, e2]; rfl
+        | some key =>
+          obtain ⟨kI, iI, Ds⟩ := key
+          simp only [recHead]
+          rw [interp_apps, interp_apps, List.map_append, List.map_append, e2]
+          congr 1; congr 1
+          simp only [List.map_map]
+          refine List.map_congr_left fun D _ => ?_
+          simp only [Function.comp]
+          rw [← List.append_assoc, ← List.append_assoc,
+            interp_lift0 (M := bs ++ fs.reverse) (by simp [hbs, hl]; omega),
+            interp_lift0 (M := bs ++ (zeroRec C.fields fs).reverse) (by simp [hbs, hz, hl]; omega)])
       [] rfl
     simpa [Field.ty] using this
 
@@ -568,12 +588,12 @@ theorem walk (hu : ∀ d' ∈ B, d'.uniform = d.uniform) {C : Ctor} {a : List ZF
     EnvOk H Sk Γ (envOf ((zeroRec C.fields done).reverse ++ a.reverse)) → a.length = d.uniform →
     FieldsOk a R (Fs.map (sField H Sk)) (zeroRec C.fields done).reverse fs →
     EnvOk H Sk (fieldCtx Γ Fs) (envOf ((zeroRec C.fields (done ++ fs)).reverse ++ a.reverse)) ∧
-    ∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm), Fs[i]? = some (Field.recur p Δ ys) →
+    ∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm) hh, Fs[i]? = some (Field.recur p Δ ys hh) →
       ∃ dp, B[p]? = some dp ∧ ∀ bs,
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse) bs →
       ArgsOk H Sk a (ys.map (interp H Sk · (envOf (bs.reverse ++
         (zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse)))) dp.indices
-  | [], _, _, _, [], _, _, _, hΓ, _, _ => ⟨by simpa [fieldCtx] using hΓ, fun _ _ _ _ h => by simp at h⟩
+  | [], _, _, _, [], _, _, _, hΓ, _, _ => ⟨by simpa [fieldCtx] using hΓ, fun _ _ _ _ _ h => by simp at h⟩
   | .plain A l :: Fs, P, Γ, done, x :: fs, ⟨_, _, hFs⟩, hP, hd, hΓ, ha, ⟨hx, hfs⟩ => by
     have hget : C.fields[done.length]? = some (.plain A l) := by
       rw [hP, hd, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]; simp
@@ -585,38 +605,38 @@ theorem walk (hu : ∀ d' ∈ B, d'.uniform = d.uniform) {C : Ctor} {a : List ZF
     have ih := walk hu (Rest := Rest) (P := P ++ [.plain A l]) (done := done ++ [x])
       (by simpa using hFs) (by simp [hP]) (by simp [hd]) hΓ' ha
       (by rw [zeroRec_snoc hget]; simpa [fieldVal] using hfs)
-    refine ⟨by simpa [fieldCtx] using ih.1, fun i p Δ ys h => ?_⟩
+    refine ⟨by simpa [fieldCtx] using ih.1, fun i p Δ ys hh h => ?_⟩
     cases i with
     | zero => simp at h
     | succ i =>
-      obtain ⟨dp, hp, h'⟩ := ih.2 i p Δ ys (by simpa using h)
+      obtain ⟨dp, hp, h'⟩ := ih.2 i p Δ ys hh (by simpa using h)
       exact ⟨dp, hp, by simpa using h'⟩
-  | .recur p Δ ys :: Fs, P, Γ, done, x :: fs, ⟨⟨dp, hp, hys⟩, hFs⟩, hP, hd, hΓ, ha, ⟨_, hfs⟩ => by
-    have hget : C.fields[done.length]? = some (.recur p Δ ys) := by
+  | .recur p Δ ys hh :: Fs, P, Γ, done, x :: fs, ⟨⟨_, dp, hp, hys⟩, hFs⟩, hP, hd, hΓ, ha, ⟨_, hfs⟩ => by
+    have hget : C.fields[done.length]? = some (.recur p Δ ys hh) := by
       rw [hP, hd, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hΓ' : EnvOk H Sk (.top :: Γ) (envOf ((zeroRec C.fields (done ++ [x])).reverse ++ a.reverse)) := by
       rw [zeroRec_snoc hget]
       simp only [fieldVal, List.reverse_append, List.reverse_singleton, List.cons_append,
         ← cons_envOf]
       exact ⟨hΓ, (holds_propCode (p := True)).2 trivial⟩
-    have ih := walk hu (Rest := Rest) (P := P ++ [.recur p Δ ys]) (done := done ++ [x])
+    have ih := walk hu (Rest := Rest) (P := P ++ [.recur p Δ ys hh]) (done := done ++ [x])
       (by simpa using hFs) (by simp [hP]) (by simp [hd]) hΓ' ha
       (by rw [zeroRec_snoc hget]; simpa [fieldVal] using hfs)
-    refine ⟨by simpa [fieldCtx] using ih.1, fun i p' Δ' ys' h => ?_⟩
+    refine ⟨by simpa [fieldCtx] using ih.1, fun i p' Δ' ys' hh' h => ?_⟩
     cases i with
     | zero =>
       simp only [List.getElem?_cons_zero, Option.some.injEq, Field.recur.injEq] at h
-      obtain ⟨rfl, rfl, rfl⟩ := h
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := h
       refine ⟨dp, hp, fun bs hbs => ?_⟩
       have hadp : a.length = dp.uniform := by rw [ha, hu dp (List.mem_of_getElem? hp)]
       have := branch_args hadp hys hΓ (by rw [List.length_reverse, zeroRec_length, hd]) bs
         (by simpa using hbs)
       simpa using this
     | succ i =>
-      obtain ⟨dq, hq, h'⟩ := ih.2 i p' Δ' ys' (by simpa using h)
+      obtain ⟨dq, hq, h'⟩ := ih.2 i p' Δ' ys' hh' (by simpa using h)
       exact ⟨dq, hq, fun bs hbs => by simpa using h' bs (by simpa using hbs)⟩
   | .plain _ _ :: _, _, _, _, [], _, _, _, _, _, h => h.elim
-  | .recur _ _ _ :: _, _, _, _, [], _, _, _, _, _, h => h.elim
+  | .recur _ _ _ _ :: _, _, _, _, [], _, _, _, _, _, h => h.elim
   | [], _, _, _, _ :: _, _, _, _, _, _, h => h.elim
 
 /-- Every plain field's type and every binder's type is in the type's universe. -/
@@ -642,8 +662,8 @@ theorem small_of (hl : ∀ d' ∈ B, d'.level = d.level) {C : Ctor} {a : List ZF
       (by simpa using hFs) (by simp [hP]) (by simp [hd]) hΓ'
     rw [zeroRec_snoc hget] at this
     simpa [fieldVal] using this
-  | .recur p Δ ys :: Fs, P, Γ, done, ⟨⟨dp, hp, hys⟩, hFs⟩, hP, hd, hΓ => by
-    have hget : C.fields[done.length]? = some (.recur p Δ ys) := by
+  | .recur p Δ ys hh :: Fs, P, Γ, done, ⟨⟨_, dp, hp, hys⟩, hFs⟩, hP, hd, hΓ => by
+    have hget : C.fields[done.length]? = some (.recur p Δ ys hh) := by
       rw [hP, hd, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hsm := branch_small hys hΓ
     rw [hl dp (List.mem_of_getElem? hp)] at hsm
@@ -653,7 +673,7 @@ theorem small_of (hl : ∀ d' ∈ B, d'.level = d.level) {C : Ctor} {a : List ZF
       simp only [fieldVal, List.reverse_append, List.reverse_singleton, List.cons_append,
         ← cons_envOf]
       exact ⟨hΓ, (holds_propCode (p := True)).2 trivial⟩
-    have := small_of hl (P := P ++ [.recur p Δ ys]) (done := done ++ [empty])
+    have := small_of hl (P := P ++ [.recur p Δ ys hh]) (done := done ++ [empty])
       (by simpa using hFs) (by simp [hP]) (by simp [hd]) hΓ'
     rw [zeroRec_snoc hget] at this
     simpa [fieldVal] using this
@@ -772,7 +792,7 @@ theorem fieldsFit (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ct
     {Fs P : List Field} → {done fs : List ZFSet.{u}} → C.fields = P ++ Fs ++ Rest → done.length = P.length →
     ArgsOk H S (a ++ done) fs (fieldsTele k d P.length Fs) →
     (∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm) (bs : List ZFSet.{u}) (x : ZFSet.{u}),
-      Fs[i]? = some (Field.recur p Δ ys) →
+      Fs[i]? = some (Field.recur p Δ ys none) →
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse) bs →
       x ∈ₛ El (apps (S (.data k p)) (a ++ ys.map (interp H Sk · (envOf (bs.reverse ++
         (zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse))))) →
@@ -796,15 +816,16 @@ theorem fieldsFit (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ct
           simpa using this)
       rw [zeroRec_snoc hget] at this
       simpa [fieldVal] using this
-  | .recur p Δ ys :: Fs, P, done, x :: fs, hP, hd, ⟨_, hx, h⟩, hR => by
+  | .recur p Δ ys hh :: Fs, P, done, x :: fs, hP, hd, ⟨_, hx, h⟩, hR => by
     have hsc : (∀ q ∈ Δ, q.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
-      (DW.inScope.2 C hC).2 (.recur p Δ ys) (by rw [hP]; simp)
-    have hget : C.fields[P.length]? = some (.recur p Δ ys) := by
+      (DW.inScope.2 C hC).2 (.recur p Δ ys hh) (by rw [hP]; simp)
+    have hget : C.fields[P.length]? = some (.recur p Δ ys hh) := by
       rw [hP, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hj : P.length < C.fields.length := by rw [hP]; simp
+    obtain rfl : hh = none := (DW.fields C hC).head_none p Δ ys hh (by rw [hP]; simp)
     refine ⟨?_, ?_⟩
     · rw [List.reverse_append, interp_fieldTy_unused (DW.unused C hC) hj hget hd] at hx
-      simp only [Field.ty] at hx
+      simp only [Field.ty, recHead] at hx
       rw [mem_El_pis (Or.inr (Nat.pos_iff_ne_zero.1 DW.level_pos)), semTele_decl hbelow hsc.1] at hx
       refine Fun.mono_fit (fun bs y hbs hy => ?_) hx
       rw [show bs.reverse ++ ((zeroRec C.fields done).reverse ++ a.reverse) =
@@ -813,14 +834,14 @@ theorem fieldsFit (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ct
           (by simp [zeroRec_length, hbs.length, hd, semTele]; omega) ha] at hy
       have := hR 0 p Δ ys bs y rfl (by simpa using hbs) (by simpa using hy)
       simpa [idxs] using this
-    · have := fieldsFit DW hC ha (Rest := Rest) (Fs := Fs) (P := P ++ [.recur p Δ ys]) (done := done ++ [x])
+    · have := fieldsFit DW hC ha (Rest := Rest) (Fs := Fs) (P := P ++ [.recur p Δ ys none]) (done := done ++ [x])
         (by simp [hP]) (by simp [hd]) (by simpa [fieldsTele] using h) (fun i p' Δ' ys' bs y hi hbs hy => by
           have := hR (i + 1) p' Δ' ys' bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
           simpa using this)
       rw [zeroRec_snoc (by rw [hd]; exact hget)] at this
       simpa [fieldVal] using this
   | .plain _ _ :: _, _, _, [], _, _, h, _ => h.elim
-  | .recur _ _ _ :: _, _, _, [], _, _, h, _ => h.elim
+  | .recur _ _ _ _ :: _, _, _, [], _, _, h, _ => h.elim
   | [], _, _, _ :: _, _, _, h, _ => h.elim
 
 omit hglob in
@@ -876,7 +897,7 @@ theorem ctorFacts (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some
   refine ⟨?_, ?_⟩
   · have := fieldsFit hbelow DW hC hal (R := Member (semCtors H Sk B) a) (Rest := []) (P := [])
       (done := []) (by simp) rfl hfs' (fun i' p Δ ys bs x hi' hbs hx => by
-        obtain ⟨dp, hp, hfit⟩ := w.2 i' p Δ ys hi'
+        obtain ⟨dp, hp, hfit⟩ := w.2 i' p Δ ys none hi'
         have hdp := List.mem_of_getElem? hp
         exact (member_of_El hglob BW hp ((args_iff_of_block BW hd hdp).2 ha') (hfit bs hbs)).1 hx)
     simpa [sCtor, zeroRec_nil] using this
@@ -935,7 +956,7 @@ theorem prefixFacts (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} 
     (hj : j < C.fields.length) {a bs : List ZFSet.{u}}
     (ha : ArgsOk H S [] a (d.params.take d.uniform)) (hbs : ArgsOk H S a bs ((C.tele k d).take j)) :
     ShapeOk a ((C.fields.map (sField H Sk)).take j) [] (zeroRec C.fields bs) ∧
-    ∀ p Δ ys, C.fields[j]? = some (Field.recur p Δ ys) → ∃ dp, B[p]? = some dp ∧ ∀ cs,
+    ∀ p Δ ys hh, C.fields[j]? = some (Field.recur p Δ ys hh) → ∃ dp, B[p]? = some dp ∧ ∀ cs,
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields bs).reverse ++ a.reverse) cs →
       ArgsOk H Sk a (ys.map (interp H Sk · (envOf (cs.reverse ++ (zeroRec C.fields bs).reverse ++
         a.reverse)))) dp.indices := by
@@ -955,21 +976,21 @@ theorem prefixFacts (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} 
     hsplit rfl (by simpa [zeroRec_nil] using envOk_params ha') hal (by simpa [zeroRec_nil] using plain)
   have hbl : bs.length = j := by
     rw [hbs.length, List.length_take, Ctor.tele, fieldsTele_length]; omega
-  refine ⟨?_, fun p Δ ys hF => ?_⟩
+  refine ⟨?_, fun p Δ ys hh hF => ?_⟩
   · have := shapeOk_zeroed plain
     rw [zeroed_sField, zeroRec_take (by omega)] at this
     have e1 : (C.fields.map (sField H Sk)).take j = (C.fields.take j).map (sField H Sk) := by
       simp [List.map_take]
     rw [e1]
     simpa [zeroRec_nil] using this
-  · have hdrop : C.fields.drop j = .recur p Δ ys :: C.fields.drop (j + 1) := by
+  · have hdrop : C.fields.drop j = .recur p Δ ys hh :: C.fields.drop (j + 1) := by
       rw [List.drop_eq_getElem_cons hj]
       congr 1
       exact Option.some.inj ((List.getElem?_eq_getElem hj).symm.trans hF)
     have h2 := FT.2
     rw [hdrop] at h2
     simp only [List.length_take, Nat.zero_add, Nat.min_eq_left (Nat.le_of_lt hj)] at h2
-    obtain ⟨⟨dp, hp, hys⟩, -⟩ := h2
+    obtain ⟨⟨-, dp, hp, hys⟩, -⟩ := h2
     refine ⟨dp, hp, fun cs hcs => ?_⟩
     have hadp : a.length = dp.uniform := by rw [hal, BW.uniform_eq hd (List.mem_of_getElem? hp)]
     have := branch_args hadp hys w.1 (by simp [zeroRec_length, hbl]) cs (by simpa using hcs)

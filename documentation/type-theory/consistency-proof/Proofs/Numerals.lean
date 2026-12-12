@@ -27,10 +27,10 @@ set_option linter.unusedSectionVars false
 namespace Numerals
 
 /-- The prelude's `@Nat`: `Zero`, then `Succ` with one recursive field. -/
-def natDecl : Decl := ⟨[], 0, 1, [⟨[], []⟩, ⟨[.recur 0 [] []], []⟩]⟩
+def natDecl : Decl := ⟨[], 0, 1, [⟨[], []⟩, ⟨[.recur 0 [] [] none], []⟩], none⟩
 
 /-- The prelude's `Bool`: `False`, then `True`. -/
-def boolDecl : Decl := ⟨[], 0, 1, [⟨[], []⟩, ⟨[], []⟩]⟩
+def boolDecl : Decl := ⟨[], 0, 1, [⟨[], []⟩, ⟨[], []⟩], none⟩
 
 /-- Where the prelude's types are: `@Nat` is declaration `k`, `Bool`
 declaration `b`, and the universes reach `@Type 1 : @Type 2`, which the
@@ -129,7 +129,7 @@ theorem zeroTy {Γ : List Tm} (hΓ : Deriv N sig (.wf Γ)) : Deriv N sig (.ty Γ
 
 theorem succTy {Γ : List Tm} {t : Tm} (hΓ : Deriv N sig (.wf Γ)) (ht : Deriv N sig (.ty Γ t (nat k))) :
     Deriv N sig (.ty Γ (succ k t) (nat k)) := by
-  have h := Deriv.ctor (i := 0) (ps := []) (fs := [t]) (c := 1) (C := ⟨[.recur 0 [] []], []⟩) H.nat rfl rfl
+  have h := Deriv.ctor (i := 0) (ps := []) (fs := [t]) (c := 1) (C := ⟨[.recur 0 [] [] none], []⟩) H.nat rfl rfl
     (Deriv.argsNil hΓ)
     (by
       show Deriv N sig (.args Γ [] [t] [(nat k, 1)])
@@ -267,7 +267,7 @@ theorem iotaSucc {Γ : List Tm} {m0 m1 x : Tm} (hΓ : Deriv N sig (.wf Γ))
     (hx : Deriv N sig (.ty Γ x (nat k))) (hxc : Closed x) :
     Deriv N sig (.conv Γ (elimN k (motive k T) m0 m1 (succ k x))
       (app (app m1 x) (elimN k (motive k T) m0 m1 x)) T) := by
-  have h := Deriv.iota (i := 0) (ps := []) (Ps := [motive k T]) (Ms := [m0, m1]) (xs := []) (fs := [x]) (c := 1) (C := ⟨[.recur 0 [] []], []⟩) (ms := [1]) H.nat rfl rfl rfl rfl rfl rfl
+  have h := Deriv.iota (i := 0) (ps := []) (Ps := [motive k T]) (Ms := [m0, m1]) (xs := []) (fs := [x]) (c := 1) (C := ⟨[.recur 0 [] [] none], []⟩) (ms := [1]) H.nat rfl rfl rfl rfl rfl rfl
     (by
       show Deriv N sig (.args Γ [] [x] [(nat k, 1)])
       exact Deriv.argsCons (l := 1) (natTy H hΓ) hx (Deriv.argsNil hΓ))
@@ -1003,7 +1003,7 @@ theorem eqProp_num {Γ : List Tm} (hΓ : Deriv N sig (.wf Γ)) :
     simpa [num, apps, natDecl, Decl.eqFields, andAll] using h
   | 0, y + 1 => by
     have h := Deriv.eqCtorNeq (i := 0) (ps := []) (fs := []) (ps' := []) (fs' := [num k y]) (as := []) (c := 0) (c' := 1)
-      (C := ⟨[], []⟩) (C' := ⟨[.recur 0 [] []], []⟩) H.nat rfl (by decide) rfl rfl (Deriv.argsNil hΓ)
+      (C := ⟨[], []⟩) (C' := ⟨[.recur 0 [] [] none], []⟩) H.nat rfl (by decide) rfl rfl (Deriv.argsNil hΓ)
       (by simpa [Ctor.tele, fieldsTele] using Deriv.argsNil hΓ) (Deriv.argsNil hΓ)
       (by
         show Deriv N sig (.args Γ [] [num k y] [(nat k, 1)])
@@ -1011,18 +1011,18 @@ theorem eqProp_num {Γ : List Tm} (hΓ : Deriv N sig (.wf Γ)) :
     simpa [num, apps, natDecl] using h
   | x + 1, 0 => by
     have h := Deriv.eqCtorNeq (i := 0) (ps := []) (fs := [num k x]) (ps' := []) (fs' := []) (as := []) (c := 1) (c' := 0)
-      (C := ⟨[.recur 0 [] []], []⟩) (C' := ⟨[], []⟩) H.nat rfl (by decide) rfl rfl (Deriv.argsNil hΓ)
+      (C := ⟨[.recur 0 [] [] none], []⟩) (C' := ⟨[], []⟩) H.nat rfl (by decide) rfl rfl (Deriv.argsNil hΓ)
       (by
         show Deriv N sig (.args Γ [] [num k x] [(nat k, 1)])
         exact Deriv.argsCons (l := 1) (natTy H hΓ) (numTy H hΓ x) (Deriv.argsNil hΓ))
       (Deriv.argsNil hΓ) (by simpa [Ctor.tele, fieldsTele] using Deriv.argsNil hΓ)
     simpa [num, apps, natDecl] using h
   | x + 1, y + 1 => by
-    have hargs : ∀ z, Deriv N sig (.args Γ [] [num k z] (Ctor.tele k natDecl ⟨[.recur 0 [] []], []⟩)) := fun z => by
+    have hargs : ∀ z, Deriv N sig (.args Γ [] [num k z] (Ctor.tele k natDecl ⟨[.recur 0 [] [] none], []⟩)) := fun z => by
       show Deriv N sig (.args Γ [] [num k z] [(nat k, 1)])
       exact Deriv.argsCons (l := 1) (natTy H hΓ) (numTy H hΓ z) (Deriv.argsNil hΓ)
     have h := Deriv.eqCtor (i := 0) (ps := []) (fs := [num k x]) (ps' := []) (fs' := [num k y]) (as := []) (c := 1)
-      (C := ⟨[.recur 0 [] []], []⟩) H.nat rfl rfl (Deriv.argsNil hΓ) (hargs x) (Deriv.argsNil hΓ) (hargs y)
+      (C := ⟨[.recur 0 [] [] none], []⟩) H.nat rfl rfl (Deriv.argsNil hΓ) (hargs x) (Deriv.argsNil hΓ) (hargs y)
     have h' : Deriv N sig (.conv Γ (eq 1 (nat k) (num k (x + 1)) (num k (y + 1)))
         (eq 1 (nat k) (cast (nat k) (nat k) irr (num k x)) (num k y)) (sort 0)) := by
       simpa [num, apps, natDecl, Decl.eqFields, andAll, Field.ty, Field.level, paramVars, substL, subst, pisSort, pis] using h
