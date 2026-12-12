@@ -158,6 +158,7 @@ impl<'a> Elab<'_, 'a, '_> {
         }
         match self.ast().pat(*pat) {
             Pattern::Wild | Pattern::Var(_) => true,
+            Pattern::Variant { .. } if self.comp.resolved.qualified_struct_pats.contains(pat) => false,
             Pattern::Variant { ty: Some(_), fields, .. } => self.ast().slice(*fields).iter().all(|f| match f {
                 FieldPat::Shorthand(_) => true,
                 FieldPat::Named { pat, .. } | FieldPat::Positional(pat) => matches!(self.ast().pat(*pat), Pattern::Var(_) | Pattern::Wild),
@@ -192,7 +193,11 @@ impl<'a> Elab<'_, 'a, '_> {
                 let key = self.type_key(None, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
                 self.constructor_pattern(key, StrId::intern(STRUCT_TAG), *fields, scope)
             }
-            Pattern::Variant { .. } if resolved.qualified_struct_pats.contains(&p) => Err("a struct pattern qualified by its module".into()),
+            // See Note [Names qualified by a module].
+            Pattern::Variant { ty: Some(m), tag, fields, .. } if resolved.qualified_struct_pats.contains(&p) => {
+                let key = self.type_key(Some(*m), *tag, scope).ok_or_else(|| format!("the type `{m}.{tag}`, which no module in scope declares"))?;
+                self.constructor_pattern(key, StrId::intern(STRUCT_TAG), *fields, scope)
+            }
             Pattern::Variant { module, ty, tag, fields } => {
                 let checker = self.comp.units[scope.unit].checker;
                 let ty = ty.or_else(|| checker.variant_pattern_union(p)).ok_or("a constructor pattern whose type is left to the context")?;

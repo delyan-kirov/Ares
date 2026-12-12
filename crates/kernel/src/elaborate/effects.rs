@@ -492,8 +492,13 @@ impl<'a> Elab<'_, 'a, '_> {
                 }
                 Ok(Step::Value(app(self.global(e, None, *op, scope, span)?, x)))
             }
-            Expr::Variant { module, ty: Some(ty), tag, fields } => {
-                let key = self.type_key(*module, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
+            // See Note [Names qualified by a module].
+            Expr::Variant { ty: Some(m), fields, .. } if self.comp.resolved.struct_lit_names.contains_key(&e) => {
+                let name = self.comp.resolved.struct_lit_names[&e];
+                self.struct_step(e, Some(*m), name, *fields, scope, span, bound)
+            }
+            Expr::Variant { module, ty, tag, fields } => {
+                let key = self.variant_key(e, *module, *ty, scope)?;
                 self.reference(key, scope)?;
                 let fields = self.ast().slice(*fields).to_vec();
                 let built = self.construct_bare(key, *tag, &fields, scope, span, Some(bound))?;
@@ -501,11 +506,16 @@ impl<'a> Elab<'_, 'a, '_> {
             }
             Expr::StructLit { ty, fields, spread: None } => {
                 let name = ty.or_else(|| self.comp.resolved.struct_lit_names.get(&e).copied()).ok_or("a struct literal of no named type")?;
-                self.struct_step(e, name, *fields, scope, span, bound)
+                self.struct_step(e, None, name, *fields, scope, span, bound)
             }
             Expr::Record { fields, extend: None, update: None } if self.comp.resolved.struct_lit_names.contains_key(&e) => {
                 let name = self.comp.resolved.struct_lit_names[&e];
-                self.struct_step(e, name, *fields, scope, span, bound)
+                self.struct_step(e, None, name, *fields, scope, span, bound)
+            }
+            // See Note [Compiler-provided terms as postulates].
+            Expr::Array { size } => {
+                let n = self.value(*size, scope, bound)?;
+                Ok(Step::Value(app(self.array_alloc(span)?, n)))
             }
             _ if self.comp.resolved.tensor_exprs.contains(&e) => self.tensor_literal(e, scope, span, Some(bound)).map(Step::Value),
             Expr::List(items) => self.sequence(e, *items, scope, span, Some(bound)).map(Step::Value),
@@ -520,9 +530,11 @@ impl<'a> Elab<'_, 'a, '_> {
         }
     }
 
-    /// Struct literal `e` of type `name`, its fields evaluated in order.
-    fn struct_step(&mut self, e: Aol<Expr>, name: StrId, fields: utilities::Slice<frontend::FieldInit>, scope: &Scope, span: Span, bound: &mut Vec<Bound>) -> Out<Step> {
-        let key = self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;
+    /// Struct literal `e` of type `name`, qualified by `module` when it is
+    /// written so, its fields evaluated in order.
+    #[allow(clippy::too_many_arguments)]
+    fn struct_step(&mut self, e: Aol<Expr>, module: Option<StrId>, name: StrId, fields: utilities::Slice<frontend::FieldInit>, scope: &Scope, span: Span, bound: &mut Vec<Bound>) -> Out<Step> {
+        let key = self.type_key(module, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;
         self.reference(key, scope)?;
         let fields = self.ast().slice(fields).to_vec();
         let built = self.construct_bare(key, StrId::intern(super::STRUCT_TAG), &fields, scope, span, Some(bound))?;
@@ -594,6 +606,7 @@ impl<'a> Elab<'_, 'a, '_> {
             Expr::Handle { .. } => true,
             Expr::Tuple(items) => any(self.ast().slice(*items)),
             Expr::Field { record, .. } => self.effectful(*record, scope),
+            Expr::Array { size } => self.effectful(*size, scope),
             Expr::List(items) => any(self.ast().slice(*items)),
             Expr::Range { lo, hi } => self.effectful(*lo, scope) || hi.is_some_and(|hi| self.effectful(hi, scope)),
             Expr::Slice { recv, slots } => {

@@ -138,7 +138,9 @@ rejects is a compiler bug, and `ares check` fails with an error that says so.
 `kernel::elaborate` reads the frontend's checked tree with what its checker
 decided:
 
-- A `&{..}` field is an explicit binder. At a use, a type, size or row
+- A `&{..}` field is an explicit binder, ahead of the explicit
+  parameters wherever its `&` stands, as the desugarer passes it (one whose
+  type names an explicit parameter before it is named). At a use, a type, size or row
   field is what the checker solved it to, read off the use's type against
   the callee's written signature, else a `_`; the use is ascribed its type
   too: `(cons @Int 2 : @Int -> Vec @Int 2 -> Vec @Int 3)`. At an operator
@@ -174,11 +176,24 @@ decided:
   `@Nat` and `@Int` and by a postulated comparison on another machine
   type, and a sequence piece `[p1, .., pk]` is `k` steps of its
   `@ISeqView`, each a `SeqView.More` pattern on the view of what is left.
+  The empty match, `@absurd` on a union with no constructors, is the
+  kernel's match with no arms: the recursor with no methods.
 - `@Nat`, `@Int`, `Bool` and CORE's `+`, `*`, `==` and `<` on `@Nat` are the
   prelude's, so sizes compute, and so are the operators the checker folds in
   types. The other machine types are postulated, and so are their literals
   and each integer cast between two of them. Externs are axioms at their
   types; `@refl`, `@transp` and `@cast A B e x` are the kernel's primitives.
+  The terms the compiler provides are postulates as externs are: an
+  allocation `@Array.{ n }` is `@array_alloc n`, with
+  `@array_alloc : @Int -> @Array`, and a constant of the `TARGET`
+  namespace is one at the type the checker gave it. `ares check --axioms`
+  lists them among what a definition holds with.
+- Types are named globally in the frontend, so a qualified type `M.T` is
+  the declaration of `T` that module `M` sees, its own or one it imports:
+  `O.Opt` under `$ @import O = ARESxOPT` is CORE's `Opt`. `M.T.{ .. }`
+  with `M` a module or an alias is a literal or a pattern of `M`'s struct
+  `T` (#449). A bare constructor `.Tag`, whose union the expected type
+  gives, is a constructor of the union the checker found its type to be.
 - Effects stay outside the kernel (#569): it types them and never runs
   them. A row is data over postulated labels, one per effect applied to its
   arguments, in the order the row is written or the checker has it, which
@@ -269,9 +284,10 @@ decided:
   by level parameters, so such a definition is named.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
-prints each definition as `checked`, or `not checked` with why (types
-that recurse through each other, #546; tensor patterns and slices,
-string pieces of `++` patterns). A definition whose body is the problem is
+prints each definition as `checked`, or `not checked` with why (tensor
+builtins, patterns and slices; string pieces of `++` patterns; literals
+built through an interface at compile time; proofs of `&` propositions,
+#540). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
 (`n + n` is `2 * n`), and the kernel's conversion only computes, so a
@@ -284,12 +300,13 @@ annotation now waits for the parameter's type, so the parameter is the
 struct it meets, not a record bridged to it. `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2650 definitions
-in full, about 155 of them assuming their recursion terminates, and names
-about 290. The re-check has found two frontend gaps so
+Over the examples, the library and every application module the kernel
+checks about 4500 definitions, about 470 of them assuming their recursion
+terminates, takes about 800 externs as axioms, and names about 50. The
+re-check has found two frontend gaps so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
 index of a family at a bare `@Type` that took a type at any level, which
-the frontend now refuses. Next: the constraints between levels, the other
-opaque categories by size, then retiring `check.checker` and the scripts
-(#634).
+the frontend now refuses. Next: the named categories that need no
+decision, the kernel in `ares build`, then retiring `check.checker` and the
+scripts (#634).
 

@@ -238,6 +238,65 @@ fn the_kernel_states_types_that_recurse_through_a_computation() {
     }
 }
 
+#[test]
+fn the_kernel_states_compiler_provided_terms_as_postulates() {
+    // An array allocation is the postulate `@array_alloc`, and a `TARGET`
+    // constant a postulate at the checker's type; `--axioms` names them.
+    // See Note [Compiler-provided terms as postulates].
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/ARRAY.ares", &["buf", "buf2", "buf3", "make", "b"]),
+        ("examples/ARRAYS_MUT.ares", &["base", "big", "setted", "build3"]),
+        ("examples/STR_OPS.ares", &["bytes"]),
+        ("examples/PLATFORM.ares", &["ck_bits", "ck_bounds", "ck_name"]),
+        ("library/CORE.ares", &["impl_ISeqLit_for_array"]),
+    ];
+    assert_checked(cases);
+    for (file, name, axiom) in [("examples/ARRAY.ares", "buf", "@array_alloc"), ("examples/PLATFORM.ares", "ck_bits", "TARGET.int_bits")] {
+        let (ok, text) = check_printing(&root().join(file), "--axioms");
+        assert!(ok, "{file}:\n{text}");
+        let start = format!("{name} holds with only: ");
+        let line = text.lines().find(|l| l.starts_with(&start)).unwrap_or_else(|| panic!("{file}: no line for `{name}`:\n{text}"));
+        assert!(line[start.len()..].split(", ").any(|a| a == axiom), "{file}: `{name}` does not rest on `{axiom}`: {line}");
+    }
+}
+
+#[test]
+fn the_kernel_states_names_qualified_by_a_module() {
+    // `O.Opt` is CORE's `Opt` as `ARESxOPT` sees it, and `L.Box.{ .. }` a
+    // literal and a pattern of `L`'s struct `Box`.
+    // See Note [Names qualified by a module].
+    let cases: &[(&str, &[&str])] =
+        &[("examples/IMPORT_ALIAS.ares", &["found", "ck_type", "ck_ctor"]), ("examples/QUALIFIED_LITERALS.ares", &["box", "cube", "volume"])];
+    assert_checked(cases);
+}
+
+#[test]
+fn the_kernel_states_constructors_typed_by_their_context() {
+    // A bare `.Tag` belongs to the union the checker found its type to be:
+    // `.None` as a `Maybe @Int`, `.Susp.{ k }` in a handler clause.
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/AGTxSUM.ares", &["none_i", "some_i", "boxed"]),
+        ("examples/STRINGS.ares", &["items"]),
+        ("examples/FINALE.ares", &["spawn"]),
+    ];
+    assert_checked(cases);
+}
+
+#[test]
+fn the_kernel_states_fields_after_explicit_parameters() {
+    // `clamp_below`'s `&{ lo }` after its first parameter is bound ahead of
+    // it, as the desugarer passes it; a use gives it in place (`ck_partial`).
+    // See Note [Fields after explicit parameters].
+    assert_checked(&[("examples/IMPLICITS.ares", &["clamp_below", "ck_fields", "ck_partial"])]);
+}
+
+#[test]
+fn the_kernel_states_the_empty_match() {
+    // `absurd`'s `@absurd` is the match with no arms on a union with no
+    // constructors: the recursor with no methods.
+    assert_checked(&[("library/CORE.ares", &["absurd"])]);
+}
+
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
 fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {

@@ -465,6 +465,8 @@ const NAT_INSTANCES: &[(&str, &str)] =
 const PRELUDE_OPERATORS: &[&str] = &["+", "-", "*", "<", ">", "<=", ">=", "==", "!=", "not"];
 
 const CORE: &str = "CORE";
+const TARGET: &str = "TARGET";
+const ARRAY_ALLOC: &str = "@array_alloc";
 const LEFT_OPEN: &str = "a type the checker left open";
 const ROW: &str = "@Row";
 const LABEL: &str = "@Label";
@@ -820,6 +822,38 @@ fn sort(level: u32, span: Span) -> Raw {
 // (Opt @Int) @Int {}` there, a tuple for several, and each instance field's
 // written class is walked beside it.
 // See Note [Solutions read off the use's type].
+
+// Note [Names qualified by a module]
+//
+// The frontend's types are named globally: `O.Opt` under
+// `$ @import O = ARESxOPT` is CORE's `Opt`, which `ARESxOPT` uses but does
+// not declare. So a qualified type `M.T` is the declaration of `T` that
+// module `M` sees, its own or one it imports, looked up in the units of `M`
+// (a module in parts has one per part). `M.T.{ .. }` with `M` a module or an
+// alias is a literal of the struct `T` (#449), and so is the pattern
+// written that way, not a constructor `T` of a union `M`.
+
+// Note [Fields after explicit parameters]
+//
+// A `&` may stand after explicit parameters, `clamp_below : &{t: @Type, o:
+// IOrder t} -> t -> &{lo: IZero t} -> t -> t`, so that an explicit
+// `&{ .lo = ten }` at a use goes where its parameter stands. That is
+// syntax only: the checker resolves every field at the use, and the
+// desugarer passes them all ahead of the explicit arguments. So the
+// kernel's type binds every field first, `(t: @Type 1) -> (o: IOrder t) ->
+// (lo: IZero t) -> t -> t -> t`, as it binds a leading `&`. A field whose
+// type names an explicit parameter before it cannot move ahead of it, and
+// stays named.
+
+// Note [Compiler-provided terms as postulates]
+//
+// Some terms no module defines: the compiler provides them. An allocation
+// `@Array.{ n }` is `@array_alloc n`, as the desugarer writes it, and a
+// constant of the built-in `TARGET` namespace (`TARGET.int_bits`,
+// `TARGET.os`) is whatever the target says. Each is a postulate, as an
+// extern is an axiom: `@array_alloc : @Int -> @Array`, and `TARGET.x` at
+// the type the checker gave it. The kernel checks what uses them, and
+// `ares check --axioms` lists them among what a definition holds with.
 
 // Note [Sizes the normaliser equates]
 //
@@ -1453,6 +1487,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         Ok(var(name, span))
     }
 
+    /// `@array_alloc : @Int -> @Array`, the allocation `@Array.{ n }` makes.
+    /// See Note [Compiler-provided terms as postulates].
+    fn array_alloc(&mut self, span: Span) -> Out<Raw> {
+        let array = self.machine_type("@Array", span)?;
+        let ty = raw(RawKind::Pi("_".into(), Box::new(var("@Int", span)), Box::new(array)), span);
+        self.postulate(ARRAY_ALLOC, ty, span)
+    }
+
+    /// A constant of the built-in `TARGET` namespace at `site`, a postulate
+    /// at the type the checker gave it.
+    /// See Note [Compiler-provided terms as postulates].
+    fn target_constant(&mut self, site: Aol<Expr>, name: StrId, scope: &Scope, span: Span) -> Out<Raw> {
+        let t = self.comp.units[scope.unit].checker.expr_ty(site).ok_or_else(|| format!("`{TARGET}.{name}`, which the checker did not type"))?;
+        let ty = self.frontend_type(t, scope)?;
+        self.postulate(&format!("{TARGET}.{name}"), ty, span)
+    }
+
     /// The postulated machine type `name`, at its parameters' sorts.
     fn machine_type(&mut self, name: &str, span: Span) -> Out<Raw> {
         let Some((_, params)) = MACHINE_TYPES.iter().find(|(n, _)| *n == name) else {
@@ -1711,8 +1762,17 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// is then the checker's.
     fn signature(&mut self, sig: Aol<Expr>, hidden: Option<&Hidden>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Vec<Solved>, Vec<StrId>)> {
         let fields: Vec<UseField> = self.ast().ctx_params.get(sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
-        if fields.iter().any(|f| f.before != 0) {
-            return Err("a `&` after explicit parameters".into());
+        // See Note [Fields after explicit parameters].
+        let mut explicit = Vec::new();
+        let mut cur = sig;
+        while let Expr::Arrow { binder, to, .. } = self.ast().expr(cur) {
+            explicit.push(*binder);
+            cur = *to;
+        }
+        for f in fields.iter().filter(|f| f.before != 0) {
+            if explicit.iter().take(f.before as usize).flatten().any(|b| self.written_name(f.ty, *b)) {
+                return Err("a `&` field whose type uses an explicit parameter before it".into());
+            }
         }
         let mut inner = scope.clone();
         let mut binders = Vec::new();
@@ -1768,6 +1828,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             .rev()
             .fold(body, |cod, (n, dom, span)| raw(RawKind::Pi(n.as_str().into(), Box::new(dom), Box::new(cod)), span));
         Ok((ty, names, profile, inner.labels))
+    }
+
+    /// Whether a written type mentions the name `x`.
+    fn written_name(&self, ty: Aol<Expr>, x: StrId) -> bool {
+        if let Some((a, b)) = self.ast().size_operands(ty) {
+            return self.written_name(a, x) || self.written_name(b, x);
+        }
+        match self.ast().expr(ty) {
+            Expr::Var { module: None, name } => *name == x,
+            Expr::App(a, b) => self.written_name(*a, x) || self.written_name(*b, x),
+            Expr::Arrow { from, to, .. } => self.written_name(*from, x) || self.written_name(*to, x),
+            Expr::Tuple(items) => self.ast().slice(*items).iter().any(|t| self.written_name(*t, x)),
+            Expr::RecordType { fields, .. } => self.ast().slice(*fields).iter().any(|f| self.written_name(f.ty, x)),
+            Expr::BinOp { lhs, rhs, .. } => self.written_name(*lhs, x) || self.written_name(*rhs, x),
+            Expr::UnOp { operand, .. } => self.written_name(*operand, x),
+            _ => false,
+        }
     }
 
     /// Whether a written type has a `_` in it.
@@ -1829,15 +1906,44 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
     }
 
+    /// The declaration a type name names in `scope`. A qualified `M.T` is
+    /// `T` as module `M` sees it: its own, or one it reaches, as CORE's
+    /// `Opt` is `O.Opt` under `$ @import O = ARESxOPT`.
+    /// See Note [Names qualified by a module].
     fn type_key(&self, module: Option<StrId>, name: StrId, scope: &Scope) -> Option<Key> {
         let homes = &self.homes[scope.unit];
         let own = self.comp.units[scope.unit].checker.module_name();
         let module = match module {
-            Some(q) => *homes.modules.get(&q)?,
+            Some(q) => {
+                let m = *homes.modules.get(&q)?;
+                if self.index.contains_key(&(m, name)) {
+                    m
+                } else {
+                    let seen = |u: usize| (self.comp.units[u].checker.module_name() == m).then(|| self.homes[u].types.get(&name).copied()).flatten();
+                    (0..self.comp.units.len()).find_map(seen)?
+                }
+            }
             None if self.index.contains_key(&(own, name)) => own,
             None => *homes.types.get(&name).or_else(|| homes.values.get(&name))?,
         };
         Some((module, name))
+    }
+
+    /// The union constructor `e`, `M.T.Tag` or `.Tag`, belongs to: the one
+    /// it names, or the one the checker found its type to be.
+    fn variant_key(&self, e: Aol<Expr>, module: Option<StrId>, ty: Option<StrId>, scope: &Scope) -> Out<Key> {
+        let Some(ty) = ty else {
+            let checker = self.comp.units[scope.unit].checker;
+            let t = checker.expr_ty(e).ok_or("a constructor whose type the checker did not record")?;
+            let types = checker.types();
+            let mut head = t;
+            while let TypeNode::App(f, _) = types.node(head) {
+                head = f;
+            }
+            let TypeNode::Con(name) = types.node(head) else { return Err("a constructor whose type the checker left open".into()) };
+            return self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"));
+        };
+        self.type_key(module, ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))
     }
 
     // ## Declared types
@@ -2640,12 +2746,18 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     },
                 }
             }
-            Expr::Variant { module, ty: Some(ty), tag, fields } => {
-                let key = self.type_key(*module, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
+            // See Note [Names qualified by a module].
+            Expr::Variant { ty: Some(m), fields, .. } if resolved.struct_lit_names.contains_key(&e) => {
+                let name = resolved.struct_lit_names[&e];
+                let key = self.type_key(Some(*m), name, scope).ok_or_else(|| format!("the type `{m}.{name}`, which no module in scope declares"))?;
+                self.reference(key, scope)?;
+                self.construct(e, key, StrId::intern(STRUCT_TAG), self.ast().slice(*fields), scope, span)
+            }
+            Expr::Variant { module, ty, tag, fields } => {
+                let key = self.variant_key(e, *module, *ty, scope)?;
                 self.reference(key, scope)?;
                 self.construct(e, key, *tag, self.ast().slice(*fields), scope, span)
             }
-            Expr::Variant { ty: None, .. } => Err("a constructor whose type is left to the context".into()),
             Expr::StructLit { ty, fields, spread: None } => {
                 let name = ty.or_else(|| resolved.struct_lit_names.get(&e).copied()).ok_or("a struct literal of no named type")?;
                 let key = self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;
@@ -2695,7 +2807,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::List(items) => self.sequence(e, *items, scope, span, None),
             Expr::Range { lo, hi } => self.range(e, *lo, *hi, scope, span, None),
             Expr::Slice { recv, slots } => self.slice(e, *recv, *slots, scope, span, None),
-            Expr::Array { .. } => Err("an array allocation, which is a compiler builtin".into()),
+            // See Note [Compiler-provided terms as postulates].
+            Expr::Array { size } => {
+                let alloc = self.array_alloc(span)?;
+                Ok(app(alloc, self.expr(*size, scope)?))
+            }
             // The reading the checker chose, written out by the parser.
             Expr::Interp { .. } if resolved.interp_quoted.contains(&e) => Err("an interpolated string quoted as code".into()),
             Expr::Interp { default, target, .. } => {
@@ -2903,6 +3019,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
         if let Some(op) = self.operation_use(site, module, name, scope, span)? {
             return Ok(op);
+        }
+        if module.is_some_and(|m| m.as_str() == TARGET) {
+            return self.target_constant(site, name, scope, span);
         }
         let key = self.value_key(Some(site), module, name, scope)?;
         let kname = self.reference(key, scope)?;
@@ -3531,7 +3650,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             return None;
         };
         let matches_param = matches!(self.ast().expr(*scrut), Expr::Var { module: None, name } if name == arg);
-        (matches_param && !self.ast().slice(*arms).is_empty()).then_some(*arms)
+        matches_param.then_some(*arms)
     }
 
     /// The values a lambda's body `scrut` matches: its parameters, in order.
@@ -3689,12 +3808,12 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let rows = self.arrow_rows(site, params.len(), &inner)?;
         inner.row = rows.last().and_then(|(r, _)| (!r.is_empty()).then(|| std::rc::Rc::new(r.clone())));
         let body = match (self.ast().expr(body), params) {
-            (Expr::Match { scrut, arms, arity }, _) if !self.ast().slice(*arms).is_empty() && *arity as usize == params.len() => {
+            (Expr::Match { scrut, arms, arity }, _) if *arity as usize == params.len() => {
                 let scruts = self.matched_params(*scrut, params)?;
                 let scruts = scruts.into_iter().map(|x| self.expr(x, &inner)).collect::<Out<Vec<_>>>()?;
                 self.matching(scruts, *arms, &inner, span)?
             }
-            (Expr::Match { .. }, _) => return Err("an empty match".into()),
+            (Expr::Match { .. }, _) => return Err("a match on other values than the lambda's parameters".into()),
             _ if !apart.is_empty() => {
                 let (occs, pats): (Vec<Raw>, Vec<Aol<Pattern>>) = apart.into_iter().map(|(n, p)| (var(&n, span), p)).unzip();
                 self.destructure(occs, pats, body, &inner, span)?
