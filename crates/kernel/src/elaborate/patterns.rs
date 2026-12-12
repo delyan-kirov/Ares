@@ -74,6 +74,9 @@ enum Pat {
     /// binds the others to, with the record type of what they leave.
     Record { labels: Vec<StrId>, open: bool, fields: Vec<(usize, Pat)>, rest: Option<(StrId, RecShape)> },
     Test(Test),
+    /// `inner`, with `name` bound to the record of the fields of `shape`
+    /// projected off the value: the `..rest` of a struct pattern.
+    Rest { name: StrId, shape: RecShape, inner: Box<Pat> },
     /// `inner` matched against `f` applied to the value: a step of a
     /// sequence view, from the `back` for `@ISeqViewBack`. `id` tells
     /// views apart.
@@ -245,10 +248,14 @@ impl<'a> Elab<'_, 'a, '_> {
             Some(_) => return Err("a record pattern whose rest is taken apart".into()),
         };
         if let Some(key) = self.struct_key_of(t, scope) {
-            if rest_name.is_some() {
-                return Err("the rest of a struct bound as a record".into());
+            let pat = self.constructor_pattern(key, StrId::intern(STRUCT_TAG), fields, scope)?;
+            let (Some(name), Some(r)) = (rest_name, rest) else { return Ok(pat) };
+            let rt = checker.literal_pattern_ty(r).ok_or("the rest of a struct pattern the checker did not type")?;
+            let shape = self.record_of(rt, scope).ok_or("the rest of a struct pattern that is not a record")??;
+            if shape.tail.is_some() {
+                return Err("the rest of a struct pattern left open".into());
             }
-            return self.constructor_pattern(key, StrId::intern(STRUCT_TAG), fields, scope);
+            return Ok(Pat::Rest { name, shape, inner: Box::new(pat) });
         }
         let shape = self.record_of(t, scope).ok_or("a record pattern on a value that is not a record")??;
         let labels: Vec<StrId> = shape.fields.iter().map(|(l, _)| *l).collect();
@@ -457,6 +464,14 @@ impl<'a> Elab<'_, 'a, '_> {
     fn case_tree(&mut self, mut occs: Vec<Raw>, mut rows: Vec<Row>, scope: &Scope, span: Span) -> Out<Raw> {
         loop {
             for row in rows.iter_mut() {
+                for c in 0..row.pats.len() {
+                    let Pat::Rest { .. } = &row.pats[c] else { continue };
+                    let Pat::Rest { name, shape, inner } = std::mem::replace(&mut row.pats[c], Pat::Any(None)) else { unreachable!("a rest") };
+                    let values = shape.fields.iter().map(|(l, _)| raw(RawKind::Field(Box::new(occs[c].clone()), l.as_str().into()), span)).collect();
+                    let built = self.build_record(&shape, values, None, span)?;
+                    row.binds.push((name, built));
+                    row.pats[c] = *inner;
+                }
                 for (c, p) in row.pats.iter_mut().enumerate() {
                     if let Pat::Any(Some(x)) = p {
                         row.binds.push((*x, occs[c].clone()));
@@ -504,7 +519,7 @@ impl<'a> Elab<'_, 'a, '_> {
                     let (id, f) = (id.clone(), f.clone());
                     self.split_view(occs, rows, c, id, f, scope, span)
                 }
-                Pat::Any(_) | Pat::Tuple(_) | Pat::Record { .. } => unreachable!("taken apart above"),
+                Pat::Any(_) | Pat::Tuple(_) | Pat::Record { .. } | Pat::Rest { .. } => unreachable!("taken apart above"),
             },
         }
     }

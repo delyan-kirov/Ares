@@ -258,7 +258,9 @@ decided:
   ones it leaves. Instantiating a row variable puts its fields after the
   written ones, so such a use is eta-expanded with the permutation to the
   sorted order; a struct passed where a record is expected is the record of
-  its projections; and an argument the checker promoted (`f {1, 2}`) the
+  its projections, and so is the `..rest` of a record pattern on a struct,
+  of the fields the pattern leaves, at the record type the checker gave
+  it; and an argument the checker promoted (`f {1, 2}`) the
   record of its components. A binder that takes its value apart, a
   signature's record parameter included, is a case tree of one row.
 - A sized tensor `@Tensor n a` is a postulated machine type, and a literal

@@ -181,8 +181,10 @@ impl<'a> Checker<'a> {
         }
         // `..name` binds the leftover fields as a record over the row tail (which
         // unification has bound to the remaining fields); `.._` is a discard.
+        // The kernel's re-check reads that record type off the rest.
         if let Some(r) = rest {
             let rec = self.unifier.types.record(tail);
+            self.literal_pattern_tys.insert(r, rec);
             self.type_pattern(r, rec)?;
         }
         Ok(())
