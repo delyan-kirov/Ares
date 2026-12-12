@@ -465,6 +465,8 @@ const NAT_INSTANCES: &[(&str, &str)] =
 const PRELUDE_OPERATORS: &[&str] = &["+", "-", "*", "<", ">", "<=", ">=", "==", "!=", "not"];
 
 const CORE: &str = "CORE";
+const TARGET: &str = "TARGET";
+const ARRAY_ALLOC: &str = "@array_alloc";
 const LEFT_OPEN: &str = "a type the checker left open";
 const ROW: &str = "@Row";
 const LABEL: &str = "@Label";
@@ -820,6 +822,16 @@ fn sort(level: u32, span: Span) -> Raw {
 // (Opt @Int) @Int {}` there, a tuple for several, and each instance field's
 // written class is walked beside it.
 // See Note [Solutions read off the use's type].
+
+// Note [Compiler-provided terms as postulates]
+//
+// Some terms no module defines: the compiler provides them. An allocation
+// `@Array.{ n }` is `@array_alloc n`, as the desugarer writes it, and a
+// constant of the built-in `TARGET` namespace (`TARGET.int_bits`,
+// `TARGET.os`) is whatever the target says. Each is a postulate, as an
+// extern is an axiom: `@array_alloc : @Int -> @Array`, and `TARGET.x` at
+// the type the checker gave it. The kernel checks what uses them, and
+// `ares check --axioms` lists them among what a definition holds with.
 
 // Note [Sizes the normaliser equates]
 //
@@ -1451,6 +1463,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             self.emit(item).map_err(|d| d.root().msg.clone())?;
         }
         Ok(var(name, span))
+    }
+
+    /// `@array_alloc : @Int -> @Array`, the allocation `@Array.{ n }` makes.
+    /// See Note [Compiler-provided terms as postulates].
+    fn array_alloc(&mut self, span: Span) -> Out<Raw> {
+        let array = self.machine_type("@Array", span)?;
+        let ty = raw(RawKind::Pi("_".into(), Box::new(var("@Int", span)), Box::new(array)), span);
+        self.postulate(ARRAY_ALLOC, ty, span)
+    }
+
+    /// A constant of the built-in `TARGET` namespace at `site`, a postulate
+    /// at the type the checker gave it.
+    /// See Note [Compiler-provided terms as postulates].
+    fn target_constant(&mut self, site: Aol<Expr>, name: StrId, scope: &Scope, span: Span) -> Out<Raw> {
+        let t = self.comp.units[scope.unit].checker.expr_ty(site).ok_or_else(|| format!("`{TARGET}.{name}`, which the checker did not type"))?;
+        let ty = self.frontend_type(t, scope)?;
+        self.postulate(&format!("{TARGET}.{name}"), ty, span)
     }
 
     /// The postulated machine type `name`, at its parameters' sorts.
@@ -2695,7 +2724,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::List(items) => self.sequence(e, *items, scope, span, None),
             Expr::Range { lo, hi } => self.range(e, *lo, *hi, scope, span, None),
             Expr::Slice { recv, slots } => self.slice(e, *recv, *slots, scope, span, None),
-            Expr::Array { .. } => Err("an array allocation, which is a compiler builtin".into()),
+            // See Note [Compiler-provided terms as postulates].
+            Expr::Array { size } => {
+                let alloc = self.array_alloc(span)?;
+                Ok(app(alloc, self.expr(*size, scope)?))
+            }
             // The reading the checker chose, written out by the parser.
             Expr::Interp { .. } if resolved.interp_quoted.contains(&e) => Err("an interpolated string quoted as code".into()),
             Expr::Interp { default, target, .. } => {
@@ -2903,6 +2936,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
         if let Some(op) = self.operation_use(site, module, name, scope, span)? {
             return Ok(op);
+        }
+        if module.is_some_and(|m| m.as_str() == TARGET) {
+            return self.target_constant(site, name, scope, span);
         }
         let key = self.value_key(Some(site), module, name, scope)?;
         let kname = self.reference(key, scope)?;

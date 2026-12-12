@@ -179,6 +179,11 @@ decided:
   types. The other machine types are postulated, and so are their literals
   and each integer cast between two of them. Externs are axioms at their
   types; `@refl`, `@transp` and `@cast A B e x` are the kernel's primitives.
+  The terms the compiler provides are postulates as externs are: an
+  allocation `@Array.{ n }` is `@array_alloc n`, with
+  `@array_alloc : @Int -> @Array`, and a constant of the `TARGET`
+  namespace is one at the type the checker gave it. `ares check --axioms`
+  lists them among what a definition holds with.
 - Effects stay outside the kernel (#569): it types them and never runs
   them. A row is data over postulated labels, one per effect applied to its
   arguments, in the order the row is written or the checker has it, which

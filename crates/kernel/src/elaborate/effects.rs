@@ -507,6 +507,11 @@ impl<'a> Elab<'_, 'a, '_> {
                 let name = self.comp.resolved.struct_lit_names[&e];
                 self.struct_step(e, name, *fields, scope, span, bound)
             }
+            // See Note [Compiler-provided terms as postulates].
+            Expr::Array { size } => {
+                let n = self.value(*size, scope, bound)?;
+                Ok(Step::Value(app(self.array_alloc(span)?, n)))
+            }
             _ if self.comp.resolved.tensor_exprs.contains(&e) => self.tensor_literal(e, scope, span, Some(bound)).map(Step::Value),
             Expr::List(items) => self.sequence(e, *items, scope, span, Some(bound)).map(Step::Value),
             Expr::Range { lo, hi } => self.range(e, *lo, *hi, scope, span, Some(bound)).map(Step::Value),
@@ -594,6 +599,7 @@ impl<'a> Elab<'_, 'a, '_> {
             Expr::Handle { .. } => true,
             Expr::Tuple(items) => any(self.ast().slice(*items)),
             Expr::Field { record, .. } => self.effectful(*record, scope),
+            Expr::Array { size } => self.effectful(*size, scope),
             Expr::List(items) => any(self.ast().slice(*items)),
             Expr::Range { lo, hi } => self.effectful(*lo, scope) || hi.is_some_and(|hi| self.effectful(hi, scope)),
             Expr::Slice { recv, slots } => {
