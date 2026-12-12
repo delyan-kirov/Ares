@@ -307,8 +307,9 @@ decided:
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (tensor
-builtins, patterns and slices; proofs of `&` propositions,
-#540). A definition whose body is the problem is
+builtins, patterns and slices; proofs of `&` propositions, #540; a match
+on a value whose indices are not variables, `tail` in INDEXED_FAMILIES).
+A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
 (`n + n` is `2 * n`), and the kernel's conversion only computes, so a
@@ -323,11 +324,11 @@ re-check over the library and every example.
 
 Over the examples, the library and every application module the kernel
 checks about 4500 definitions, about 470 of them assuming their recursion
-terminates, takes about 800 externs as axioms, and names about 50. The
+terminates, takes about 800 externs as axioms, and names about 25. The
 re-check has found two frontend gaps so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
 index of a family at a bare `@Type` that took a type at any level, which
-the frontend now refuses. Next: the named categories that need no
-decision, the kernel in `ares build`, then retiring `check.checker` and the
-scripts (#634).
+the frontend now refuses. Next: a match on a non-variable index, the
+kernel in `ares build`, then retiring `check.checker` and the scripts
+(#634).
 
