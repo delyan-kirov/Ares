@@ -260,6 +260,16 @@ fn the_kernel_states_compiler_provided_terms_as_postulates() {
     }
 }
 
+#[test]
+fn the_kernel_states_names_qualified_by_a_module() {
+    // `O.Opt` is CORE's `Opt` as `ARESxOPT` sees it, and `L.Box.{ .. }` a
+    // literal and a pattern of `L`'s struct `Box`.
+    // See Note [Names qualified by a module].
+    let cases: &[(&str, &[&str])] =
+        &[("examples/IMPORT_ALIAS.ares", &["found", "ck_type", "ck_ctor"]), ("examples/QUALIFIED_LITERALS.ares", &["box", "cube", "volume"])];
+    assert_checked(cases);
+}
+
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
 fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {

@@ -184,6 +184,11 @@ decided:
   `@array_alloc : @Int -> @Array`, and a constant of the `TARGET`
   namespace is one at the type the checker gave it. `ares check --axioms`
   lists them among what a definition holds with.
+- Types are named globally in the frontend, so a qualified type `M.T` is
+  the declaration of `T` that module `M` sees, its own or one it imports:
+  `O.Opt` under `$ @import O = ARESxOPT` is CORE's `Opt`. `M.T.{ .. }`
+  with `M` a module or an alias is a literal or a pattern of `M`'s struct
+  `T` (#449).
 - Effects stay outside the kernel (#569): it types them and never runs
   them. A row is data over postulated labels, one per effect applied to its
   arguments, in the order the row is written or the checker has it, which

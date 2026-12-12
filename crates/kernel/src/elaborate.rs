@@ -823,6 +823,16 @@ fn sort(level: u32, span: Span) -> Raw {
 // written class is walked beside it.
 // See Note [Solutions read off the use's type].
 
+// Note [Names qualified by a module]
+//
+// The frontend's types are named globally: `O.Opt` under
+// `$ @import O = ARESxOPT` is CORE's `Opt`, which `ARESxOPT` uses but does
+// not declare. So a qualified type `M.T` is the declaration of `T` that
+// module `M` sees, its own or one it imports, looked up in the units of `M`
+// (a module in parts has one per part). `M.T.{ .. }` with `M` a module or an
+// alias is a literal of the struct `T` (#449), and so is the pattern
+// written that way, not a constructor `T` of a union `M`.
+
 // Note [Compiler-provided terms as postulates]
 //
 // Some terms no module defines: the compiler provides them. An allocation
@@ -1858,11 +1868,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
     }
 
+    /// The declaration a type name names in `scope`. A qualified `M.T` is
+    /// `T` as module `M` sees it: its own, or one it reaches, as CORE's
+    /// `Opt` is `O.Opt` under `$ @import O = ARESxOPT`.
+    /// See Note [Names qualified by a module].
     fn type_key(&self, module: Option<StrId>, name: StrId, scope: &Scope) -> Option<Key> {
         let homes = &self.homes[scope.unit];
         let own = self.comp.units[scope.unit].checker.module_name();
         let module = match module {
-            Some(q) => *homes.modules.get(&q)?,
+            Some(q) => {
+                let m = *homes.modules.get(&q)?;
+                if self.index.contains_key(&(m, name)) {
+                    m
+                } else {
+                    let seen = |u: usize| (self.comp.units[u].checker.module_name() == m).then(|| self.homes[u].types.get(&name).copied()).flatten();
+                    (0..self.comp.units.len()).find_map(seen)?
+                }
+            }
             None if self.index.contains_key(&(own, name)) => own,
             None => *homes.types.get(&name).or_else(|| homes.values.get(&name))?,
         };
@@ -2668,6 +2690,13 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                         None => Ok(raw(RawKind::Field(Box::new(r), name.as_str().into()), span)),
                     },
                 }
+            }
+            // See Note [Names qualified by a module].
+            Expr::Variant { ty: Some(m), fields, .. } if resolved.struct_lit_names.contains_key(&e) => {
+                let name = resolved.struct_lit_names[&e];
+                let key = self.type_key(Some(*m), name, scope).ok_or_else(|| format!("the type `{m}.{name}`, which no module in scope declares"))?;
+                self.reference(key, scope)?;
+                self.construct(e, key, StrId::intern(STRUCT_TAG), self.ast().slice(*fields), scope, span)
             }
             Expr::Variant { module, ty: Some(ty), tag, fields } => {
                 let key = self.type_key(*module, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
