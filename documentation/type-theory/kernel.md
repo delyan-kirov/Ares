@@ -1,9 +1,9 @@
 # The observational kernel
 
 **Status:** plan step 1 of issue #406, a separate crate, `crates/kernel`.
-Since #634 `ares check` hands it every module the frontend accepts
-(section 7).
-**Date:** 2026-11-10, section 7 2026-11-30.
+Since #634 `ares check`, `ares build` and `ares run` hand it every module
+the frontend accepts (section 7).
+**Date:** 2026-11-10, section 7 2026-12-13.
 **Scope:** what the kernel checks, the Ares it reads, how it
 computes, and where it departs from the published system.
 
@@ -133,7 +133,8 @@ with the kernel as the one trusted checker (#634). The path is the de Bruijn
 criterion, as in Lean, Coq and Agda: the frontend checker stays the one users
 meet, and every definition it accepts is elaborated to the kernel's input and
 checked again by the kernel. A definition the frontend accepts and the kernel
-rejects is a compiler bug, and `ares check` fails with an error that says so.
+rejects is a compiler bug, and `ares check`, `ares build` and `ares run`
+fail with an error that says so (section 7.1).
 
 `kernel::elaborate` reads the frontend's checked tree with what its checker
 decided:
@@ -335,6 +336,60 @@ in a category that needs a decision. The
 re-check has found two frontend gaps so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
 index of a family at a bare `@Type` that took a type at any level, which
-the frontend now refuses. Next: the kernel in `ares build`, then
-retiring `check.checker` and the scripts (#634).
+the frontend now refuses. Next: the decisions the named categories need,
+then retiring `check.checker` and the scripts (#634).
+
+### 7.1 In `ares build` and `ares run`
+
+`ares check` re-checks the root module's definitions and the imported ones
+they reach, and reports on each (`--kernel`, `--axioms`). `ares build` and
+`ares run` re-check every module of the program, each once, as the step
+`KERNEL CHECKING`, after the frontend's check and before code generation
+or the run (`kernel::elaborate::recheck_units`). A rejection fails the
+command with the compiler-bug error; a named definition is not an error,
+since it is an axiom at its type and what uses it is still checked.
+
+Each module's verdict is cached in `ares-artifacts/kernel/<module>.ok`
+beside the root file, under a key of the compiler (its version and its
+executable's size and time), the module's source and the sources of every
+module it can reach. A module whose key matches is trusted: its
+definitions are not checked again, and one that another module uses goes
+to the kernel as an axiom at its type, its body neither elaborated nor
+checked, but for a definition that returns a type, which conversion may
+need to unfold. An axiom only takes definitional equalities away, so a
+verdict reached against trusted modules holds of the whole program; a use
+that needed a body to unfold fails, and the driver then re-checks the
+whole program with nothing trusted before it reports anything (Note
+[Units re-checked before] in `elaborate.rs`). So a build that changed
+nothing re-checks nothing, and one that changed a module re-checks that
+module and the ones that import it.
+
+There is no option to turn the re-check off. The hidden flag `--no-kernel`
+skips it in `build` and `run`, for bisecting a compiler bug it reports.
+
+Cost, release build, the cache empty (2026-12-13):
+
+| Program | frontend (`run --no-kernel`) | kernel step | share |
+|---|---|---|---|
+| the corpus (every example imported by one root) | 1.4 s | 0.3 s | about 20% |
+| alec (`applications/alec`) | 0.5 s | 1.2 s | about 240% |
+
+The kernel's work is counted in steps (`kernel::steps`: each term checked
+or inferred, each conversion decided); `ares check --kernel` prints them.
+Over the library and the examples it takes about 285 steps per definition
+it checks. Two guards in `crates/ares/tests/kernel_recheck.rs` hold the
+cost: the steps per definition over the corpus, pinned with headroom in
+every `cargo test`, and, under `cargo test --release`, the kernel step's
+time against the rest of `ares run`: at most half on the corpus, and on
+alec, when the applications are checked out, at most what it costs today.
+alec is over the milestone's budget of half the frontend's time: its
+effectful parser and code generator elaborate to large terms (`PARSE`'s
+`spec_go` is about 15000 nodes), and a match on its large mutual types
+instantiates a recursor with a method per constructor. The cache makes an
+unchanged or one-module rebuild pay for what changed only.
+
+The language server does not run the kernel. Doing so on save would need
+the editor's base (`lsp::analysis`) to keep each module's verdict as the
+build cache does, keyed by its checked source, so an edit re-checks the
+edited module and its importers, off the typing path.
 

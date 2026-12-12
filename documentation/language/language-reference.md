@@ -2360,7 +2360,7 @@ is `MAIN.ares` in the current directory (or the sole `.ares` file there).
 | Command | Effect |
 | --- | --- |
 | `run` | run a program (needs `$ @main`) on the interpreter; extra args pass to it |
-| `build` | compile a program to a native executable beside the source |
+| `build` | compile a program to a native executable beside the source, in `ares-artifacts/` |
 | `check` | run `@build`, expand metaprograms, run `$ !` checks, check again with the kernel, print inferred types (`--kernel`: and what the kernel checked) |
 | `expand` | print the source after expansion, to inspect what a metaprogram made |
 | `emit-c` | emit standalone C to stdout |
@@ -2370,6 +2370,10 @@ is `MAIN.ares` in the current directory (or the sole `.ares` file there).
 | `fix` | apply every fix the compiler is sure of, rechecking until none is left |
 | `explain` | explain a diagnostic code (`ares explain TYPE_MISMATCH`) |
 | `lsp` | run the language server on stdin/stdout (see `documentation/tooling/lsp.md`) |
+
+`run` and `build` have the kernel check every module of the program again
+(16), and remember in `ares-artifacts/kernel/` which modules passed, so the
+next run checks only what changed.
 
 Flags: `--target=ARCH-OS` cross-compiles (e.g. `x86_64-linux`, `wasm32-wasi`);
 `-h` / `--help` prints usage.
@@ -2425,7 +2429,10 @@ prints each global with its type; such a module is not compiled.
 
 Every other module is checked by the kernel too, after the compiler's checker
 accepts it (#634): each definition is elaborated to the kernel's input with
-what the checker decided made explicit, and checked again. A definition the
+what the checker decided made explicit, and checked again. `ares check` does
+this for the module it checks and what it uses; `ares run` and `ares build`
+for every module of the program, skipping the ones whose sources and
+imports are unchanged since they last passed. A definition the
 kernel rejects is a compiler bug, reported as an error. `ares check --kernel`
 prints which definitions the kernel checked, and why it did not check the
 others (effects, general recursion, and the other forms it does not read
