@@ -3650,7 +3650,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             return None;
         };
         let matches_param = matches!(self.ast().expr(*scrut), Expr::Var { module: None, name } if name == arg);
-        (matches_param && !self.ast().slice(*arms).is_empty()).then_some(*arms)
+        matches_param.then_some(*arms)
     }
 
     /// The values a lambda's body `scrut` matches: its parameters, in order.
@@ -3808,12 +3808,12 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let rows = self.arrow_rows(site, params.len(), &inner)?;
         inner.row = rows.last().and_then(|(r, _)| (!r.is_empty()).then(|| std::rc::Rc::new(r.clone())));
         let body = match (self.ast().expr(body), params) {
-            (Expr::Match { scrut, arms, arity }, _) if !self.ast().slice(*arms).is_empty() && *arity as usize == params.len() => {
+            (Expr::Match { scrut, arms, arity }, _) if *arity as usize == params.len() => {
                 let scruts = self.matched_params(*scrut, params)?;
                 let scruts = scruts.into_iter().map(|x| self.expr(x, &inner)).collect::<Out<Vec<_>>>()?;
                 self.matching(scruts, *arms, &inner, span)?
             }
-            (Expr::Match { .. }, _) => return Err("an empty match".into()),
+            (Expr::Match { .. }, _) => return Err("a match on other values than the lambda's parameters".into()),
             _ if !apart.is_empty() => {
                 let (occs, pats): (Vec<Raw>, Vec<Aol<Pattern>>) = apart.into_iter().map(|(n, p)| (var(&n, span), p)).unzip();
                 self.destructure(occs, pats, body, &inner, span)?

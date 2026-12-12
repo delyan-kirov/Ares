@@ -176,6 +176,8 @@ decided:
   `@Nat` and `@Int` and by a postulated comparison on another machine
   type, and a sequence piece `[p1, .., pk]` is `k` steps of its
   `@ISeqView`, each a `SeqView.More` pattern on the view of what is left.
+  The empty match, `@absurd` on a union with no constructors, is the
+  kernel's match with no arms: the recursor with no methods.
 - `@Nat`, `@Int`, `Bool` and CORE's `+`, `*`, `==` and `<` on `@Nat` are the
   prelude's, so sizes compute, and so are the operators the checker folds in
   types. The other machine types are postulated, and so are their literals

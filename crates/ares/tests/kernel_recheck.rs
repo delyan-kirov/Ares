@@ -290,6 +290,13 @@ fn the_kernel_states_fields_after_explicit_parameters() {
     assert_checked(&[("examples/IMPLICITS.ares", &["clamp_below", "ck_fields", "ck_partial"])]);
 }
 
+#[test]
+fn the_kernel_states_the_empty_match() {
+    // `absurd`'s `@absurd` is the match with no arms on a union with no
+    // constructors: the recursor with no methods.
+    assert_checked(&[("library/CORE.ares", &["absurd"])]);
+}
+
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
 fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {
