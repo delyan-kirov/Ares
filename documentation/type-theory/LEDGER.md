@@ -182,8 +182,13 @@ reported for it (#582, Note [The axiom report is complete] in
 `ares check` hands to the kernel, shows it for each of its globals. That a
 global checked in its cut holds in the whole signature too is weakening,
 argued in that Note and tested for every signature between the two
-(`a_global_holds_in_every_signature_between_its_cut_and_the_whole`, #630);
-the Lean model does not state it.
+(`a_global_holds_in_every_signature_between_its_cut_and_the_whole`, #630).
+The Lean model proves it for its rules (#467,
+`consistency-proof/Proofs/Weakening.lean`): a derivation over a signature
+is one over any signature that holds its declarations renumbered in order,
+its globals renumbered (`Deriv.mapG`), and so is a declaration's
+well-formedness (`DeclWith.mapG`). That the edges are complete stays shown
+per script, so the row stays published-uncovered.
 
 ## Rules
 
