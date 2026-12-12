@@ -119,6 +119,8 @@ pub struct Report {
     pub rejected: Vec<(String, Diagnostic)>,
     /// What each definition in the kernel's signature holds with.
     pub rests_on: Vec<RestsOn>,
+    /// The steps the kernel took ([`crate::steps`]).
+    pub steps: u64,
 }
 
 /// What a definition holds with (Lean's `#print axioms`): the axioms it
@@ -162,6 +164,7 @@ fn rests_on_assuming(sig: &Signature, id: GlobalId) -> (BTreeSet<GlobalId>, Vec<
 /// rests on, so the axioms reported for it are checked to be all it needs; a
 /// failure is a rejection. See Note [The axiom report is complete].
 pub fn recheck_module(comp: &Compilation, root: usize, src: &str, cut: bool) -> Report {
+    let start = crate::steps();
     let reported = (0..comp.units.len()).map(|u| u == root).collect();
     let mut elab = Elab::new(comp, src, reported, vec![false; comp.units.len()]);
     let mut report = Report::default();
@@ -190,6 +193,7 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str, cut: bool) -> 
     let mut rejected: Vec<_> = elab.rejected.drain().collect();
     rejected.sort_by_key(|((_, n), _)| n.as_str());
     report.rejected = rejected.into_iter().map(|((_, n), d)| (n.to_string(), d)).collect();
+    report.steps = crate::steps() - start;
     report
 }
 
@@ -199,13 +203,16 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str, cut: bool) -> 
 /// earlier compile from the same sources, and a use of one of its
 /// definitions takes it as an axiom at its type, unless it returns a type.
 /// See Note [Units re-checked before]. One report per unit, empty for a
-/// trusted one, with no `rests_on`.
+/// trusted one, with no `rests_on`; each counts the steps taken while its
+/// own definitions were elaborated.
 pub fn recheck_units(comp: &Compilation, order: &[usize], trusted: &[bool]) -> Vec<Report> {
     let reported = trusted.iter().map(|t| !t).collect();
     let mut elab = Elab::new(comp, "", reported, trusted.to_vec());
     let mut reports: Vec<Report> = comp.units.iter().map(|_| Report::default()).collect();
     for &u in order.iter().filter(|&&u| !trusted[u]) {
+        let start = crate::steps();
         elab.unit(u, &mut reports[u]);
+        reports[u].steps = crate::steps() - start;
     }
     let mut rejected: Vec<_> = elab.rejected.drain().collect();
     rejected.sort_by_key(|((_, n), _)| n.as_str());

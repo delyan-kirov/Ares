@@ -107,6 +107,7 @@ impl ConversionChecker<'_> {
     // Algorithm [Typed conversion]
     /// `a` and `b` are equal values of type `ty`.
     pub fn conv(&mut self, ty: &Val, a: &Val, b: &Val) -> bool {
+        crate::step();
         // Rule [Proof-Irrelevance]
         // See Note [Proof irrelevance is decided by the type].
         if self.is_proposition(ty) {
@@ -311,6 +312,7 @@ impl ConversionChecker<'_> {
 
     /// `a` and `b` are equal types.
     pub fn conv_type(&mut self, a: &Val, b: &Val) -> bool {
+        crate::step();
         if self.same_application(a, b) {
             return true;
         }

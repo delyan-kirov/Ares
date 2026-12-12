@@ -2351,6 +2351,7 @@ pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
         for (name, why) in &report.opaque {
             println!("kernel: not checked {name}: {why}");
         }
+        println!("kernel: {} steps", report.steps);
     }
     if print.axioms {
         println!();

@@ -4,7 +4,9 @@
 //! nothing, the dependent definitions of `INDEXED_FAMILIES` must be among
 //! those it checks in full, and so must the effectful code of `EFFECTS`, the
 //! examples of effect subsumption and the level-polymorphic definitions of
-//! `UNIVERSE_LEVELS`.
+//! `UNIVERSE_LEVELS`. Two guards keep the re-check's cost in bounds: the
+//! kernel's steps per definition it checks over the corpus, and, in a
+//! release build, its time against the frontend's.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,6 +33,13 @@ fn check_printing(path: &Path, flag: &str) -> (bool, String) {
     (out.status.success(), text)
 }
 
+/// The most kernel steps ([`kernel::steps`]) per definition it checks, over
+/// every library module and example as `ares check --kernel` re-checks them,
+/// a deterministic guard on the re-check's cost (#634). Measured at 285 when
+/// pinned (778285 steps over 2732 definitions), with half again as headroom.
+/// A change that lowers it should lower this too.
+const STEPS_PER_DEFINITION: u64 = 430;
+
 #[test]
 fn the_kernel_rejects_nothing_the_frontend_accepts() {
     let mut files = Vec::new();
@@ -45,16 +54,16 @@ fn the_kernel_rejects_nothing_the_frontend_accepts() {
     files.sort();
     assert!(files.len() > 50, "found only {} corpus files", files.len());
     let chunks: Vec<Vec<PathBuf>> = files.chunks(files.len().div_ceil(8)).map(<[PathBuf]>::to_vec).collect();
-    let failures: Vec<String> = std::thread::scope(|s| {
+    let checked: Vec<(PathBuf, String)> = std::thread::scope(|s| {
         let workers: Vec<_> = chunks
             .into_iter()
             .map(|chunk| {
                 s.spawn(move || {
                     chunk
-                        .iter()
-                        .filter_map(|path| {
-                            let (_, text) = check(path);
-                            text.contains("compiler bug (#634)").then(|| format!("{}:\n{text}", path.display()))
+                        .into_iter()
+                        .map(|path| {
+                            let (_, text) = check(&path);
+                            (path, text)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -62,7 +71,20 @@ fn the_kernel_rejects_nothing_the_frontend_accepts() {
             .collect();
         workers.into_iter().flat_map(|w| w.join().expect("a worker")).collect()
     });
+    let failures: Vec<String> = checked
+        .iter()
+        .filter(|(_, text)| text.contains("compiler bug (#634)"))
+        .map(|(path, text)| format!("{}:\n{text}", path.display()))
+        .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let steps: u64 = checked.iter().flat_map(|(_, t)| t.lines()).filter_map(|l| l.strip_prefix("kernel: ")?.strip_suffix(" steps")?.parse::<u64>().ok()).sum();
+    let definitions = checked.iter().flat_map(|(_, t)| t.lines()).filter(|l| l.starts_with("kernel: checked ")).count() as u64;
+    assert!(definitions > 2000, "the kernel checks only {definitions} definitions");
+    assert!(
+        steps <= STEPS_PER_DEFINITION * definitions,
+        "the kernel took {steps} steps over {definitions} definitions, {} each, over the budget of {STEPS_PER_DEFINITION}",
+        steps / definitions
+    );
 }
 
 #[test]
@@ -575,4 +597,57 @@ fn run_rechecks_every_module_once_and_trusts_the_unchanged() {
         assert_ne!(cold[m].0, warm[m].0, "`{m}` changed and kept its key");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+/// The fastest of three runs of `ares run` on `file` in `dir`, passing the
+/// program `args`, with the kernel's re-check (from no cache) or without it.
+fn fastest_run(dir: &Path, file: &str, args: &[&str], kernel: bool) -> std::time::Duration {
+    let cache = dir.join(file).parent().expect("a directory").join("ares-artifacts/kernel");
+    (0..3)
+        .map(|_| {
+            let _ = std::fs::remove_dir_all(&cache);
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_ares"));
+            if !kernel {
+                cmd.arg("--no-kernel");
+            }
+            let start = std::time::Instant::now();
+            let out = cmd.args(["run", file, "--"]).args(args).current_dir(dir).output().expect("ares runs");
+            let took = start.elapsed();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            took
+        })
+        .min()
+        .expect("three runs")
+}
+
+/// What the kernel's re-check costs in `ares run` on `file` in `dir`, as a
+/// share of what the run costs without it: parsing, the frontend's check,
+/// compile-time code, lowering and a run that does next to nothing (`args`).
+fn kernel_share(dir: &Path, file: &str, args: &[&str]) -> f64 {
+    let without = fastest_run(dir, file, args, false);
+    let with = fastest_run(dir, file, args, true);
+    with.saturating_sub(without).as_secs_f64() / without.as_secs_f64()
+}
+
+/// The re-check's cost against the frontend's, timed (#634): over the whole
+/// corpus at most half of it, the milestone's budget. alec, when the
+/// applications are checked out, is held to what it costs today, which is
+/// over the budget: its effectful parser elaborates to large terms. A run
+/// that changed nothing, or one module, pays only for what changed. Timing
+/// means a release build: `cargo test --release`.
+/// See Note [Effectful code as computations].
+/// See Note [Units re-checked before].
+#[test]
+#[cfg_attr(debug_assertions, ignore = "times the compiler, so needs a release build")]
+fn the_kernel_costs_at_most_half_the_frontend() {
+    let dir = corpus_copy("cost");
+    let share = kernel_share(&dir, "tests/ROOT.ares", &[]);
+    assert!(share <= 0.5, "the kernel's re-check of the corpus costs {:.0}% of the frontend's work", share * 100.0);
+    let _ = std::fs::remove_dir_all(&dir);
+    let alec = root().join("applications/alec");
+    if alec.join("MAIN.ares").exists() {
+        let share = kernel_share(&alec, "MAIN.ares", &["--help"]);
+        assert!(share <= 4.0, "the kernel's re-check of alec costs {:.0}% of the frontend's work", share * 100.0);
+    }
 }

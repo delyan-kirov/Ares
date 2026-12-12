@@ -1190,6 +1190,7 @@ impl Checker<'_> {
 
     // Algorithm [Bidirectional checking]
     fn check(&self, ctx: &mut Context, raw: &Raw, expected: &Val) -> Result<Term> {
+        crate::step();
         let term = self.check_relevant(ctx, raw, expected)?;
         // Rule [Proof-Witness]
         // See Note [Proofs evaluate to an irrelevant witness].
@@ -1370,6 +1371,7 @@ impl Checker<'_> {
     }
 
     fn infer(&self, ctx: &mut Context, raw: &Raw) -> Result<(Term, Val)> {
+        crate::step();
         if self.is_open_spine(ctx, raw) {
             return self.spine(ctx, raw, None);
         }

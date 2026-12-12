@@ -41,6 +41,22 @@ pub use check::check_script;
 pub use recheck::{recheck, RecheckError};
 pub use signature::Signature;
 
+thread_local! {
+    static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The steps the kernel has taken on this thread: each term it checked or
+/// inferred and each conversion it decided. A measure of its work that does
+/// not depend on the machine, which a guard on the re-check's cost pins
+/// (#634).
+pub fn steps() -> u64 {
+    STEPS.with(|s| s.get())
+}
+
+fn step() {
+    STEPS.with(|s| s.set(s.get() + 1));
+}
+
 /// The names of the axioms global `name` depends on, transitively (Lean's
 /// `#print axioms`).
 pub fn axioms(sig: &Signature, name: &str) -> Option<Vec<String>> {
