@@ -2430,8 +2430,8 @@ kernel rejects is a compiler bug, reported as an error. `ares check --kernel`
 prints which definitions the kernel checked, and why it did not check the
 others (effects, general recursion, and the other forms it does not read
 yet). `ares check --axioms` prints the axioms each definition rests on, as
-`summed holds with only: CORE.@iadd` (Lean's `#print axioms`); a definition
-whose recursion is assumed to terminate rests on itself, `fib holds with only: fib`.
+`summed holds with only: CORE.@iadd` (Lean's `#print axioms`), and says what
+recursion it assumes terminates, as `(assuming its recursion terminates)`.
 
 ```ares-fragment
 $ @mod NAT

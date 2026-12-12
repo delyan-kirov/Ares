@@ -2348,15 +2348,37 @@ pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
     if print.axioms {
         println!();
         let own = format!("{}.", loaded.root_name);
-        for (name, axioms) in &report.rests_on {
-            let shown: Vec<&str> = axioms.iter().map(|a| a.strip_prefix(own.as_str()).unwrap_or(a)).collect();
-            match shown.as_slice() {
-                [] => println!("{name} holds with no axioms"),
-                _ => println!("{name} holds with only: {}", shown.join(", ")),
-            }
+        for held in &report.rests_on {
+            println!("{}", holds_with(held, &own));
         }
     }
     ExitCode::SUCCESS
+}
+
+/// What `ares check --axioms` says definition `held.name` holds with, the
+/// names of module `own` (written `M.`) shown bare. A constant whose recursion
+/// is assumed is named by the definition it belongs to, a lifted recursive
+/// `let` by its owner.
+fn holds_with(held: &kernel::elaborate::RestsOn, own: &str) -> String {
+    let bare = |n: &str| n.strip_prefix(own).unwrap_or(n).to_string();
+    let axioms: Vec<String> = held.axioms.iter().map(|a| bare(a)).collect();
+    let mut assumed: Vec<String> = Vec::new();
+    for a in &held.assumed {
+        let owner = bare(a.split("#let.").next().unwrap_or(a));
+        if !assumed.contains(&owner) {
+            assumed.push(owner);
+        }
+    }
+    let mut line = match axioms.as_slice() {
+        [] => format!("{} holds with no axioms", held.name),
+        _ => format!("{} holds with only: {}", held.name, axioms.join(", ")),
+    };
+    match assumed.as_slice() {
+        [] => {}
+        [one] if *one == held.name => line.push_str(" (assuming its recursion terminates)"),
+        _ => line.push_str(&format!(" (assuming the recursion of {} terminates)", assumed.join(", "))),
+    }
+    line
 }
 
 /// Check the definitions of module `root` again with the kernel (#634): the

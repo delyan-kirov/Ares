@@ -105,8 +105,12 @@ For a module the frontend checks, `ares check --axioms` prints the same
 report for each definition the kernel re-checked: `g holds with only: a, b`,
 or `g holds with no axioms`. The axioms there are the postulated machine
 types and operations (`@Str`, `CORE.@iadd`), externs, definitions taken as
-axioms at their types, and each definition whose recursion is assumed to
-terminate, which rests on itself (#546).
+axioms at their types. A definition whose recursion is assumed to
+terminate (#546) is a constant with its body checked beside it, so it holds
+with what that body rests on, and the line says what it assumes:
+`fib holds with only: CORE.@ieq, CORE.@iadd, CORE.@isub (assuming its
+recursion terminates)`, and `(assuming the recursion of fib terminates)` for
+a definition that uses `fib`.
 
 ## 6. Next steps
 

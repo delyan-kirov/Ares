@@ -368,8 +368,9 @@ fn the_kernel_checks_recursive_lets_lifted() {
     }
 }
 
-/// `ares check --axioms` says which axioms each definition rests on, its
-/// own recursion assumed to terminate included (#630).
+/// `ares check --axioms` says which axioms each definition rests on (#630).
+/// A definition whose recursion is assumed to terminate rests on what its
+/// body rests on too, and says so, as does each definition that uses it.
 /// See Note [The axiom report is complete].
 #[test]
 fn check_prints_the_axioms_each_definition_rests_on() {
@@ -378,6 +379,12 @@ fn check_prints_the_axioms_each_definition_rests_on() {
     for line in ["Point holds with no axioms", "summed holds with only: CORE.@iadd"] {
         assert!(text.lines().any(|l| l == line), "no `{line}`:\n{text}");
     }
-    let fib = text.lines().find(|l| l.starts_with("fib holds with only: ")).unwrap_or_else(|| panic!("no line for `fib`:\n{text}"));
-    assert!(fib.split(": ").nth(1).is_some_and(|a| a.split(", ").any(|g| g == "fib")), "{fib}");
+    let line = |name: &str| {
+        let start = format!("{name} holds with only: ");
+        text.lines().find(|l| l.starts_with(&start)).unwrap_or_else(|| panic!("no line for `{name}`:\n{text}")).to_string()
+    };
+    let fib = line("fib");
+    assert!(fib.contains("CORE.@iadd") && fib.ends_with(" (assuming its recursion terminates)"), "{fib}");
+    let fib5 = line("fib5");
+    assert!(fib5.contains("CORE.@iadd") && fib5.ends_with(" (assuming the recursion of fib terminates)"), "{fib5}");
 }
