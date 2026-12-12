@@ -82,7 +82,7 @@ use utilities::{Aol, Code, Diagnostic, Span, StrId};
 
 use crate::check::Items;
 use crate::signature::{GlobalId, GlobalKind, Signature};
-use crate::syntax::{Item, ItemBody, LevelArg, Primitive, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern, walk_raw};
+use crate::syntax::{each_raw_child, Item, ItemBody, LevelArg, Primitive, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern, walk_raw};
 use crate::term::Name;
 
 /// One parsed file of the compilation and the checker that checked it. A
@@ -772,6 +772,12 @@ fn sort(level: u32, span: Span) -> Raw {
 // goes in as `f#body`. Of `is_even` and `is_odd`, whichever is elaborated
 // first is the constant.
 //
+// A definition is first given to the kernel as itself, which takes a call
+// on a field of a matched value as structural. One that calls itself
+// outside every match cannot be structural, so it goes in as the constant
+// and its body straight away, rather than after the kernel has checked its
+// body up to that call.
+//
 // The assumption is the one an axiom at the type makes, which is what such a
 // definition was before. A constant at an empty type would prove anything;
 // the frontend allows `loop : Void = loop`, and #546 is what rules it out.
@@ -871,6 +877,21 @@ fn sort(level: u32, span: Span) -> Raw {
 // kernel finds ill-typed, is put down to that difference and named, until
 // the elaboration passes the proofs (#549); it is not reported as a bug.
 
+/// Whether `r` uses `name` outside the arms of every match in it, where the
+/// kernel never takes a call as structural.
+/// See Note [Recursion assumed to terminate].
+fn mentions_outside_matches(r: &Raw, name: &str) -> bool {
+    match &r.kind {
+        RawKind::Var(n, _) => &**n == name,
+        RawKind::Match(s, _) => mentions_outside_matches(s, name),
+        _ => {
+            let mut found = false;
+            each_raw_child(r, &mut |c| found = found || mentions_outside_matches(c, name));
+            found
+        }
+    }
+}
+
 /// Whether a type does arithmetic on something other than numerals.
 fn has_size_arithmetic(ty: &Raw) -> bool {
     let mut found = false;
@@ -907,7 +928,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
         Elab {
             comp,
-            items: Items::new(src).settling_free_levels(),
+            items: Items::new(src).settling_free_levels().without_suggestions(),
             homes: comp.units.iter().map(|u| u.checker.homes()).collect(),
             index,
             state: HashMap::new(),
@@ -1162,13 +1183,15 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             return Ok(());
         }
         let recursive = self.raw_mentions(&b, name);
-        let def = Item { name: name.clone(), span, level_params: level_params.to_vec(), ty: ty.clone(), body: ItemBody::Definition(b.clone()) };
-        let d = match self.emit(def) {
-            Ok(()) => return Ok(()),
-            Err(d) => d,
-        };
-        if !recursive || !Self::is_recursion_error(&d, name) {
-            return Err(d);
+        if !recursive || !mentions_outside_matches(&b, name) {
+            let def = Item { name: name.clone(), span, level_params: level_params.to_vec(), ty: ty.clone(), body: ItemBody::Definition(b.clone()) };
+            let d = match self.emit(def) {
+                Ok(()) => return Ok(()),
+                Err(d) => d,
+            };
+            if !recursive || !Self::is_recursion_error(&d, name) {
+                return Err(d);
+            }
         }
         let axiom = Item { name: name.clone(), span, level_params: level_params.to_vec(), ty: ty.clone(), body: ItemBody::Axiom };
         self.emit(axiom)?;

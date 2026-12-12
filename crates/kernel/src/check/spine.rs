@@ -44,7 +44,7 @@ use crate::nbe::{global_type, quote, BindingVal, Closure, Lvl, Val};
 use crate::recheck::{check_in, infer_in};
 use crate::signature::GlobalId;
 use crate::syntax::{Raw, RawKind};
-use crate::term::{children, mentions, rename, Index, Name, Term};
+use crate::term::{any_child, children, mentions_below, rename, Index, Name, Term};
 
 /// The head of a spine: a global at its levels, `None` where left out, or
 /// any term with its type.
@@ -100,7 +100,7 @@ impl Holes {
             Term::Pi(b) | Term::Sigma(b) => level_open(&b.dom_level) || level_open(&b.cod_level),
             _ => false,
         };
-        here || children(t).into_iter().any(|(c, k)| self.open(c, under + k))
+        here || any_child(t, &mut |c, k| self.open(c, under + k))
     }
 
     fn level_open(&self, l: &Level) -> bool {
@@ -180,7 +180,7 @@ impl Holes {
     fn solve(&mut self, j: usize, under: Index, t: &Term) -> bool {
         // A solution lives outside the binders it was found under, and
         // cannot mention a placeholder.
-        if (0..under).any(|ix| mentions(t, ix)) || self.open(t, under) {
+        if mentions_below(t, under) || self.open(t, under) {
             return false;
         }
         let t = rename(t, 0, &|i| i - under);
@@ -291,7 +291,7 @@ impl Checker<'_> {
 
         // Step 3: the application again, by the ordinary rules.
         let down = |t: &Term| {
-            assert!((0..count).all(|ix| !mentions(t, ix)), "an elaborated argument mentions a placeholder");
+            assert!(!mentions_below(t, count), "an elaborated argument mentions a placeholder");
             rename(t, 0, &|i| i - count)
         };
         let (mut term, mut ty) = match head {
@@ -464,7 +464,7 @@ impl Checker<'_> {
             let placeholders = holes.count;
             for j in 0..args.len() {
                 let Some(solution) = holes.terms[j].clone() else { continue };
-                if !matches!(elaborated[j], Arg::Hole) || (0..placeholders).any(|ix| mentions(&solution, ix)) {
+                if !matches!(elaborated[j], Arg::Hole) || mentions_below(&solution, placeholders) {
                     continue;
                 }
                 let scope = (&ctx.names[..], &ctx.types[..], &ctx.env);

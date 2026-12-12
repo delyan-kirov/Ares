@@ -86,12 +86,12 @@ impl<'s> Items<'s> {
     pub fn new(src: &'s str) -> Items<'s> {
         let mut sig = Signature::new();
         crate::prelude::load(&mut sig, |sig, item| {
-            let mut checker = Checker { src: crate::prelude::SOURCE, sig: std::mem::take(sig), settle_levels: false };
+            let mut checker = Checker { src: crate::prelude::SOURCE, sig: std::mem::take(sig), settle_levels: false, suggest: true };
             let checked = checker.check_item(item);
             *sig = checker.sig;
             checked
         });
-        Items { checker: Checker { src, sig, settle_levels: false } }
+        Items { checker: Checker { src, sig, settle_levels: false, suggest: true } }
     }
 
     /// A level a spine leaves free takes its least value, 0, as the
@@ -99,6 +99,14 @@ impl<'s> Items<'s> {
     /// builds from checked source. See Note [Levels from the checker].
     pub fn settling_free_levels(mut self) -> Items<'s> {
         self.checker.settle_levels = true;
+        self
+    }
+
+    /// An unknown name is reported without a did-you-mean: for items the
+    /// elaborator builds, where no one reads the help and finding the
+    /// nearest of every name in the signature costs more than the check.
+    pub fn without_suggestions(mut self) -> Items<'s> {
+        self.checker.suggest = false;
         self
     }
 
@@ -140,6 +148,8 @@ struct Checker<'s> {
     sig: Signature,
     /// Whether a level no argument fixes is 0 rather than an error.
     settle_levels: bool,
+    /// Whether an unknown name's error suggests the nearest known one.
+    suggest: bool,
 }
 
 /// The variables in scope, outermost first: their names and types, and the
@@ -1800,6 +1810,9 @@ impl Checker<'_> {
         let Some(id) = self.sig.lookup(name) else {
             let locals = ctx.names.iter().map(|n| &**n);
             let mut err = self.error(Code::UnknownSymbol, span, format!("unknown name `{name}`"));
+            if !self.suggest {
+                return Err(err);
+            }
             if let Some(near) = closest(name, locals.chain(self.sig.visible_names())) {
                 err = err.with_help(format!("did you mean `{near}`?"));
             }

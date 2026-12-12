@@ -255,6 +255,15 @@ impl Env {
             None => l.clone(),
         }
     }
+
+    /// The level arguments `levels` of a global, with this environment's
+    /// own put in: the same list when there is nothing to put in.
+    fn levels_of(&self, levels: &Rc<[Level]>) -> Rc<[Level]> {
+        match &self.levels {
+            Some(args) if !levels.is_empty() => levels.iter().map(|l| l.instantiate(args)).collect(),
+            _ => levels.clone(),
+        }
+    }
 }
 
 // ## Evaluation
@@ -263,10 +272,7 @@ impl Env {
 pub fn eval(sig: &Signature, env: &Env, t: &Term) -> Val {
     match t {
         Term::Var(ix) => env.lookup(*ix),
-        Term::Global(id, levels) => {
-            let levels: Rc<[Level]> = levels.iter().map(|l| env.level(l)).collect();
-            eval_global(sig, *id, levels)
-        }
+        Term::Global(id, levels) => eval_global(sig, *id, env.levels_of(levels)),
         Term::Sort(l) => Val::Sort(env.level(l)),
         Term::Pi(b) => Val::Pi(Rc::new(eval_binding(sig, env, b))),
         Term::Lam(name, _, body) => Val::Lam(name.clone(), Closure::Term(env.clone(), body.clone())),
