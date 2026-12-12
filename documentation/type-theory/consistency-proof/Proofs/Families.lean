@@ -18,6 +18,11 @@ it.
   number (`Proofs/Signature.lean`): its constructors are every member's, and a
   recursive field records the member it is, whose motive's level its
   induction hypothesis reads.
+* A constructor records its member and the tag its values carry, which need
+  not be its place in the family: a nested occurrence's constructors are an
+  earlier type's, with that type's tags (Rule [Data-Nested]). One value may
+  then be in two members, so the recursor is a relation at a member, and a
+  constructor is found from its member and tag (`Tagged`).
 * The family is the least relation closed under the constructors, defined
   impredicatively (`Member`). A branching field takes a value at each element
   of its binders' types, so the family is not reached in `ω` stages.
@@ -159,15 +164,44 @@ and the fields before it. -/
 inductive SField where
   /-- A field of the type this code stands for, of sort `l`. -/
   | plain (A : List ZFSet.{u} → ZFSet.{u}) (l : Nat)
-  /-- The family itself at these indices, after the branching binders `Δ`:
-  each a type given the binders before it, newest first, then the
-  environment. A whole recursive field when `Δ` is empty. -/
+  /-- The family itself at member `i` and these indices after it, after the
+  branching binders `Δ`: each a type given the binders before it, newest
+  first, then the environment. A whole recursive field when `Δ` is empty. -/
   | recur (i : Nat) (Δ : List (List ZFSet.{u} → ZFSet.{u})) (ys : List ZFSet.{u} → List ZFSet.{u})
 
+/-- A constructor of member `member`, whose values carry the number `tag`.
+The tag need not be the constructor's place in the family: a nested
+occurrence's constructors are an earlier type's, with its tags (Rule
+[Data-Nested]). Two constructors of one member have different tags
+(`Tagged`). -/
 structure SCtor where
+  member : Nat
+  tag : Nat
   fields : List SField.{u}
-  /-- The indices of the constructor's result, given all its fields. -/
+  /-- The indices of the constructor's result after the member, given all
+  its fields. -/
   result : List ZFSet.{u} → List ZFSet.{u}
+
+/-- The family's indices for member `i` at indices `ys` after it. -/
+def idxs (i : Nat) (ys : List ZFSet.{u} → List ZFSet.{u}) (E : List ZFSet.{u}) : List ZFSet.{u} :=
+  nat i :: ys E
+
+@[simp] theorem idxs_eq (i : Nat) (ys : List ZFSet.{u} → List ZFSet.{u}) (E : List ZFSet.{u}) :
+    idxs i ys E = nat i :: ys E := rfl
+
+/-- The member indices `xs` are at. -/
+noncomputable def memberOf (xs : List ZFSet.{u}) : Nat := natOf (xs.headD empty)
+
+@[simp] theorem memberOf_cons (i : Nat) (xs : List ZFSet.{u}) : memberOf (nat i :: xs) = i := by
+  simp [memberOf, natOf_nat]
+
+@[simp] theorem memberOf_idxs (i : Nat) (ys : List ZFSet.{u} → List ZFSet.{u}) (E : List ZFSet.{u}) :
+    memberOf (idxs i ys E) = i := memberOf_cons i (ys E)
+
+/-- No two constructors of one member share a tag. -/
+def Tagged (cs : List SCtor.{u}) : Prop :=
+  ∀ (q q' : Nat) (C C' : SCtor.{u}), cs[q]? = some C → cs[q']? = some C' → C.member = C'.member →
+    C.tag = C'.tag → q = q'
 
 /-! ## Branching binders -/
 
@@ -363,7 +397,7 @@ def FieldsOk (R : List ZFSet.{u} → ZFSet.{u} → Prop) :
     List SField.{u} → List ZFSet.{u} → List ZFSet.{u} → Prop
   | [], _, [] => True
   | .plain A _ :: Fs, pre, x :: xs => x ∈ₛ El (A (pre ++ a.reverse)) ∧ FieldsOk R Fs (x :: pre) xs
-  | .recur _ Δ ys :: Fs, pre, x :: xs => Fits R ys Δ (pre ++ a.reverse) x ∧ FieldsOk R Fs (empty :: pre) xs
+  | .recur i Δ ys :: Fs, pre, x :: xs => Fits R (idxs i ys) Δ (pre ++ a.reverse) x ∧ FieldsOk R Fs (empty :: pre) xs
   | _, _, _ => False
 
 /-- The fields as the fields after them see them. -/
@@ -398,7 +432,7 @@ theorem FieldsOk.recAt {R : List ZFSet.{u} → ZFSet.{u} → Prop} :
     {Fs : List SField.{u}} → {pre fs : List ZFSet.{u}} → FieldsOk a R Fs pre fs →
     ∀ (i p : Nat) (Δ : List (List ZFSet.{u} → ZFSet.{u})) (ys : List ZFSet.{u} → List ZFSet.{u}),
     Fs[i]? = some (.recur p Δ ys) →
-    ∃ x, fs[i]? = some x ∧ Fits R ys Δ ((zeroed Fs (fs.take i)).reverse ++ pre ++ a.reverse) x
+    ∃ x, fs[i]? = some x ∧ Fits R (idxs p ys) Δ ((zeroed Fs (fs.take i)).reverse ++ pre ++ a.reverse) x
   | [], _, [], _, _, _, _, _, h => by simp at h
   | .plain _ _ :: _, _, _ :: _, ⟨_, hs⟩, 0, _, _, _, h => by simp at h
   | .plain _ _ :: _, _, x :: _, ⟨_, hs⟩, i + 1, p, Δ, ys, h => by
@@ -406,7 +440,7 @@ theorem FieldsOk.recAt {R : List ZFSet.{u} → ZFSet.{u} → Prop} :
     simpa [zeroed] using this
   | .recur _ _ _ :: _, _, x :: _, ⟨hx, _⟩, 0, p, Δ, ys, h => by
     simp only [List.getElem?_cons_zero, Option.some.injEq, SField.recur.injEq] at h
-    obtain ⟨-, rfl, rfl⟩ := h
+    obtain ⟨rfl, rfl, rfl⟩ := h
     exact ⟨x, rfl, by simpa [zeroed] using hx⟩
   | .recur _ _ _ :: _, _, x :: _, ⟨_, hs⟩, i + 1, p, Δ, ys, h => by
     have := hs.recAt i p Δ ys (by simpa using h)
@@ -430,13 +464,14 @@ theorem val_inj {c c' : Nat} {fs fs' : List ZFSet.{u}} (h : val c fs = val c' fs
 
 variable (a)
 
-/-- The indices of constructor `C`'s value with fields `fs`. -/
+/-- The indices of constructor `C`'s value with fields `fs`, its member's
+number first. -/
 def resultOf (C : SCtor.{u}) (fs : List ZFSet.{u}) : List ZFSet.{u} :=
-  C.result ((zeroed C.fields fs).reverse ++ a.reverse)
+  nat C.member :: C.result ((zeroed C.fields fs).reverse ++ a.reverse)
 
 /-- `Q` holds of every constructor applied to fields related by `Q`. -/
 def Closed (Q : List ZFSet.{u} → ZFSet.{u} → Prop) : Prop :=
-  ∀ c C fs, cs[c]? = some C → FieldsOk a Q C.fields [] fs → Q (resultOf a C fs) (val c fs)
+  ∀ (c : Nat) (C : SCtor.{u}) fs, cs[c]? = some C → FieldsOk a Q C.fields [] fs → Q (resultOf a C fs) (val C.tag fs)
 
 /-- The values of the family at indices `xs`: the least relation closed
 under the constructors. A branching field takes a value at every element of
@@ -447,23 +482,23 @@ def Member (xs : List ZFSet.{u}) (v : ZFSet.{u}) : Prop := ∀ Q, Closed cs a Q 
 variable {cs a}
 
 theorem Member.intro {c : Nat} {C : SCtor.{u}} {fs : List ZFSet.{u}} (hc : cs[c]? = some C)
-    (hf : FieldsOk a (Member cs a) C.fields [] fs) : Member cs a (resultOf a C fs) (val c fs) :=
+    (hf : FieldsOk a (Member cs a) C.fields [] fs) : Member cs a (resultOf a C fs) (val C.tag fs) :=
   fun Q hQ => hQ c C fs hc (hf.mono fun _ _ h => h Q hQ)
 
 /-- Induction on the family. -/
 theorem Member.induction {Q : List ZFSet.{u} → ZFSet.{u} → Prop}
-    (step : ∀ c C fs, cs[c]? = some C →
+    (step : ∀ (c : Nat) (C : SCtor.{u}) fs, cs[c]? = some C →
       FieldsOk a (fun ys x => Member cs a ys x ∧ Q ys x) C.fields [] fs →
-      Q (resultOf a C fs) (val c fs))
+      Q (resultOf a C fs) (val C.tag fs))
     {xs : List ZFSet.{u}} {v : ZFSet.{u}} (h : Member cs a xs v) : Q xs v :=
   (h (fun ys x => Member cs a ys x ∧ Q ys x) fun c C fs hc hf =>
     ⟨Member.intro hc (hf.mono fun _ _ h => h.1), step c C fs hc hf⟩).2
 
 theorem Member.cases {xs : List ZFSet.{u}} {v : ZFSet.{u}} (h : Member cs a xs v) :
-    ∃ c C fs, cs[c]? = some C ∧ FieldsOk a (Member cs a) C.fields [] fs ∧
-      xs = resultOf a C fs ∧ v = val c fs :=
-  Member.induction (Q := fun xs v => ∃ c C fs, cs[c]? = some C ∧ FieldsOk a (Member cs a) C.fields [] fs ∧
-      xs = resultOf a C fs ∧ v = val c fs)
+    ∃ (c : Nat) (C : SCtor.{u}) (fs : List ZFSet.{u}), cs[c]? = some C ∧ FieldsOk a (Member cs a) C.fields [] fs ∧
+      xs = resultOf a C fs ∧ v = val C.tag fs :=
+  Member.induction (Q := fun xs v => ∃ (c : Nat) (C : SCtor.{u}) (fs : List ZFSet.{u}), cs[c]? = some C ∧ FieldsOk a (Member cs a) C.fields [] fs ∧
+      xs = resultOf a C fs ∧ v = val C.tag fs)
     (fun c C fs hc hf => ⟨c, C, fs, hc, hf.mono fun _ _ h => h.1, rfl, rfl⟩) h
 
 /-! ## Shapes
@@ -624,7 +659,7 @@ theorem childOf_leaf {R : List ZFSet.{u} → ZFSet.{u} → Prop} {Fs₀ : List S
         rw [← List.head?_drop, hF]; rfl
       have hfj : fs₀.getD j empty = x := by
         rw [List.getD_eq_getElem?_getD, ← List.head?_drop, hf]; rfl
-      refine ⟨ys (bs.reverse ++ (pre ++ a.reverse)), ?_⟩
+      refine ⟨idxs q ys (bs.reverse ++ (pre ++ a.reverse)), ?_⟩
       simp only [childOf, fst_pair, snd_pair, natOf_nat, hFj, hfj]
       rw [← hbs.length, untuple_tuple]
       exact hx.leaf hbs
@@ -731,9 +766,12 @@ noncomputable def allShapes : ZFSet.{u} := unions ((List.range cs.length).map fu
 noncomputable def posOf (t : ZFSet.{u}) : ZFSet.{u} :=
   positions a (fieldsOf cs (natOf (fst t))) [] 0 (untuple (fieldsOf cs (natOf (fst t))).length (snd t))
 
+/-- The tag of constructor `c`. -/
+def tagOf (cs : List SCtor.{u}) (c : Nat) : Nat := (cs[c]?.map SCtor.tag).getD 0
+
 /-- The node of a shape and its children. -/
 noncomputable def supOf (t : ZFSet.{u}) (F : ZFSet.{u} → ZFSet.{u}) : ZFSet.{u} :=
-  val (natOf (fst t)) (fill a F (fieldsOf cs (natOf (fst t))) [] 0
+  val (tagOf cs (natOf (fst t))) (fill a F (fieldsOf cs (natOf (fst t))) [] 0
     (untuple (fieldsOf cs (natOf (fst t))).length (snd t)))
 
 variable {cs a}
@@ -772,8 +810,9 @@ theorem posOf_pair {c : Nat} {C : SCtor.{u}} {zs : List ZFSet.{u}} (hc : cs[c]? 
 
 theorem supOf_pair {c : Nat} {C : SCtor.{u}} {zs : List ZFSet.{u}} (hc : cs[c]? = some C)
     (h : ShapeOk a C.fields [] zs) (F : ZFSet.{u} → ZFSet.{u}) :
-    supOf cs a (pair (nat c) (tuple zs)) F = val c (fill a F C.fields [] 0 zs) := by
-  simp only [supOf, fst_pair, snd_pair, natOf_nat, fieldsOf_get hc]
+    supOf cs a (pair (nat c) (tuple zs)) F = val C.tag (fill a F C.fields [] 0 zs) := by
+  simp only [supOf, tagOf, fst_pair, snd_pair, natOf_nat, fieldsOf_get hc, hc, Option.map_some,
+    Option.getD_some]
   rw [← h.length, untuple_tuple]
 
 /-- At parameters whose types are in a universe, a set of that universe
@@ -805,7 +844,7 @@ theorem exists_bound {G : ZFSet.{u}} (hG : IsUniverse G)
       subst e
       rw [posOf_pair hc h] at hF
       rw [supOf_pair hc h]
-      exact hG.pair_mem (hG.nat_mem c) (hG.tuple_mem _ (fill_mem hG 0 (hs c C hc) h hF)))
+      exact hG.pair_mem (hG.nat_mem C.tag) (hG.tuple_mem _ (fill_mem hG 0 (hs c C hc) h hF)))
   refine ⟨X, hX, fun xs v hv => ?_⟩
   refine Member.induction (Q := fun _ v => v ∈ₛ X) (fun c C fs hc hf => ?_) hv
   have hsh := shapeOk_zeroed hf
@@ -870,7 +909,7 @@ noncomputable def recCode (ys : List ZFSet.{u} → List ZFSet.{u}) :
 /-- What the label records for a field, in an environment. -/
 noncomputable def fieldCode (env : List ZFSet.{u}) : Option SField.{u} → ZFSet.{u}
   | some (.plain A _) => A env
-  | some (.recur _ Δ ys) => recCode cs a ys Δ env
+  | some (.recur i Δ ys) => recCode cs a (idxs i ys) Δ env
   | none => empty
 
 /-- Field `j` of `C` as a function of the fields before it. -/
@@ -1001,16 +1040,16 @@ variable (a)
 /-- The recursor's results for the recursive fields, in order: the induction
 hypotheses a method takes after the fields. The motive of member `i` is into
 `@Type (ml i)`. -/
-noncomputable def ihs (ml : Nat → Nat) (f : ZFSet.{u} → ZFSet.{u}) :
+noncomputable def ihs (ml : Nat → Nat) (f : Nat → ZFSet.{u} → ZFSet.{u}) :
     List SField.{u} → List ZFSet.{u} → List ZFSet.{u} → List ZFSet.{u}
   | .plain _ _ :: Fs, pre, x :: xs => ihs ml f Fs (x :: pre) xs
-  | .recur i Δ _ :: Fs, pre, x :: xs => ihVal (ml i) f Δ (pre ++ a.reverse) x :: ihs ml f Fs (empty :: pre) xs
+  | .recur i Δ _ :: Fs, pre, x :: xs => ihVal (ml i) (f i) Δ (pre ++ a.reverse) x :: ihs ml f Fs (empty :: pre) xs
   | _, _, _ => []
 
 variable {a}
 
-theorem ihs_congr {R : List ZFSet.{u} → ZFSet.{u} → Prop} {ml : Nat → Nat} {f g : ZFSet.{u} → ZFSet.{u}}
-    (h : ∀ ys x, R ys x → f x = g x) :
+theorem ihs_congr {R : List ZFSet.{u} → ZFSet.{u} → Prop} {ml : Nat → Nat} {f g : Nat → ZFSet.{u} → ZFSet.{u}}
+    (h : ∀ ys x, R ys x → f (memberOf ys) x = g (memberOf ys) x) :
     {Fs : List SField.{u}} → {pre fs : List ZFSet.{u}} → FieldsOk a R Fs pre fs →
     ihs a ml f Fs pre fs = ihs a ml g Fs pre fs
   | [], _, [], _ => rfl
@@ -1019,87 +1058,111 @@ theorem ihs_congr {R : List ZFSet.{u} → ZFSet.{u} → Prop} {ml : Nat → Nat}
     simp only [ihs, ihs_congr h hs, ihVal]
     congr 1
     split
-    · exact lamsS_congr fun bs hbs => h _ _ (hx.leaf hbs)
+    · exact lamsS_congr fun bs hbs => by simpa [idxs] using h _ _ (hx.leaf hbs)
     · rfl
+
 
 variable (cs a)
 
-/-- `Q` holds of every constructor's value and its method's result, given
-the results `g` on its recursive fields' values. -/
-def RecClosed (ms : List ZFSet.{u}) (ml : Nat → Nat) (Q : ZFSet.{u} → ZFSet.{u} → Prop) : Prop :=
-  ∀ c C fs (g : ZFSet.{u} → ZFSet.{u}), cs[c]? = some C →
-    FieldsOk a (fun ys x => Member cs a ys x ∧ Q x (g x)) C.fields [] fs →
-    Q (val c fs) (apps (ms[c]?.getD empty) (fs ++ ihs a ml g C.fields [] fs))
+/-- `Q` holds of every constructor's value, at its member, and its method's
+result, given the results `g` on its recursive fields' values at theirs. -/
+def RecClosed (ms : List ZFSet.{u}) (ml : Nat → Nat) (Q : Nat → ZFSet.{u} → ZFSet.{u} → Prop) : Prop :=
+  ∀ (c : Nat) (C : SCtor.{u}) fs (g : Nat → ZFSet.{u} → ZFSet.{u}), cs[c]? = some C →
+    FieldsOk a (fun ys x => Member cs a ys x ∧ Q (memberOf ys) x (g (memberOf ys) x)) C.fields [] fs →
+    Q C.member (val C.tag fs) (apps (ms[c]?.getD empty) (fs ++ ihs a ml g C.fields [] fs))
 
-/-- The recursor's graph: the least relation closed under the methods. -/
-def RecRel (ms : List ZFSet.{u}) (ml : Nat → Nat) (v r : ZFSet.{u}) : Prop :=
-  ∀ Q, RecClosed cs a ms ml Q → Q v r
+/-- The recursor's graph, at member `i`: the least relation closed under the
+methods. A value may be in two members, as the empty list is in two nested
+occurrences of `List`, so the member is part of it. -/
+def RecRel (ms : List ZFSet.{u}) (ml : Nat → Nat) (i : Nat) (v r : ZFSet.{u}) : Prop :=
+  ∀ Q, RecClosed cs a ms ml Q → Q i v r
 
 variable {cs a}
 
 theorem RecRel.intro {ms : List ZFSet.{u}} {ml : Nat → Nat} {c : Nat} {C : SCtor.{u}} {fs : List ZFSet.{u}}
-    {g : ZFSet.{u} → ZFSet.{u}} (hc : cs[c]? = some C)
-    (hf : FieldsOk a (fun ys x => Member cs a ys x ∧ RecRel cs a ms ml x (g x)) C.fields [] fs) :
-    RecRel cs a ms ml (val c fs) (apps (ms[c]?.getD empty) (fs ++ ihs a ml g C.fields [] fs)) :=
+    {g : Nat → ZFSet.{u} → ZFSet.{u}} (hc : cs[c]? = some C)
+    (hf : FieldsOk a (fun ys x => Member cs a ys x ∧ RecRel cs a ms ml (memberOf ys) x (g (memberOf ys) x))
+      C.fields [] fs) :
+    RecRel cs a ms ml C.member (val C.tag fs) (apps (ms[c]?.getD empty) (fs ++ ihs a ml g C.fields [] fs)) :=
   fun Q hQ => hQ c C fs g hc (hf.mono fun _ _ h => ⟨h.1, h.2 Q hQ⟩)
 
-theorem RecRel.cases {ms : List ZFSet.{u}} {ml : Nat → Nat} {v r : ZFSet.{u}} (h : RecRel cs a ms ml v r) :
-    ∃ c C fs g, cs[c]? = some C ∧
-      FieldsOk a (fun ys x => Member cs a ys x ∧ RecRel cs a ms ml x (g x)) C.fields [] fs ∧
-      v = val c fs ∧ r = apps (ms[c]?.getD empty) (fs ++ ihs a ml g C.fields [] fs) := by
-  refine (h (fun v r => RecRel cs a ms ml v r ∧ ∃ c C fs g, cs[c]? = some C ∧
-      FieldsOk a (fun ys x => Member cs a ys x ∧ RecRel cs a ms ml x (g x)) C.fields [] fs ∧
-      v = val c fs ∧ r = apps (ms[c]?.getD empty) (fs ++ ihs a ml g C.fields [] fs))
+theorem RecRel.cases {ms : List ZFSet.{u}} {ml : Nat → Nat} {i : Nat} {v r : ZFSet.{u}}
+    (h : RecRel cs a ms ml i v r) :
+    ∃ (c : Nat) (C : SCtor.{u}) (fs : List ZFSet.{u}) (g : Nat → ZFSet.{u} → ZFSet.{u}), cs[c]? = some C ∧ C.member = i ∧
+      FieldsOk a (fun ys x => Member cs a ys x ∧ RecRel cs a ms ml (memberOf ys) x (g (memberOf ys) x))
+        C.fields [] fs ∧
+      v = val C.tag fs ∧ r = apps (ms[c]?.getD empty) (fs ++ ihs a ml g C.fields [] fs) := by
+  refine (h (fun i v r => RecRel cs a ms ml i v r ∧ ∃ (c : Nat) (C : SCtor.{u}) (fs : List ZFSet.{u}) (g : Nat → ZFSet.{u} → ZFSet.{u}), cs[c]? = some C ∧
+      C.member = i ∧
+      FieldsOk a (fun ys x => Member cs a ys x ∧ RecRel cs a ms ml (memberOf ys) x (g (memberOf ys) x))
+        C.fields [] fs ∧
+      v = val C.tag fs ∧ r = apps (ms[c]?.getD empty) (fs ++ ihs a ml g C.fields [] fs))
     fun c C fs g hc hf => ?_).2
-  have hf' : FieldsOk a (fun ys x => Member cs a ys x ∧ RecRel cs a ms ml x (g x)) C.fields [] fs :=
+  have hf' : FieldsOk a (fun ys x => Member cs a ys x ∧ RecRel cs a ms ml (memberOf ys) x (g (memberOf ys) x))
+      C.fields [] fs :=
     hf.mono fun _ _ h => ⟨h.1, h.2.1⟩
-  exact ⟨RecRel.intro hc hf', c, C, fs, g, hc, hf', rfl, rfl⟩
+  exact ⟨RecRel.intro hc hf', c, C, fs, g, hc, rfl, hf', rfl, rfl⟩
 
-theorem recRel_unique {ms : List ZFSet.{u}} {ml : Nat → Nat} {xs : List ZFSet.{u}} {v : ZFSet.{u}}
-    (hv : Member cs a xs v) : ∀ r r', RecRel cs a ms ml v r → RecRel cs a ms ml v r' → r = r' := by
-  refine Member.induction (Q := fun _ v => ∀ r r', RecRel cs a ms ml v r → RecRel cs a ms ml v r' → r = r')
-    (fun c C fs hc hf => ?_) hv
+theorem recRel_unique (ht : Tagged cs) {ms : List ZFSet.{u}} {ml : Nat → Nat} {xs : List ZFSet.{u}}
+    {v : ZFSet.{u}} (hv : Member cs a xs v) :
+    ∀ r r', RecRel cs a ms ml (memberOf xs) v r → RecRel cs a ms ml (memberOf xs) v r' → r = r' := by
+  refine Member.induction (Q := fun xs v => ∀ r r', RecRel cs a ms ml (memberOf xs) v r →
+    RecRel cs a ms ml (memberOf xs) v r' → r = r') (fun c C fs hc hf => ?_) hv
   intro r r' hr hr'
-  obtain ⟨c₁, C₁, fs₁, g₁, hc₁, hf₁, e₁, rfl⟩ := hr.cases
-  obtain ⟨c₂, C₂, fs₂, g₂, hc₂, hf₂, e₂, rfl⟩ := hr'.cases
-  obtain ⟨rfl, rfl⟩ := val_inj e₁
-  obtain ⟨rfl, rfl⟩ := val_inj e₂
+  simp only [resultOf, memberOf_cons] at hr hr'
+  obtain ⟨c₁, C₁, fs₁, g₁, hc₁, hm₁, hf₁, e₁, rfl⟩ := hr.cases
+  obtain ⟨c₂, C₂, fs₂, g₂, hc₂, hm₂, hf₂, e₂, rfl⟩ := hr'.cases
+  obtain ⟨ht₁, rfl⟩ := val_inj e₁
+  obtain ⟨ht₂, rfl⟩ := val_inj e₂
+  obtain rfl := ht _ _ _ _ hc₁ hc hm₁ ht₁.symm
+  obtain rfl := ht _ _ _ _ hc₂ hc hm₂ ht₂.symm
   rw [hc] at hc₁ hc₂
   cases hc₁; cases hc₂
   rw [ihs_congr (g := g₂) (fun _ x h => h.1.1.2 _ _ h.1.2.2 h.2.2) ((hf.and hf₁).and hf₂)]
 
 open Classical in
 theorem recRel_exists {ms : List ZFSet.{u}} {ml : Nat → Nat} {xs : List ZFSet.{u}} {v : ZFSet.{u}}
-    (hv : Member cs a xs v) : ∃ r, RecRel cs a ms ml v r := by
-  refine Member.induction (Q := fun _ v => ∃ r, RecRel cs a ms ml v r) (fun c C fs hc hf => ?_) hv
-  refine ⟨_, RecRel.intro (g := fun x => if h : ∃ r, RecRel cs a ms ml x r then Classical.choose h else empty)
-    hc (hf.mono fun _ x h => ⟨h.1, ?_⟩)⟩
-  show RecRel cs a ms ml x (if h : ∃ r, RecRel cs a ms ml x r then Classical.choose h else empty)
+    (hv : Member cs a xs v) : ∃ r, RecRel cs a ms ml (memberOf xs) v r := by
+  refine Member.induction (Q := fun xs v => ∃ r, RecRel cs a ms ml (memberOf xs) v r)
+    (fun c C fs hc hf => ?_) hv
+  simp only [resultOf, memberOf_cons]
+  refine ⟨_, RecRel.intro (g := fun i x => if h : ∃ r, RecRel cs a ms ml i x r then Classical.choose h else empty)
+    hc (hf.mono fun ys x h => ⟨h.1, ?_⟩)⟩
+  show RecRel cs a ms ml (memberOf ys) x
+    (if h : ∃ r, RecRel cs a ms ml (memberOf ys) x r then Classical.choose h else empty)
   rw [dite_eq_left h.2]
   exact Classical.choose_spec h.2
 
 variable (cs a)
 
 open Classical in
-/-- The recursor with methods `ms`, for member `i`'s motive into `@Type (ml i)`. -/
-noncomputable def recV (ms : List ZFSet.{u}) (ml : Nat → Nat) (v : ZFSet.{u}) : ZFSet.{u} :=
-  if h : ∃ r, RecRel cs a ms ml v r then Classical.choose h else empty
+/-- The recursor with methods `ms`, for member `i`'s motive into `@Type (ml
+i)`, on a value of member `i'`. -/
+noncomputable def recV (ms : List ZFSet.{u}) (ml : Nat → Nat) (i' : Nat) (v : ZFSet.{u}) : ZFSet.{u} :=
+  if h : ∃ r, RecRel cs a ms ml i' v r then Classical.choose h else empty
 
 variable {cs a}
 
 theorem recRel_recV {ms : List ZFSet.{u}} {ml : Nat → Nat} {xs : List ZFSet.{u}} {v : ZFSet.{u}}
-    (hv : Member cs a xs v) : RecRel cs a ms ml v (recV cs a ms ml v) := by
+    (hv : Member cs a xs v) : RecRel cs a ms ml (memberOf xs) v (recV cs a ms ml (memberOf xs) v) := by
   have h := recRel_exists (ms := ms) (ml := ml) hv
   unfold recV
   rw [dite_eq_left h]
   exact Classical.choose_spec h
 
 /-- Data-Iota, in sets. -/
-theorem recV_val {ms : List ZFSet.{u}} {ml : Nat → Nat} {c : Nat} {C : SCtor.{u}} {fs : List ZFSet.{u}}
-    (hc : cs[c]? = some C) (hf : FieldsOk a (Member cs a) C.fields [] fs) :
-    recV cs a ms ml (val c fs) = apps (ms[c]?.getD empty) (fs ++ ihs a ml (recV cs a ms ml) C.fields [] fs) :=
-  recRel_unique (Member.intro hc hf) _ _ (recRel_recV (Member.intro hc hf))
-    (RecRel.intro hc (hf.mono fun _ _ h => ⟨h, recRel_recV h⟩))
+theorem recV_val (ht : Tagged cs) {ms : List ZFSet.{u}} {ml : Nat → Nat} {c : Nat} {C : SCtor.{u}}
+    {fs : List ZFSet.{u}} (hc : cs[c]? = some C) (hf : FieldsOk a (Member cs a) C.fields [] fs) :
+    recV cs a ms ml C.member (val C.tag fs) =
+      apps (ms[c]?.getD empty) (fs ++ ihs a ml (recV cs a ms ml) C.fields [] fs) := by
+  have hm := Member.intro hc hf
+  have e : memberOf (resultOf a C fs) = C.member := memberOf_cons _ _
+  have h2 : RecRel cs a ms ml (memberOf (resultOf a C fs)) (val C.tag fs)
+      (apps (ms[c]?.getD empty) (fs ++ ihs a ml (recV cs a ms ml) C.fields [] fs)) := by
+    rw [e]
+    exact RecRel.intro hc (hf.mono fun ys x h => ⟨h, recRel_recV h⟩)
+  have := recRel_unique ht hm _ _ (recRel_recV hm) h2
+  rwa [e] at this
 
 variable (a)
 
@@ -1117,30 +1180,34 @@ def IhsOk (T : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}) (ml : Nat → Nat) :
   | [], _, [], [] => True
   | .plain _ _ :: Fs, pre, x :: xs, rs => IhsOk T ml Fs (x :: pre) xs rs
   | .recur i Δ ys :: Fs, pre, x :: xs, r :: rs =>
-    IhFit T (ml i) ys Δ (pre ++ a.reverse) x r ∧ IhsOk T ml Fs (empty :: pre) xs rs
+    IhFit T (ml i) (idxs i ys) Δ (pre ++ a.reverse) x r ∧ IhsOk T ml Fs (empty :: pre) xs rs
   | _, _, _, _ => False
 
 variable {a}
 
-theorem ihsOk_of {T : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}} {ml : Nat → Nat} {f : ZFSet.{u} → ZFSet.{u}} :
+theorem ihsOk_of {T : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}} {ml : Nat → Nat}
+    {f : Nat → ZFSet.{u} → ZFSet.{u}} :
     {Fs : List SField.{u}} → {pre fs : List ZFSet.{u}} →
-    FieldsOk a (fun ys x => f x ∈ₛ El (T ys x)) Fs pre fs →
+    FieldsOk a (fun ys x => f (memberOf ys) x ∈ₛ El (T ys x)) Fs pre fs →
     IhsOk a T ml Fs pre fs (ihs a ml f Fs pre fs)
   | [], _, [], _ => trivial
   | .plain _ _ :: _, _, _ :: _, ⟨_, hs⟩ => by simp only [IhsOk, ihs]; exact ihsOk_of hs
-  | .recur _ _ _ :: _, _, _ :: _, ⟨hx, hs⟩ => ⟨⟨f, rfl, fun _ hbs => hx.leaf hbs⟩, ihsOk_of hs⟩
+  | .recur _ _ _ :: _, _, _ :: _, ⟨hx, hs⟩ =>
+    ⟨⟨_, rfl, fun _ hbs => by simpa using hx.leaf hbs⟩, ihsOk_of hs⟩
 
 /-- Data-Elim, in sets: methods that take fitting fields and induction
 hypotheses into the motive make the recursor land in the motive. -/
-theorem recV_mem {ms : List ZFSet.{u}} {ml : Nat → Nat} {T : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}}
+theorem recV_mem (ht : Tagged cs) {ms : List ZFSet.{u}} {ml : Nat → Nat}
+    {T : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}}
     (hm : ∀ (c : Nat) (C : SCtor.{u}) (fs : List ZFSet.{u}), cs[c]? = some C →
       FieldsOk a (Member cs a) C.fields [] fs → ∀ rs, IhsOk a T ml C.fields [] fs rs →
-      apps (ms[c]?.getD empty) (fs ++ rs) ∈ₛ El (T (resultOf a C fs) (val c fs)))
+      apps (ms[c]?.getD empty) (fs ++ rs) ∈ₛ El (T (resultOf a C fs) (val C.tag fs)))
     {xs : List ZFSet.{u}} {v : ZFSet.{u}} (h : Member cs a xs v) :
-    recV cs a ms ml v ∈ₛ El (T xs v) := by
-  refine Member.induction (Q := fun xs v => recV cs a ms ml v ∈ₛ El (T xs v))
+    recV cs a ms ml (memberOf xs) v ∈ₛ El (T xs v) := by
+  refine Member.induction (Q := fun xs v => recV cs a ms ml (memberOf xs) v ∈ₛ El (T xs v))
     (fun c C fs hc hf => ?_) h
-  rw [recV_val hc (hf.mono fun _ _ h => h.1)]
+  have e : memberOf (resultOf a C fs) = C.member := memberOf_cons _ _
+  rw [e, recV_val ht hc (hf.mono fun _ _ h => h.1)]
   exact hm c C fs hc (hf.mono fun _ _ h => h.1) _ (ihsOk_of (hf.mono fun _ _ h => h.2))
 
 end Family

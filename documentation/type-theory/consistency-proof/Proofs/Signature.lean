@@ -14,7 +14,7 @@ is well founded because its terms name only earlier globals (`Decl.scoped`).
 * Member `i`'s type former, applied to parameters `a` and indices `xs`, is the
   code `Family.dataCode` of the family at `a` and `nat i :: xs`.
 * A constructor, applied to the parameters and fields `fs`, is the value
-  `Family.val q fs`, `q` its number in the block: the parameters are not
+  `Family.val c fs`, `c` its number in its member: the parameters are not
   stored, as Cast-Ctor needs.
 * Each member's recursor is `Family.recV`, with the methods of every member.
 
@@ -59,13 +59,15 @@ theorem semTele_eq_nil {Δ : List (Tm × Nat)} : semTele H S Δ = [] ↔ Δ = []
 
 noncomputable def sField : Field → SField.{u}
   | .plain A l => .plain (fun env => interp H S A (envOf env)) l
-  | .recur p Δ ys => .recur p (semTele H S Δ) fun env => nat p :: ys.map (interp H S · (envOf env))
+  | .recur p Δ ys => .recur p (semTele H S Δ) fun env => ys.map (interp H S · (envOf env))
 
-/-- Constructor `C` of member `j`. -/
-noncomputable def sCtor (j : Nat) (C : Ctor) : SCtor.{u} :=
-  ⟨C.fields.map (sField H S), fun env => nat j :: C.result.map (interp H S · (envOf env))⟩
+/-- Constructor `C` of member `j`, whose values carry the tag `t`. -/
+noncomputable def sCtor (j t : Nat) (C : Ctor) : SCtor.{u} :=
+  ⟨j, t, C.fields.map (sField H S), fun env => C.result.map (interp H S · (envOf env))⟩
 
-noncomputable def semCtors (B : Block) : List SCtor.{u} := B.ctors.map fun e => sCtor H S e.1 e.2.2
+/-- A block's constructors, each tagged with its number in its member. -/
+noncomputable def semCtors (B : Block) : List SCtor.{u} :=
+  B.ctors.map fun e => sCtor H S e.1 e.2.1 e.2.2
 
 /-- The globals of declaration `k`, given the meanings `S` of the earlier ones. -/
 noncomputable def meaning (k : Nat) (B : Block) : Glob → ZFSet.{u}
@@ -75,12 +77,12 @@ noncomputable def meaning (k : Nat) (B : Block) : Glob → ZFSet.{u}
     | none => empty
   | .ctor _ i c => match B[i]? with
     | some d => curry (top H) (d.uniform + ((d.ctors[c]?.map fun C => C.fields.length).getD 0))
-        fun as => val (B.offset i + c) (as.drop d.uniform)
+        fun as => val c (as.drop d.uniform)
     | none => empty
   | .elim _ i ms => match B[i]? with
     | some d => curry (top H) (d.uniform + B.length + B.ctors.length + d.indices.length + 1) fun as =>
         recV (semCtors H S B) (as.take d.uniform) ((as.drop (d.uniform + B.length)).take B.ctors.length)
-          (fun p => ms.getD p 0) (as.getLastD empty)
+          (fun p => ms.getD p 0) i (as.getLastD empty)
     | none => empty
 
 /-- Every global of the signature. -/
@@ -658,7 +660,8 @@ theorem small_of (hl : ∀ d' ∈ B, d'.level = d.level) {C : Ctor} {a : List ZF
 
 theorem semCtors_get {S : Glob → ZFSet.{u}} {q : Nat} {C' : SCtor.{u}}
     (h : (semCtors H S B)[q]? = some C') :
-    ∃ j c C dj, B[j]? = some dj ∧ dj.ctors[c]? = some C ∧ q = B.offset j + c ∧ C' = sCtor H S j C := by
+    ∃ j c C dj, B[j]? = some dj ∧ dj.ctors[c]? = some C ∧ q = B.offset j + c ∧
+      C' = sCtor H S j c C := by
   simp only [semCtors, List.getElem?_map] at h
   cases hq : B.ctors[q]? with
   | none => simp [hq] at h
@@ -668,8 +671,17 @@ theorem semCtors_get {S : Glob → ZFSet.{u}} {q : Nat} {C' : SCtor.{u}}
     obtain ⟨dj, hj, hc, hq'⟩ := Block.ctors_get_inv hq
     exact ⟨j, c, C, dj, hj, hc, hq', h.symm⟩
 
+/-- A constructor of a block is found from its member and its number there. -/
+theorem semCtors_tagged {S : Glob → ZFSet.{u}} : Tagged (semCtors H S B) := by
+  intro q q' C C' h h' hm ht
+  obtain ⟨_, _, _, _, _, _, rfl, rfl⟩ := semCtors_get h
+  obtain ⟨_, _, _, _, _, _, rfl, rfl⟩ := semCtors_get h'
+  simp only [sCtor] at hm ht
+  rw [hm, ht]
+
 theorem semCtors_at {S : Glob → ZFSet.{u}} {i c : Nat} {C : Ctor} (hi : B[i]? = some d)
-    (hc : d.ctors[c]? = some C) : (semCtors H S B)[B.offset i + c]? = some (sCtor H S i C) := by
+    (hc : d.ctors[c]? = some C) :
+    (semCtors H S B)[B.offset i + c]? = some (sCtor H S i c C) := by
   simp [semCtors, Block.ctors_get hi hc]
 
 /-- At parameters that fit, every constructor's plain fields are small. -/
@@ -731,7 +743,7 @@ theorem apps_data {i : Nat} (hi : B[i]? = some d) {vs : List ZFSet.{u}} (htop : 
 omit hbelow in
 theorem apps_ctor {i c : Nat} (hi : B[i]? = some d) {C : Ctor} (hc : d.ctors[c]? = some C) {ps fs : List ZFSet.{u}}
     (htop : ∀ v ∈ ps ++ fs, v ∈ₛ top H) (hps : ps.length = d.uniform)
-    (hfs : fs.length = C.fields.length) : apps (S (.ctor k i c)) (ps ++ fs) = val (B.offset i + c) fs := by
+    (hfs : fs.length = C.fields.length) : apps (S (.ctor k i c)) (ps ++ fs) = val c fs := by
   have hl : (ps ++ fs).length = d.uniform + ((d.ctors[c]?.map fun C => C.fields.length).getD 0) := by
     simp [hc, hps, hfs]
   rw [hglob _ rfl]
@@ -800,7 +812,7 @@ theorem fieldsFit (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ct
         interp_dataApp hbelow hsc.2 (n := P.length + Δ.length)
           (by simp [zeroRec_length, hbs.length, hd, semTele]; omega) ha] at hy
       have := hR 0 p Δ ys bs y rfl (by simpa using hbs) (by simpa using hy)
-      simpa using this
+      simpa [idxs] using this
     · have := fieldsFit DW hC ha (Rest := Rest) (Fs := Fs) (P := P ++ [.recur p Δ ys]) (done := done ++ [x])
         (by simp [hP]) (by simp [hd]) (by simpa [fieldsTele] using h) (fun i p' Δ' ys' bs y hi hbs hy => by
           have := hR (i + 1) p' Δ' ys' bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
@@ -846,7 +858,7 @@ family's fields, and its result's indices fit. -/
 theorem ctorFacts (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) {C : Ctor} (hC : C ∈ d.ctors)
     {a fs : List ZFSet.{u}} (ha : ArgsOk H S [] a (d.params.take d.uniform))
     (hfs : ArgsOk H S a fs (C.tele k d)) :
-    FieldsOk a (Member (semCtors H Sk B) a) (sCtor H Sk i C).fields [] fs ∧
+    FieldsOk a (Member (semCtors H Sk B) a) (C.fields.map (sField H Sk)) [] fs ∧
       ArgsOk H Sk a (C.result.map (interp H Sk · (envOf ((zeroRec C.fields fs).reverse ++ a.reverse))))
         d.indices := by
   have hd := List.mem_of_getElem? hi
@@ -920,9 +932,9 @@ omit hglob in
 them see them, they are a shape, and a recursive field number `j`'s indices
 fit its member's after them, at every binders that fit. -/
 theorem prefixFacts (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors) {j : Nat}
-    (hj : j < C.fields.length) {a bs : List ZFSet.{u}} (i : Nat)
+    (hj : j < C.fields.length) {a bs : List ZFSet.{u}}
     (ha : ArgsOk H S [] a (d.params.take d.uniform)) (hbs : ArgsOk H S a bs ((C.tele k d).take j)) :
-    ShapeOk a ((sCtor H Sk i C).fields.take j) [] (zeroRec C.fields bs) ∧
+    ShapeOk a ((C.fields.map (sField H Sk)).take j) [] (zeroRec C.fields bs) ∧
     ∀ p Δ ys, C.fields[j]? = some (Field.recur p Δ ys) → ∃ dp, B[p]? = some dp ∧ ∀ cs,
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields bs).reverse ++ a.reverse) cs →
       ArgsOk H Sk a (ys.map (interp H Sk · (envOf (cs.reverse ++ (zeroRec C.fields bs).reverse ++
@@ -946,8 +958,8 @@ theorem prefixFacts (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} 
   refine ⟨?_, fun p Δ ys hF => ?_⟩
   · have := shapeOk_zeroed plain
     rw [zeroed_sField, zeroRec_take (by omega)] at this
-    have e1 : (sCtor H Sk i C).fields.take j = (C.fields.take j).map (sField H Sk) := by
-      simp [sCtor, List.map_take]
+    have e1 : (C.fields.map (sField H Sk)).take j = (C.fields.take j).map (sField H Sk) := by
+      simp [List.map_take]
     rw [e1]
     simpa [zeroRec_nil] using this
   · have hdrop : C.fields.drop j = .recur p Δ ys :: C.fields.drop (j + 1) := by

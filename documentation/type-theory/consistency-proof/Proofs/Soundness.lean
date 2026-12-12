@@ -651,7 +651,7 @@ theorem method_ihs (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.c
             simpa only [List.append_assoc] using this
           rw [hP', hx', hpv, hys]
         obtain ⟨x', hx'get, hxf⟩ := hmem.recAt Q.length p (semTele H Sk Δ)
-          (fun env => nat p :: ys.map (interp H Sk · (envOf env))) (by simp [hget, sField])
+          (fun env => ys.map (interp H Sk · (envOf env))) (by simp [hget, sField])
         rw [List.getElem?_eq_getElem hlt, Option.some.injEq] at hx'get
         subst hx'get
         rw [zeroed_sField] at hxf
@@ -674,7 +674,7 @@ theorem method_ihs (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.c
           have hbs' := hTE.fit.1 hbs
           rw [hbody bs hbs']
           have := hleaf bs hbs'
-          rw [motT_nat] at this
+          rw [idxs_eq, motT_nat] at this
           exact this
         · have hm0 : ms.getD p 0 = 0 := Classical.byContradiction fun hne => hm (Or.inr hne)
           rw [hr, ihVal, ite_eq_right (fun h => hm (h.imp_left (semTele_eq_nil (H := H) (S := Sk)).1)), hm0]
@@ -684,7 +684,7 @@ theorem method_ihs (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.c
           have hf := hfp bs hbs'
           simp only [List.append_assoc] at hf
           have hl := hleaf bs hbs'
-          rw [motT_nat] at hl
+          rw [idxs_eq, motT_nat] at hl
           have hz := hP0 p dp hp hm0 _ _ _ hf (hxf.leaf hbs') hl
           rw [← hz]
           exact hl
@@ -704,7 +704,7 @@ theorem method_result (DW : DeclWith (Valid H Sk) k B d) {j c : Nat} (hj : B[j]?
     (hrl : rs.length = Decl.Ctor.recCount C) (htop : ∀ v ∈ a ++ fs, v ∈ₛ top H) :
     interp H S (Decl.methodResult k d M.length j c C) (envOf (rs.reverse ++ fs.reverse ++ M ++ a.reverse)) =
       apps P (C.result.map (interp H Sk · (envOf ((zeroRec C.fields fs).reverse ++ a.reverse))) ++
-        [val (B.offset j + c) fs]) := by
+        [val c fs]) := by
   have hC := List.mem_of_getElem? hc
   simp only [Decl.methodResult]
   rw [interp_apps, List.map_append, List.map_map]
@@ -767,7 +767,7 @@ theorem apps_elim {i : Nat} (hi : B[i]? = some d) (ms : List Nat) {ps Ps Ms xs :
     (htop : ∀ v ∈ ps ++ Ps ++ Ms ++ xs ++ [x], v ∈ₛ top H) (hpl : ps.length = d.uniform)
     (hPl : Ps.length = B.length) (hMl : Ms.length = B.ctors.length) (hxl : xs.length = d.indices.length) :
     apps (S (.elim k i ms)) (ps ++ Ps ++ Ms ++ xs ++ [x]) =
-      recV (semCtors H Sk B) ps Ms (fun p => ms.getD p 0) x := by
+      recV (semCtors H Sk B) ps Ms (fun p => ms.getD p 0) i x := by
   have hlenAll : (ps ++ Ps ++ Ms ++ xs ++ [x]).length =
       d.uniform + B.length + B.ctors.length + d.indices.length + 1 := by
     simp only [List.length_append, List.length_singleton, hpl, hPl, hMl, hxl]
@@ -887,7 +887,10 @@ theorem elim_mem (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some 
   have hgoal : El (apps (Ps.getD i empty) (xs ++ [x])) = El (motT (fun p => Ps.getD p empty) (nat i :: xs) x) := by
     rw [motT_nat]
   rw [hgoal]
-  refine recV_mem (fun q C' fs hc' hF rs hI => ?_) hx
+  suffices h : recV (semCtors H Sk B) ps Ms (fun p => ms.getD p 0) (memberOf (nat i :: xs)) x ∈ₛ
+      El (motT (fun p => Ps.getD p empty) (nat i :: xs) x) by
+    rwa [memberOf_cons] at h
+  refine recV_mem semCtors_tagged (fun q C' fs hc' hF rs hI => ?_) hx
   obtain ⟨j, c, C, dj, hj, hc, rfl, rfl⟩ := semCtors_get hc'
   have hdj := List.mem_of_getElem? hj
   have DWj := BW.decls dj hdj
@@ -1084,7 +1087,7 @@ theorem interp_ihArgs (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor
         show apps (S (.elim k p ms)) _ = _
         have hf := hfp bs hbs
         obtain ⟨x', hx'get, hxf⟩ := hmem.recAt Q.length p (semTele H Sk Δ)
-          (fun env => nat p :: ys.map (interp H Sk · (envOf env))) (by simp [hget, sField])
+          (fun env => ys.map (interp H Sk · (envOf env))) (by simp [hget, sField])
         rw [List.getElem?_map, List.getElem?_eq_getElem hlt, Option.map_some, Option.some.injEq] at hx'get
         subst hx'get
         rw [zeroed_sField] at hxf
@@ -1128,7 +1131,7 @@ theorem interp_ctorApp {sig : Sig} (hG : Good H sig) {k i c : Nat} {B : Block} {
     (hfs : ArgsOk H (semSig H sig) (ps.map (interp H (semSig H sig) · ρ))
       (fs.map (interp H (semSig H sig) · ρ)) (C.tele k d)) :
     interp H (semSig H sig) (Tm.apps (.glob (.ctor k i c)) (ps ++ fs)) ρ =
-      val (B.offset i + c) (fs.map (interp H (semSig H sig) · ρ)) := by
+      val c (fs.map (interp H (semSig H sig) · ρ)) := by
   obtain ⟨BW, hglob, _⟩ := declAt H hG hk
   have DW := BW.decls d (List.mem_of_getElem? hi)
   rw [interp_apps, List.map_append]
@@ -1874,15 +1877,18 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
       · exact hA1.top v hv
       · exact hfs.top v hv
     have hcv : interp H (semSig H sig) (Tm.apps (.glob (.ctor k i c)) (ps ++ fs)) ρ =
-        val (B.offset i + c) (fs.map (interp H (semSig H sig) · ρ)) := by
+        val c (fs.map (interp H (semSig H sig) · ρ)) := by
       rw [interp_apps, List.map_append]
       exact apps_ctor hglob hi hc htopc hpl' hfl
     rw [interp_apps]
     simp only [List.map_append, List.map_cons, List.map_nil] at hA ⊢
     rw [hcv] at hA ⊢
     show apps (semSig H sig (.elim k i ms)) _ = interp H (semSig H sig) (Tm.apps (Ms.getD (B.offset i + c) .irr) _) ρ
-    rw [apps_elim H _ hglob hi ms hA.top hpl' hPl' hMl' hxl,
-      recV_val (semCtors_at (H := H) (S := semSig H (sig.take k)) hi hc) (by simpa [sCtor] using hF),
+    rw [apps_elim H _ hglob hi ms hA.top hpl' hPl' hMl' hxl]
+    rw [show recV (semCtors H (semSig H (sig.take k)) B) (ps.map (interp H (semSig H sig) · ρ))
+        (Ms.map (interp H (semSig H sig) · ρ)) (fun p => ms.getD p 0) i
+        (val c (fs.map (interp H (semSig H sig) · ρ))) = _ from
+      recV_val semCtors_tagged (semCtors_at (H := H) (S := semSig H (sig.take k)) hi hc) (by simpa [sCtor] using hF),
       interp_apps, List.map_append, interp_getD]
     congr 2
     have := interp_ihArgs H _ hglob hbelow BW hd hC ms (ρ := ρ) (Ps := Ps) (Ms := Ms) hpl hPl hMl
@@ -2046,10 +2052,10 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
       exact (mem_ofProp.1 he).1
     rw [interp_data H hG hk hi ha, interp_data H hG hk hi ha'] at heq
     have hlabel := dataCode_label heq
-    obtain ⟨hpre, hysa⟩ := prefixFacts hbelow BW hd hC hj i hau hbs
-    obtain ⟨-, hysa'⟩ := prefixFacts hbelow BW hd hC hj i hau' hcbs
+    obtain ⟨hpre, hysa⟩ := prefixFacts hbelow BW hd hC hj hau hbs
+    obtain ⟨-, hysa'⟩ := prefixFacts hbelow BW hd hC hj hau' hcbs
     have hc' : (semCtors H (semSig H (sig.take k)) B)[B.offset i + c]? =
-        some (sCtor H (semSig H (sig.take k)) i C) := semCtors_at hi hc
+        some (sCtor H (semSig H (sig.take k)) i c C) := semCtors_at hi hc
     have hfc := fieldCode_eq hlabel hc' (by simpa [sCtor] using hj) (by simpa [sCtor] using hpre)
     simp only [sCtor, List.getElem?_map, hF, Option.map_some] at hfc
     show empty ∈ₛ El (propCode _)
