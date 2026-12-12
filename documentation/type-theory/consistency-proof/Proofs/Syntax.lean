@@ -25,6 +25,11 @@ Differences from the Rust, all because the rules here are declarative:
   `recursive_field` reads it. Its induction hypothesis into a proposition,
   when `n > 0`, is `irr` in Data-Iota where the kernel builds a lambda; the
   two are convertible by Proof-Irrelevance.
+* A constructor's later fields and its result do not mention a recursive
+  field (`Ctor.recursiveUnused`), which every declaration here must satisfy.
+  The kernel does not require it, nor does Lean: the model covers fewer
+  declarations than the kernel accepts, a gap in coverage and not in
+  soundness.
 
 Proofs follow the kernel: every term checked against a proposition elaborates
 to `irr`, the kernel's `Irrelevant` (see Rule [Proof-Witness]).
