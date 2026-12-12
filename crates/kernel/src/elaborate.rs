@@ -294,6 +294,12 @@ struct Data {
     level: u32,
     /// Whether it has indices, which a match refines.
     indexed: bool,
+    /// Its parameters' names, `_` for an unnamed one, and its
+    /// constructors as given to the kernel: a match on an index that is
+    /// not a variable reads their fields and results.
+    /// See Note [Matches on indices that are not variables].
+    params: Vec<StrId>,
+    ctors: Vec<RawConstructor>,
 }
 
 /// A declared type's universe, `max(c, level(a) + k, ..)` over the levels
@@ -1225,6 +1231,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             variants: vec![(StrId::intern("False"), 0, Vec::new()), (StrId::intern("True"), 0, Vec::new())],
             level: 1,
             indexed: false,
+            params: Vec::new(),
+            ctors: Vec::new(),
         });
     }
 
@@ -2133,7 +2141,10 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             }
         };
         for p in &block {
-            self.data.insert(p.key, Data { name: Self::kernel_name(p.key), variants: p.variants.clone(), level: least, indexed: p.indexed });
+            self.data.insert(
+                p.key,
+                Data { name: Self::kernel_name(p.key), variants: p.variants.clone(), level: least, indexed: p.indexed, params: p.params.clone(), ctors: p.ctors.clone() },
+            );
         }
         let items: Vec<Item> = block
             .iter()
@@ -3664,7 +3675,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     fn apply(&mut self, f: Aol<Expr>, x: Aol<Expr>, scope: &Scope, span: Span) -> Out<Raw> {
         if let Some(arms) = self.match_lambda(f) {
             let scrut = self.expr(x, scope)?;
-            return self.matching(vec![scrut], arms, scope, span);
+            return self.matching(vec![scrut], arms, Some(f), scope, span);
         }
         let dom = self.domains(f, 1, scope).next().flatten();
         let head = self.expr(f, scope)?;
@@ -3853,7 +3864,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             (Expr::Match { scrut, arms, arity }, _) if *arity as usize == params.len() => {
                 let scruts = self.matched_params(*scrut, params)?;
                 let scruts = scruts.into_iter().map(|x| self.expr(x, &inner)).collect::<Out<Vec<_>>>()?;
-                self.matching(scruts, *arms, &inner, span)?
+                self.matching(scruts, *arms, None, &inner, span)?
             }
             (Expr::Match { .. }, _) => return Err("a match on other values than the lambda's parameters".into()),
             _ if !apart.is_empty() => {

@@ -445,7 +445,7 @@ impl<'a> Elab<'_, 'a, '_> {
                 let (f, x) = if op.as_str() == "|>" { (*rhs, *lhs) } else { (*lhs, *rhs) };
                 if let Some(arms) = self.match_lambda(f) {
                     let scrut = self.value(x, scope, bound)?;
-                    return Ok(Step::Comp(self.matching(vec![scrut], arms, scope, span)?));
+                    return Ok(Step::Comp(self.matching(vec![scrut], arms, None, scope, span)?));
                 }
                 self.call(f, &[x], scope, bound)
             }
@@ -1063,7 +1063,7 @@ impl<'a> Elab<'_, 'a, '_> {
         if let Expr::Match { scrut, arms, .. } = self.ast().expr(body) {
             let on_x = matches!(self.ast().expr(*scrut), Expr::Var { module: None, name } if scope.local(*name) == Some(x));
             if on_x && !self.ast().slice(*arms).is_empty() {
-                return self.matching(vec![var(x, span)], *arms, scope, span);
+                return self.matching(vec![var(x, span)], *arms, None, scope, span);
             }
             return Err("a match on a value other than the lambda's parameter".into());
         }
