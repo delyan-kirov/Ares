@@ -138,7 +138,9 @@ rejects is a compiler bug, and `ares check` fails with an error that says so.
 `kernel::elaborate` reads the frontend's checked tree with what its checker
 decided:
 
-- A `&{..}` field is an explicit binder. At a use, a type, size or row
+- A `&{..}` field is an explicit binder, ahead of the explicit
+  parameters wherever its `&` stands, as the desugarer passes it (one whose
+  type names an explicit parameter before it is named). At a use, a type, size or row
   field is what the checker solved it to, read off the use's type against
   the callee's written signature, else a `_`; the use is ascribed its type
   too: `(cons @Int 2 : @Int -> Vec @Int 2 -> Vec @Int 3)`. At an operator

@@ -833,6 +833,18 @@ fn sort(level: u32, span: Span) -> Raw {
 // alias is a literal of the struct `T` (#449), and so is the pattern
 // written that way, not a constructor `T` of a union `M`.
 
+// Note [Fields after explicit parameters]
+//
+// A `&` may stand after explicit parameters, `clamp_below : &{t: @Type, o:
+// IOrder t} -> t -> &{lo: IZero t} -> t -> t`, so that an explicit
+// `&{ .lo = ten }` at a use goes where its parameter stands. That is
+// syntax only: the checker resolves every field at the use, and the
+// desugarer passes them all ahead of the explicit arguments. So the
+// kernel's type binds every field first, `(t: @Type 1) -> (o: IOrder t) ->
+// (lo: IZero t) -> t -> t -> t`, as it binds a leading `&`. A field whose
+// type names an explicit parameter before it cannot move ahead of it, and
+// stays named.
+
 // Note [Compiler-provided terms as postulates]
 //
 // Some terms no module defines: the compiler provides them. An allocation
@@ -1750,8 +1762,17 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
     /// is then the checker's.
     fn signature(&mut self, sig: Aol<Expr>, hidden: Option<&Hidden>, scope: &Scope) -> Out<(Raw, Vec<StrId>, Vec<Solved>, Vec<StrId>)> {
         let fields: Vec<UseField> = self.ast().ctx_params.get(sig).map_or_else(Vec::new, |f| self.ast().slice(*f).to_vec());
-        if fields.iter().any(|f| f.before != 0) {
-            return Err("a `&` after explicit parameters".into());
+        // See Note [Fields after explicit parameters].
+        let mut explicit = Vec::new();
+        let mut cur = sig;
+        while let Expr::Arrow { binder, to, .. } = self.ast().expr(cur) {
+            explicit.push(*binder);
+            cur = *to;
+        }
+        for f in fields.iter().filter(|f| f.before != 0) {
+            if explicit.iter().take(f.before as usize).flatten().any(|b| self.written_name(f.ty, *b)) {
+                return Err("a `&` field whose type uses an explicit parameter before it".into());
+            }
         }
         let mut inner = scope.clone();
         let mut binders = Vec::new();
@@ -1807,6 +1828,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             .rev()
             .fold(body, |cod, (n, dom, span)| raw(RawKind::Pi(n.as_str().into(), Box::new(dom), Box::new(cod)), span));
         Ok((ty, names, profile, inner.labels))
+    }
+
+    /// Whether a written type mentions the name `x`.
+    fn written_name(&self, ty: Aol<Expr>, x: StrId) -> bool {
+        if let Some((a, b)) = self.ast().size_operands(ty) {
+            return self.written_name(a, x) || self.written_name(b, x);
+        }
+        match self.ast().expr(ty) {
+            Expr::Var { module: None, name } => *name == x,
+            Expr::App(a, b) => self.written_name(*a, x) || self.written_name(*b, x),
+            Expr::Arrow { from, to, .. } => self.written_name(*from, x) || self.written_name(*to, x),
+            Expr::Tuple(items) => self.ast().slice(*items).iter().any(|t| self.written_name(*t, x)),
+            Expr::RecordType { fields, .. } => self.ast().slice(*fields).iter().any(|f| self.written_name(f.ty, x)),
+            Expr::BinOp { lhs, rhs, .. } => self.written_name(*lhs, x) || self.written_name(*rhs, x),
+            Expr::UnOp { operand, .. } => self.written_name(*operand, x),
+            _ => false,
+        }
     }
 
     /// Whether a written type has a `_` in it.

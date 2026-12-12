@@ -282,6 +282,14 @@ fn the_kernel_states_constructors_typed_by_their_context() {
     assert_checked(cases);
 }
 
+#[test]
+fn the_kernel_states_fields_after_explicit_parameters() {
+    // `clamp_below`'s `&{ lo }` after its first parameter is bound ahead of
+    // it, as the desugarer passes it; a use gives it in place (`ck_partial`).
+    // See Note [Fields after explicit parameters].
+    assert_checked(&[("examples/IMPLICITS.ares", &["clamp_below", "ck_fields", "ck_partial"])]);
+}
+
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
 fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {
