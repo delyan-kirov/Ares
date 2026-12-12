@@ -6,12 +6,12 @@
 //!
 //! Entry point: [`Elab::matching`].
 
-use frontend::{Arm, Expr, FieldPat, Pattern, TypeNode};
+use frontend::{Arm, Expr, FieldPat, Pattern, Type, TypeNode};
 use utilities::{Aol, Span, StrId};
 
 use super::records::{project, RecShape};
-use super::{raw, var, Elab, Key, Out, Scope, STRUCT_TAG};
-use crate::syntax::{Raw, RawArm, RawKind, RawPattern};
+use super::{app, raw, var, Elab, Key, Out, Scope, STRUCT_TAG};
+use crate::syntax::{Primitive, Raw, RawArm, RawConstructor, RawKind, RawPattern};
 use crate::term::Name;
 
 // Note [Matches compiled to case trees]
@@ -123,12 +123,16 @@ struct Row {
 impl<'a> Elab<'_, 'a, '_> {
     /// A match of `scrut` (or, for a match on several arguments, of each
     /// value in `scruts`) by `arms`: the kernel's match when each arm is one
-    /// constructor whose fields are variables, else a case tree. See Note
+    /// constructor whose fields are variables, else a case tree. `site`,
+    /// when there is one, is the match as a function, `\ | arms`. See Note
     /// [Matches compiled to case trees].
-    pub(super) fn matching(&mut self, scruts: Vec<Raw>, arms: utilities::Slice<Arm>, scope: &Scope, span: Span) -> Out<Raw> {
+    pub(super) fn matching(&mut self, scruts: Vec<Raw>, arms: utilities::Slice<Arm>, site: Option<Aol<Expr>>, scope: &Scope, span: Span) -> Out<Raw> {
         if scruts.len() == 1 && self.ast().slice(arms).iter().all(|a| self.simple_arm(a)) {
             let arms = self.arms(arms, scope)?;
             let scrut = scruts.into_iter().next().expect("one value");
+            if let Some(generalised) = site.map(|f| self.generalised(f, &scrut, &arms, scope, span)).transpose()?.flatten() {
+                return Ok(generalised);
+            }
             return Ok(raw(RawKind::Match(Box::new(scrut), arms), span));
         }
         let arity = scruts.len();
@@ -729,4 +733,237 @@ impl<'a> Elab<'_, 'a, '_> {
 /// string's view.
 fn byte_tests(s: StrId) -> Vec<Pat> {
     s.as_str().bytes().map(|b| Pat::Test(Test { scalar: Scalar::Int, kind: TestKind::Eq(Lit::Int(i64::from(b))) })).collect()
+}
+
+// Note [Matches on indices that are not variables]
+//
+// The kernel's match abstracts the matched value's indices in the motive,
+// so each must be a variable.
+// See Note [Matches lower to the recursor].
+// The frontend also matches `v : Vec a (n + 1)`, where in the `Cons` arm the
+// constructor's `k + 1` meets `n + 1` and unification solves `k := n`
+// (Frontend-Index-Refinement). The elaboration states that step, as
+// Data-Ford states a constructor's indices, by generalising the index with
+// an equation, as Goguen, McBride and McKinna's specialisation does:
+//
+//     ((\i w => w |> \ | arms') : (i: @Nat) -> (w: Vec a i) -> i ~ n + 1 -> T) (n + 1) v (@refl (n + 1))
+//
+// so the kernel's match is on `w`, whose index is the variable `i`, and
+// each arm takes the equation `e`, refined to `k + 1 ~ n + 1`. The prelude's
+// equality on `@Nat` walks the successors on both sides, so `e` is a proof
+// of `k ~ n` as it stands.
+// See Note [Successor chains are walked, not recursed]. An arm then sees each field whose type mentions `k`
+// at `n` instead, by a cast along that equation:
+//
+//     t' = @cast (Vec a k) (Vec a n) (@transp k (\m => Vec a k ~ Vec a m) (@refl (Vec a k)) n e) t
+//
+// with the field's type read off the constructor as the kernel has it.
+// `D a ~ D a'` does not compute (Eq-Data-Stuck), so the proof transports
+// the reflexive one into a proposition, which `@transp` allows. A `k` the
+// arm binds is the solution `n` too, as the frontend sees it. An arm
+// whose constructor's index can never meet the value's, `0` against
+// `n + 1`, has an equation that is `@Bottom`, and its body is `@absurd` of
+// it. A catch-all arm ignores the equation.
+//
+// Only one index that is a size is generalised, and only when each arm's
+// constructor states it as a variable of its own plus a numeral no larger
+// than the value's, or as a numeral: the cases where unification solves a
+// constructor variable, which covers `tail` in INDEXED_FAMILIES. Any other
+// match is left as it is, and the kernel names it.
+
+impl Elab<'_, '_, '_> {
+    /// The match of `scrut` by `arms` at `site`, the match as a function,
+    /// when the matched value's type has a size index that is not a
+    /// variable: the index generalised with an equation, and the arms
+    /// casting along it. `None` when the match is not of that shape.
+    /// See Note [Matches on indices that are not variables].
+    pub(super) fn generalised(&mut self, site: Aol<Expr>, scrut: &Raw, arms: &[RawArm], scope: &Scope, span: Span) -> Out<Option<Raw>> {
+        if scope.row.is_some() {
+            return Ok(None);
+        }
+        let checker = self.comp.units[scope.unit].checker;
+        let Some(t) = checker.expr_ty(site) else { return Ok(None) };
+        let types = checker.types();
+        let TypeNode::Arrow(dom, cod, _) = types.node(t) else { return Ok(None) };
+        let mut head = dom;
+        let mut args = Vec::new();
+        while let TypeNode::App(f, a) = types.node(head) {
+            args.push(a);
+            head = f;
+        }
+        args.reverse();
+        let TypeNode::Con(name) = types.node(head) else { return Ok(None) };
+        let Some(key) = self.type_key(None, name, scope) else { return Ok(None) };
+        let Some(data) = self.data.get(&key) else { return Ok(None) };
+        if !data.indexed || data.params.len() != args.len() {
+            return Ok(None);
+        }
+        let (params, ctors) = (data.params.clone(), data.ctors.clone());
+        let uniform = ctors
+            .iter()
+            .map(|c| match &c.result {
+                None => params.len(),
+                Some(r) => raw_spine(r).iter().zip(&params).take_while(|(a, p)| p.as_str() != "_" && matches!(&a.kind, RawKind::Var(n, l) if l.is_empty() && **n == *p.as_str())).count(),
+            })
+            .min()
+            .unwrap_or(params.len());
+        let mut general = Vec::new();
+        for (j, a) in args.iter().enumerate().skip(uniform) {
+            match types.node(*a) {
+                TypeNode::Var(_) => {}
+                TypeNode::Nat(_) | TypeNode::NatAdd(..) => general.push(j),
+                _ => return Ok(None),
+            }
+        }
+        let [j] = general[..] else { return Ok(None) };
+        let (rest, offset) = split_size(types, args[j]);
+        let arg_raws = args.iter().map(|a| self.frontend_type(*a, scope)).collect::<Out<Vec<_>>>()?;
+        let size = arg_raws[j].clone();
+        let rest = rest.map(|r| self.frontend_type(r, scope)).transpose()?;
+        let result = self.frontend_type(cod, scope)?;
+        let former = self.reference(key, scope)?;
+        let (index, w, e) = (self.fresh(), self.fresh(), self.fresh());
+        let applied = arg_raws.iter().enumerate().fold(var(&former, span), |acc, (i, a)| app(acc, if i == j { var(&index, span) } else { a.clone() }));
+
+        let mut out = Vec::new();
+        for arm in arms {
+            let (pattern, body) = match &arm.pattern {
+                RawPattern::Any(Some(_)) => return Ok(None),
+                RawPattern::Any(None) => (arm.pattern.clone(), arm.body.clone()),
+                RawPattern::Ctor { data, tag, fields } => {
+                    let Some(ctor) = ctors.iter().find(|c| c.name == *tag) else { return Ok(None) };
+                    let Some(stated) = &ctor.result else { return Ok(None) };
+                    let stated = raw_spine(stated);
+                    let Some((own, own_offset)) = stated.get(j).and_then(|r| split_raw_size(r)) else { return Ok(None) };
+                    let absurd = || raw(RawKind::Prim(Primitive::Absurd, vec![raw(RawKind::Hole, span), var(&e, span)]), span);
+                    match own {
+                        None if rest.is_none() && own_offset == offset => (arm.pattern.clone(), arm.body.clone()),
+                        None if rest.is_none() || own_offset < offset => (arm.pattern.clone(), absurd()),
+                        Some(x) if own_offset <= offset => {
+                            let Some(p) = ctor.fields.iter().position(|(n, _)| *n == x) else { return Ok(None) };
+                            let solution = match (&rest, offset - own_offset) {
+                                (Some(r), 0) => r.clone(),
+                                (Some(r), d) => raw(RawKind::Operator("+".into(), vec![r.clone(), raw(RawKind::Nat(d), span)]), span),
+                                (None, d) => raw(RawKind::Nat(d), span),
+                            };
+                            let mut binders: Vec<(Option<Name>, Name)> = fields.clone();
+                            let named = binders.get(p).is_some_and(|(_, b)| &**b != "_");
+                            for b in binders.iter_mut().filter(|(_, b)| &**b == "_") {
+                                b.1 = self.fresh();
+                            }
+                            let Some(body) = self.cast_fields(ctor, &params, uniform, &arg_raws, &binders, p, &solution, &e, named, arm.body.clone(), span) else {
+                                return Ok(None);
+                            };
+                            (RawPattern::Ctor { data: data.clone(), tag: tag.clone(), fields: binders }, body)
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+            };
+            out.push(RawArm { pattern, body: raw(RawKind::Lam(e.clone(), None, Box::new(body)), arm.span), span: arm.span });
+        }
+        let pi = |n: &Name, d: Raw, c: Raw| raw(RawKind::Pi(n.clone(), Box::new(d), Box::new(c)), span);
+        let equation = raw(RawKind::Eq(Box::new(var(&index, span)), Box::new(size.clone())), span);
+        let ty = pi(&index, var("@Nat", span), pi(&w, applied, pi(&e, equation, result)));
+        let matched = raw(RawKind::Match(Box::new(var(&w, span)), out), span);
+        let lams = raw(RawKind::Lam(index, None, Box::new(raw(RawKind::Lam(w, None, Box::new(matched)), span))), span);
+        let refl = raw(RawKind::Prim(Primitive::Refl, vec![size.clone()]), span);
+        let generalised = raw(RawKind::Ann(Box::new(lams), Box::new(ty)), span);
+        Ok(Some(app(app(app(generalised, size), scrut.clone()), refl)))
+    }
+
+    /// `body`, in the arm of `ctor` whose field `p` the equation `e` solves
+    /// as `solution`: each later field whose type mentions field `p` cast
+    /// to its type at `solution`, and field `p` itself the solution when
+    /// the arm `named` it. The fields are bound as `binders`; the
+    /// constructor's types read its parameters as `args`. `None` when a
+    /// field's type mentions an index parameter.
+    #[allow(clippy::too_many_arguments)]
+    fn cast_fields(&mut self, ctor: &RawConstructor, params: &[StrId], uniform: usize, args: &[Raw], binders: &[(Option<Name>, Name)], p: usize, solution: &Raw, e: &Name, named: bool, body: Raw, span: Span) -> Option<Raw> {
+        let x = ctor.fields[p].0.clone();
+        let own = var(&binders[p].1, span);
+        let mut casts = Vec::new();
+        for (q, (_, field_ty)) in ctor.fields.iter().enumerate().skip(p + 1) {
+            if !self.raw_mentions(field_ty, &x) {
+                continue;
+            }
+            if params[uniform..].iter().any(|i| i.as_str() != "_" && self.raw_mentions(field_ty, i.as_str())) {
+                return None;
+            }
+            // The field's type with field `p` at `at`, the other names at
+            // what the arm has for them, bound apart so none captures.
+            let at = |elab: &mut Self, value: Raw| {
+                let mut named: Vec<(Name, Raw)> = params[..uniform].iter().zip(args).filter(|(n, _)| n.as_str() != "_").map(|(n, a)| (Name::from(n.as_str()), a.clone())).collect();
+                named.extend(ctor.fields[..q].iter().zip(binders).filter(|((n, _), _)| &**n != "_").map(|((n, _), (_, b))| (n.clone(), if *n == x { value.clone() } else { var(b, span) })));
+                let fresh: Vec<Name> = named.iter().map(|_| elab.fresh()).collect();
+                let inner = named.iter().zip(&fresh).rev().fold(field_ty.clone(), |acc, ((n, _), f)| raw(RawKind::Let(n.clone(), None, Box::new(var(f, span)), Box::new(acc)), span));
+                named.into_iter().zip(&fresh).rev().fold(inner, |acc, ((_, v), f)| raw(RawKind::Let(f.clone(), None, Box::new(v), Box::new(acc)), span))
+            };
+            let m = self.fresh();
+            let from = at(self, own.clone());
+            let to = at(self, solution.clone());
+            let motive = raw(RawKind::Lam(m.clone(), None, Box::new(raw(RawKind::Eq(Box::new(from.clone()), Box::new(at(self, var(&m, span)))), span))), span);
+            let refl = raw(RawKind::Prim(Primitive::Refl, vec![from.clone()]), span);
+            let proof = raw(RawKind::Prim(Primitive::Transp, vec![own.clone(), motive, refl, solution.clone(), var(e, span)]), span);
+            let cast = raw(RawKind::Prim(Primitive::Cast, vec![from, to, proof, var(&binders[q].1, span)]), span);
+            casts.push((self.fresh(), binders[q].1.clone(), cast));
+        }
+        let mut body = body;
+        if named {
+            body = raw(RawKind::Let(binders[p].1.clone(), None, Box::new(solution.clone()), Box::new(body)), span);
+        }
+        for (fresh, binder, _) in casts.iter().rev() {
+            body = raw(RawKind::Let(binder.clone(), None, Box::new(var(fresh, span)), Box::new(body)), span);
+        }
+        for (fresh, _, cast) in casts.into_iter().rev() {
+            body = raw(RawKind::Let(fresh, None, Box::new(cast), Box::new(body)), span);
+        }
+        Some(body)
+    }
+}
+
+/// The arguments of `r` as an application spine.
+fn raw_spine(r: &Raw) -> Vec<&Raw> {
+    let mut args = Vec::new();
+    let mut r = r;
+    while let RawKind::App(f, a) = &r.kind {
+        args.push(&**a);
+        r = f;
+    }
+    args.reverse();
+    args
+}
+
+/// A constructor's stated size index as a variable of its own plus a
+/// numeral, or a numeral alone.
+fn split_raw_size(r: &Raw) -> Option<(Option<Name>, u64)> {
+    match &r.kind {
+        RawKind::Var(x, l) if l.is_empty() => Some((Some(x.clone()), 0)),
+        RawKind::Nat(c) => Some((None, *c)),
+        RawKind::Operator(op, args) if &**op == "+" => match (args.first().map(|a| &a.kind), args.get(1).map(|b| &b.kind)) {
+            (Some(RawKind::Var(x, l)), Some(RawKind::Nat(c))) | (Some(RawKind::Nat(c)), Some(RawKind::Var(x, l))) if l.is_empty() => Some((Some(x.clone()), *c)),
+            (Some(RawKind::Nat(a)), Some(RawKind::Nat(b))) => Some((None, a + b)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The checker's size `t` as the rest and a numeral added to it.
+fn split_size(types: &frontend::typing::types::Types, t: Type) -> (Option<Type>, u64) {
+    match types.node(t) {
+        TypeNode::Nat(c) => (None, c),
+        TypeNode::NatAdd(a, b) => match (types.node(a), types.node(b)) {
+            (_, TypeNode::Nat(c)) => {
+                let (r, d) = split_size(types, a);
+                (r, c + d)
+            }
+            (TypeNode::Nat(c), _) => {
+                let (r, d) = split_size(types, b);
+                (r, c + d)
+            }
+            _ => (Some(t), 0),
+        },
+        _ => (Some(t), 0),
+    }
 }

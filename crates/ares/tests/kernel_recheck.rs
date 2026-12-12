@@ -75,8 +75,11 @@ fn the_kernel_checks_indexed_families() {
     for name in ["Vec", "cons", "three", "map", "Expr", "both", "eval", "size", "sum"] {
         assert!(text.lines().any(|l| l == format!("kernel: checked {name}")), "`{name}` is not checked:\n{text}");
     }
-    // `tail` matches a vector whose index is not a variable.
-    assert!(text.contains("kernel: not checked tail: the kernel cannot yet"), "{text}");
+    // `tail` matches a vector whose index, `n + 1`, is not a variable: the
+    // index is generalised with an equation, and the `Cons` arm casts its
+    // tail along it. See Note [Matches on indices that are not variables].
+    let assumed = "kernel: checked tail, assuming its recursion terminates (#546)";
+    assert!(text.lines().any(|l| l == assumed), "`tail` is not checked:\n{text}");
 }
 
 #[test]

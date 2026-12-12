@@ -184,7 +184,14 @@ decided:
   alternatives or several arguments, is compiled to a case tree of kernel
   matches and `if`s, as OCaml and GHC compile theirs from a clause matrix.
   Each value a match takes apart is a variable, so a nested match refines
-  its indices too. A literal is tested by the prelude's `==` and `<=` on
+  its indices too. A value whose size index is not a variable,
+  `v : Vec a (n + 1)` in `tail`, is matched with that index generalised:
+  the match is on `w : Vec a i` with an equation `i ~ n + 1`, which in the
+  `Cons` arm is `k + 1 ~ n + 1`, so `k ~ n` as the successors are walked,
+  and each field whose type mentions `k` is cast along it to the type the
+  frontend gives it; an arm whose index can never meet the value's is
+  `@absurd` of its equation (Note [Matches on indices that are not
+  variables]). A literal is tested by the prelude's `==` and `<=` on
   `@Nat` and `@Int` and by a postulated comparison on another machine
   type, and a sequence piece `[p1, .., pk]` is `k` steps of its
   `@ISeqView`, each a `SeqView.More` pattern on the view of what is left.
@@ -307,8 +314,7 @@ decided:
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (tensor
-builtins, patterns and slices; proofs of `&` propositions, #540; a match
-on a value whose indices are not variables, `tail` in INDEXED_FAMILIES).
+builtins, patterns and slices; proofs of `&` propositions, #540).
 A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
@@ -324,11 +330,11 @@ re-check over the library and every example.
 
 Over the examples, the library and every application module the kernel
 checks about 4500 definitions, about 470 of them assuming their recursion
-terminates, takes about 800 externs as axioms, and names about 25. The
+terminates, takes about 800 externs as axioms, and names about 26, each
+in a category that needs a decision. The
 re-check has found two frontend gaps so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
 index of a family at a bare `@Type` that took a type at any level, which
-the frontend now refuses. Next: a match on a non-variable index, the
-kernel in `ares build`, then retiring `check.checker` and the scripts
-(#634).
+the frontend now refuses. Next: the kernel in `ares build`, then
+retiring `check.checker` and the scripts (#634).
 
