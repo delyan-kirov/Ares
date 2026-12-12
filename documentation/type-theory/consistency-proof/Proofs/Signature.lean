@@ -3,15 +3,20 @@ import Proofs.Model
 /-!
 # The signature in the model
 
-What each global means (#496). Declaration `k` is interpreted with the
-meanings of the declarations before it (`semSig`), which is well founded
-because its terms name only earlier globals (`Decl.scoped`).
+What each global means (#496). Declaration `k`, a mutual block, is
+interpreted with the meanings of the declarations before it (`semSig`), which
+is well founded because its terms name only earlier globals (`Decl.scoped`).
 
-* Its type former, applied to parameters `a` and indices `xs`, is the code
-  `Family.dataCode` of the family of `Proofs/Families.lean`.
+* The block is one family of `Proofs/Families.lean`, whose indices start with
+  the member's number (Rule [Data-Mutual]): its constructors are every
+  member's, in the order of `Block.ctors`, and a recursive field of member `p`
+  is the family at `nat p` and the field's indices.
+* Member `i`'s type former, applied to parameters `a` and indices `xs`, is the
+  code `Family.dataCode` of the family at `a` and `nat i :: xs`.
 * A constructor, applied to the parameters and fields `fs`, is the value
-  `Family.val c fs`: the parameters are not stored, as Cast-Ctor needs.
-* The recursor is `Family.recV`.
+  `Family.val q fs`, `q` its number in the block: the parameters are not
+  stored, as Cast-Ctor needs.
+* Each member's recursor is `Family.recV`, with the methods of every member.
 
 Each is a curried function whose arguments come from `top`, the largest
 universe, which holds every value of every type.
@@ -54,22 +59,29 @@ theorem semTele_eq_nil {Δ : List (Tm × Nat)} : semTele H S Δ = [] ↔ Δ = []
 
 noncomputable def sField : Field → SField.{u}
   | .plain A l => .plain (fun env => interp H S A (envOf env)) l
-  | .recur Δ ys => .recur (semTele H S Δ) fun env => ys.map (interp H S · (envOf env))
+  | .recur p Δ ys => .recur p (semTele H S Δ) fun env => nat p :: ys.map (interp H S · (envOf env))
 
-noncomputable def sCtor (C : Ctor) : SCtor.{u} :=
-  ⟨C.fields.map (sField H S), fun env => C.result.map (interp H S · (envOf env))⟩
+/-- Constructor `C` of member `j`. -/
+noncomputable def sCtor (j : Nat) (C : Ctor) : SCtor.{u} :=
+  ⟨C.fields.map (sField H S), fun env => nat j :: C.result.map (interp H S · (envOf env))⟩
 
-noncomputable def semCtors (d : Decl) : List SCtor.{u} := d.ctors.map (sCtor H S)
+noncomputable def semCtors (B : Block) : List SCtor.{u} := B.ctors.map fun e => sCtor H S e.1 e.2.2
 
 /-- The globals of declaration `k`, given the meanings `S` of the earlier ones. -/
-noncomputable def meaning (k : Nat) (d : Decl) : Glob → ZFSet.{u}
-  | .data _ => curry (top H) d.params.length fun as =>
-      dataCode (semCtors H S d) (as.take d.uniform) k (as.drop d.uniform)
-  | .ctor _ c => curry (top H) (d.uniform + ((d.ctors[c]?.map fun C => C.fields.length).getD 0))
-      fun as => val c (as.drop d.uniform)
-  | .elim _ m => curry (top H) (d.uniform + 1 + d.ctors.length + d.indices.length + 1) fun as =>
-      recV (semCtors H S d) (as.take d.uniform) ((as.drop (d.uniform + 1)).take d.ctors.length) m
-        (as.getLastD empty)
+noncomputable def meaning (k : Nat) (B : Block) : Glob → ZFSet.{u}
+  | .data _ i => match B[i]? with
+    | some d => curry (top H) d.params.length fun as =>
+        dataCode (semCtors H S B) (as.take d.uniform) k i (nat i :: as.drop d.uniform)
+    | none => empty
+  | .ctor _ i c => match B[i]? with
+    | some d => curry (top H) (d.uniform + ((d.ctors[c]?.map fun C => C.fields.length).getD 0))
+        fun as => val (B.offset i + c) (as.drop d.uniform)
+    | none => empty
+  | .elim _ i ms => match B[i]? with
+    | some d => curry (top H) (d.uniform + B.length + B.ctors.length + d.indices.length + 1) fun as =>
+        recV (semCtors H S B) (as.take d.uniform) ((as.drop (d.uniform + B.length)).take B.ctors.length)
+          (fun p => ms.getD p 0) (as.getLastD empty)
+    | none => empty
 
 /-- Every global of the signature. -/
 noncomputable def semSig (sig : Sig) (g : Glob) : ZFSet.{u} :=
@@ -78,10 +90,10 @@ noncomputable def semSig (sig : Sig) (g : Glob) : ZFSet.{u} :=
 termination_by sig.length
 decreasing_by simp only [List.length_take]; omega
 
-theorem semSig_at {sig : Sig} {g : Glob} {d : Decl} (h : sig[g.decl]? = some d) :
-    semSig H sig g = meaning H (semSig H (sig.take g.decl)) g.decl d g := by
+theorem semSig_at {sig : Sig} {g : Glob} {B : Block} (h : sig[g.decl]? = some B) :
+    semSig H sig g = meaning H (semSig H (sig.take g.decl)) g.decl B g := by
   have hlt : g.decl < sig.length := (List.getElem?_eq_some_iff.1 h).1
-  have hd : sig[g.decl] = d := (List.getElem?_eq_some_iff.1 h).2
+  have hd : sig[g.decl] = B := (List.getElem?_eq_some_iff.1 h).2
   rw [semSig]; simp only [hlt, ↓reduceDIte, hd]
 
 theorem semSig_append {sig : Sig} (more : Sig) {g : Glob} (hg : g.decl < sig.length) :
@@ -117,7 +129,7 @@ def Valid : Jdg → Prop
 
 /-- Every declaration's premises hold, with the meanings of the ones before. -/
 def Good (sig : Sig) : Prop :=
-  ∀ k d, sig[k]? = some d → DeclWith (Valid H (semSig H (sig.take k))) k d
+  ∀ k B, sig[k]? = some B → BlockWith (Valid H (semSig H (sig.take k))) k B
 
 /-! ## Telescopes of values -/
 
@@ -351,12 +363,12 @@ context of a declaration's premises, which binds a recursive field as
 `@Top`, sees. -/
 def zeroRec : List Field → List ZFSet.{u} → List ZFSet.{u}
   | .plain _ _ :: Fs, x :: xs => x :: zeroRec Fs xs
-  | .recur _ _ :: Fs, _ :: xs => empty :: zeroRec Fs xs
+  | .recur _ _ _ :: Fs, _ :: xs => empty :: zeroRec Fs xs
   | _, xs => xs
 
 theorem zeroRec_length : (Fs : List Field) → (fs : List ZFSet.{u}) → (zeroRec Fs fs).length = fs.length
   | .plain _ _ :: Fs, _ :: xs => congrArg (· + 1) (zeroRec_length Fs xs)
-  | .recur _ _ :: Fs, _ :: xs => congrArg (· + 1) (zeroRec_length Fs xs)
+  | .recur _ _ _ :: Fs, _ :: xs => congrArg (· + 1) (zeroRec_length Fs xs)
   | [], _ => rfl
   | _ :: _, [] => by cases ‹Field› <;> rfl
 
@@ -365,22 +377,22 @@ theorem zeroRec_plain : {Fs : List Field} → {fs : List ZFSet.{u}} → {n : Nat
   | .plain _ _ :: _, _ :: _, 0, _, _, _ => rfl
   | .plain _ _ :: _, _ :: _, _ + 1, _, _, h => by
     simp only [zeroRec, List.getElem?_cons_succ]; exact zeroRec_plain (by simpa using h)
-  | .recur _ _ :: _, _ :: _, 0, _, _, h => by simp at h
-  | .recur _ _ :: _, _ :: _, _ + 1, _, _, h => by
+  | .recur _ _ _ :: _, _ :: _, 0, _, _, h => by simp at h
+  | .recur _ _ _ :: _, _ :: _, _ + 1, _, _, h => by
     simp only [zeroRec, List.getElem?_cons_succ]; exact zeroRec_plain (by simpa using h)
   | [], _, _, _, _, h => by simp at h
   | .plain _ _ :: _, [], _, _, _, _ => rfl
-  | .recur _ _ :: _, [], _, _, _, _ => rfl
+  | .recur _ _ _ :: _, [], _, _, _, _ => rfl
 
 /-- What `zeroRec` keeps of a field's value. -/
 def fieldVal : Field → ZFSet.{u} → ZFSet.{u}
   | .plain _ _, x => x
-  | .recur _ _, _ => empty
+  | .recur _ _ _, _ => empty
 
 theorem zeroRec_nil : (Fs : List Field) → zeroRec Fs ([] : List ZFSet.{u}) = []
   | [] => rfl
   | .plain _ _ :: _ => rfl
-  | .recur _ _ :: _ => rfl
+  | .recur _ _ _ :: _ => rfl
 
 theorem zeroRec_snoc {x : ZFSet.{u}} : {Fs : List Field} → {done : List ZFSet.{u}} → {F : Field} →
     Fs[done.length]? = some F → zeroRec Fs (done ++ [x]) = zeroRec Fs done ++ [fieldVal F x]
@@ -400,16 +412,16 @@ theorem zeroRec_take : {Fs : List Field} → {fs : List ZFSet.{u}} → {j : Nat}
   | _ :: _, _ :: _, 0, h => by simp at h
   | .plain _ _ :: _, _ :: _, _ + 1, h => by
     simp only [List.take_succ_cons, zeroRec]; rw [zeroRec_take (by simp at h; omega)]
-  | .recur _ _ :: _, _ :: _, _ + 1, h => by
+  | .recur _ _ _ :: _, _ :: _, _ + 1, h => by
     simp only [List.take_succ_cons, zeroRec]; rw [zeroRec_take (by simp at h; omega)]
 
 theorem zeroed_sField : {Fs : List Field} → {fs : List ZFSet.{u}} →
     zeroed (Fs.map (sField H S)) fs = zeroRec Fs fs
   | .plain _ _ :: _, _ :: _ => by simp only [List.map_cons, sField, zeroed, zeroRec, zeroed_sField]
-  | .recur _ _ :: _, _ :: _ => by simp only [List.map_cons, sField, zeroed, zeroRec, zeroed_sField]
+  | .recur _ _ _ :: _, _ :: _ => by simp only [List.map_cons, sField, zeroed, zeroRec, zeroed_sField]
   | [], _ => rfl
   | .plain _ _ :: _, [] => rfl
-  | .recur _ _ :: _, [] => rfl
+  | .recur _ _ _ :: _, [] => rfl
 
 /-- A term at field position `j`, under `e` binders there, does not see the
 recursive fields before it. -/
@@ -437,8 +449,8 @@ theorem interp_unused {C : Ctor} (hu : C.recursiveUnused) {j : Nat} (hj : j ≤ 
       | some F =>
         cases F with
         | plain A l => rw [zeroRec_plain hF]
-        | recur Δ ys =>
-          have := hu _ Δ ys hF j (by omega) hj _ ht
+        | recur p Δ ys =>
+          have := hu _ _ Δ ys hF j (by omega) hj _ ht
           have e' : e + (j - 1 - (fs.length - 1 - i')) = e + i' := by omega
           simp only at this
           rw [e', hi'] at this
@@ -451,16 +463,16 @@ theorem interp_unused₀ {C : Ctor} (hu : C.recursiveUnused) {j : Nat} (hj : j �
     interp H S t (envOf (fs.reverse ++ R)) = interp H S t (envOf ((zeroRec C.fields fs).reverse ++ R)) := by
   simpa using interp_unused hu hj ht hl [] R rfl
 
-theorem mem_termsAt_branch {C : Ctor} {j : Nat} {Δ : List (Tm × Nat)} {ys : List Tm}
-    (hF : C.fields[j]? = some (.recur Δ ys)) {i : Nat} (hi : i < Δ.length) : (i, Δ[i].1) ∈ C.termsAt j := by
+theorem mem_termsAt_branch {C : Ctor} {j p : Nat} {Δ : List (Tm × Nat)} {ys : List Tm}
+    (hF : C.fields[j]? = some (.recur p Δ ys)) {i : Nat} (hi : i < Δ.length) : (i, Δ[i].1) ∈ C.termsAt j := by
   simp only [Ctor.termsAt, hF]
   refine List.mem_append_left _ ?_
   have : (Δ.mapIdx fun i p => (i, p.1))[i]'(by simpa using hi) = (i, Δ[i].1) := by simp
   rw [← this]
   exact List.getElem_mem _
 
-theorem mem_termsAt_index {C : Ctor} {j : Nat} {Δ : List (Tm × Nat)} {ys : List Tm}
-    (hF : C.fields[j]? = some (.recur Δ ys)) {y : Tm} (hy : y ∈ ys) : (Δ.length, y) ∈ C.termsAt j := by
+theorem mem_termsAt_index {C : Ctor} {j p : Nat} {Δ : List (Tm × Nat)} {ys : List Tm}
+    (hF : C.fields[j]? = some (.recur p Δ ys)) {y : Tm} (hy : y ∈ ys) : (Δ.length, y) ∈ C.termsAt j := by
   simp only [Ctor.termsAt, hF]
   exact List.mem_append_right _ (List.mem_map.2 ⟨y, hy, rfl⟩)
 
@@ -474,10 +486,10 @@ theorem interp_fieldTy_unused {C : Ctor} (hu : C.recursiveUnused) {j : Nat} (hj 
   | plain A l =>
     have ht : (0, A) ∈ C.termsAt j := by simp [Ctor.termsAt, hF]
     simpa [Field.ty] using interp_unused₀ (H := H) (S := S) hu (Nat.le_of_lt hj) ht hl R
-  | recur Δ ys =>
+  | recur p Δ ys =>
     have hz := zeroRec_length C.fields fs
     have := interp_pis_congr (H := H) (S := S) (X₁ := fs.reverse ++ R) (X₂ := (zeroRec C.fields fs).reverse ++ R)
-      (B := Tm.apps (.glob (.data k)) (paramVars u (j + Δ.length) ++ ys)) (lv := lv) Δ 0
+      (B := Tm.apps (.glob (.data k p)) (paramVars u (j + Δ.length) ++ ys)) (lv := lv) Δ 0
       (fun i hi bs hbs => by
         have := interp_unused (H := H) (S := S) hu (Nat.le_of_lt hj) (mem_termsAt_branch hF hi) hl bs R
           (by omega)
@@ -500,13 +512,18 @@ theorem interp_fieldTy_unused {C : Ctor} (hu : C.recursiveUnused) {j : Nat} (hj 
 
 section Decl
 
-variable {S Sk : Glob → ZFSet.{u}} {k : Nat} {d : Decl}
+variable {S Sk : Glob → ZFSet.{u}} {k : Nat} {B : Block} {d : Decl}
 
 /-- The parameters' values extend an environment of their context. -/
 theorem envOk_params {a : List ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) :
     EnvOk H Sk d.paramCtx (envOf a.reverse) := by
   have := envOk_of_args (Γ := []) (pre := []) (S := Sk) (H := H) trivial ha
   simpa [Decl.paramCtx] using this
+
+theorem args_iff_of_block {J : Jdg → Prop} (BW : BlockWith J k B) {d d' : Decl} (hd : d ∈ B) (hd' : d' ∈ B)
+    {S' : Glob → ZFSet.{u}} {a : List ZFSet.{u}} :
+    ArgsOk H S' [] a (d'.params.take d'.uniform) ↔ ArgsOk H S' [] a (d.params.take d.uniform) := by
+  rw [BW.params_eq hd hd']
 
 /-- A recursive field's indices fit, at every binders that fit. -/
 theorem branch_args {a : List ZFSet.{u}} (ha : a.length = d.uniform) {ys : List Tm} :
@@ -541,19 +558,20 @@ theorem branch_small {a : List ZFSet.{u}} {ys : List Tm} :
 
 /-- Walking a constructor's premises along fitting fields: the context stays
 satisfied (with the recursive fields as `∅`), and each recursive field's
-indices fit at every binders that fit. -/
-theorem walk (DW : DeclWith (Valid H Sk) k d) {C : Ctor} {a : List ZFSet.{u}}
+indices fit its member's, at every binders that fit. -/
+theorem walk (hu : ∀ d' ∈ B, d'.uniform = d.uniform) {C : Ctor} {a : List ZFSet.{u}}
     {R : List ZFSet.{u} → ZFSet.{u} → Prop} {Rest : List Field} :
     {Fs P : List Field} → {Γ : List Tm} → {done fs : List ZFSet.{u}} →
-    FieldsTyped (Valid H Sk) d Γ P.length Fs → C.fields = P ++ Fs ++ Rest → done.length = P.length →
+    FieldsTyped (Valid H Sk) B d Γ P.length Fs → C.fields = P ++ Fs ++ Rest → done.length = P.length →
     EnvOk H Sk Γ (envOf ((zeroRec C.fields done).reverse ++ a.reverse)) → a.length = d.uniform →
     FieldsOk a R (Fs.map (sField H Sk)) (zeroRec C.fields done).reverse fs →
     EnvOk H Sk (fieldCtx Γ Fs) (envOf ((zeroRec C.fields (done ++ fs)).reverse ++ a.reverse)) ∧
-    ∀ (i : Nat) (Δ : List (Tm × Nat)) (ys : List Tm), Fs[i]? = some (Field.recur Δ ys) → ∀ bs,
+    ∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm), Fs[i]? = some (Field.recur p Δ ys) →
+      ∃ dp, B[p]? = some dp ∧ ∀ bs,
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse) bs →
       ArgsOk H Sk a (ys.map (interp H Sk · (envOf (bs.reverse ++
-        (zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse)))) d.indices
-  | [], _, _, _, [], _, _, _, hΓ, _, _ => ⟨by simpa [fieldCtx] using hΓ, fun _ _ _ h => by simp at h⟩
+        (zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse)))) dp.indices
+  | [], _, _, _, [], _, _, _, hΓ, _, _ => ⟨by simpa [fieldCtx] using hΓ, fun _ _ _ _ h => by simp at h⟩
   | .plain A l :: Fs, P, Γ, done, x :: fs, ⟨_, _, hFs⟩, hP, hd, hΓ, ha, ⟨hx, hfs⟩ => by
     have hget : C.fields[done.length]? = some (.plain A l) := by
       rw [hP, hd, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]; simp
@@ -562,120 +580,133 @@ theorem walk (DW : DeclWith (Valid H Sk) k d) {C : Ctor} {a : List ZFSet.{u}}
       simp only [fieldVal, List.reverse_append, List.reverse_singleton, List.cons_append,
         ← cons_envOf]
       exact ⟨hΓ, hx⟩
-    have ih := walk DW (Rest := Rest) (P := P ++ [.plain A l]) (done := done ++ [x])
+    have ih := walk hu (Rest := Rest) (P := P ++ [.plain A l]) (done := done ++ [x])
       (by simpa using hFs) (by simp [hP]) (by simp [hd]) hΓ' ha
       (by rw [zeroRec_snoc hget]; simpa [fieldVal] using hfs)
-    refine ⟨by simpa [fieldCtx] using ih.1, fun i Δ ys h => ?_⟩
+    refine ⟨by simpa [fieldCtx] using ih.1, fun i p Δ ys h => ?_⟩
     cases i with
     | zero => simp at h
     | succ i =>
-      have := ih.2 i Δ ys (by simpa using h)
-      simpa using this
-  | .recur Δ ys :: Fs, P, Γ, done, x :: fs, ⟨hys, hFs⟩, hP, hd, hΓ, ha, ⟨_, hfs⟩ => by
-    have hget : C.fields[done.length]? = some (.recur Δ ys) := by
+      obtain ⟨dp, hp, h'⟩ := ih.2 i p Δ ys (by simpa using h)
+      exact ⟨dp, hp, by simpa using h'⟩
+  | .recur p Δ ys :: Fs, P, Γ, done, x :: fs, ⟨⟨dp, hp, hys⟩, hFs⟩, hP, hd, hΓ, ha, ⟨_, hfs⟩ => by
+    have hget : C.fields[done.length]? = some (.recur p Δ ys) := by
       rw [hP, hd, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hΓ' : EnvOk H Sk (.top :: Γ) (envOf ((zeroRec C.fields (done ++ [x])).reverse ++ a.reverse)) := by
       rw [zeroRec_snoc hget]
       simp only [fieldVal, List.reverse_append, List.reverse_singleton, List.cons_append,
         ← cons_envOf]
       exact ⟨hΓ, (holds_propCode (p := True)).2 trivial⟩
-    have ih := walk DW (Rest := Rest) (P := P ++ [.recur Δ ys]) (done := done ++ [x])
+    have ih := walk hu (Rest := Rest) (P := P ++ [.recur p Δ ys]) (done := done ++ [x])
       (by simpa using hFs) (by simp [hP]) (by simp [hd]) hΓ' ha
       (by rw [zeroRec_snoc hget]; simpa [fieldVal] using hfs)
-    refine ⟨by simpa [fieldCtx] using ih.1, fun i Δ' ys' h => ?_⟩
+    refine ⟨by simpa [fieldCtx] using ih.1, fun i p' Δ' ys' h => ?_⟩
     cases i with
     | zero =>
       simp only [List.getElem?_cons_zero, Option.some.injEq, Field.recur.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      intro bs hbs
-      have := branch_args ha hys hΓ (by rw [List.length_reverse, zeroRec_length, hd]) bs
+      obtain ⟨rfl, rfl, rfl⟩ := h
+      refine ⟨dp, hp, fun bs hbs => ?_⟩
+      have hadp : a.length = dp.uniform := by rw [ha, hu dp (List.mem_of_getElem? hp)]
+      have := branch_args hadp hys hΓ (by rw [List.length_reverse, zeroRec_length, hd]) bs
         (by simpa using hbs)
       simpa using this
     | succ i =>
-      intro bs hbs
-      have := ih.2 i Δ' ys' (by simpa using h) bs (by simpa using hbs)
-      simpa using this
+      obtain ⟨dq, hq, h'⟩ := ih.2 i p' Δ' ys' (by simpa using h)
+      exact ⟨dq, hq, fun bs hbs => by simpa using h' bs (by simpa using hbs)⟩
   | .plain _ _ :: _, _, _, _, [], _, _, _, _, _, h => h.elim
-  | .recur _ _ :: _, _, _, _, [], _, _, _, _, _, h => h.elim
+  | .recur _ _ _ :: _, _, _, _, [], _, _, _, _, _, h => h.elim
   | [], _, _, _, _ :: _, _, _, _, _, _, h => h.elim
 
 /-- Every plain field's type and every binder's type is in the type's universe. -/
-theorem small_of (DW : DeclWith (Valid H Sk) k d) {C : Ctor} {a : List ZFSet.{u}} :
+theorem small_of (hl : ∀ d' ∈ B, d'.level = d.level) {C : Ctor} {a : List ZFSet.{u}} :
     {Fs P : List Field} → {Γ : List Tm} → {done : List ZFSet.{u}} →
-    FieldsTyped (Valid H Sk) d Γ P.length Fs → C.fields = P ++ Fs → done.length = P.length →
+    FieldsTyped (Valid H Sk) B d Γ P.length Fs → C.fields = P ++ Fs → done.length = P.length →
     EnvOk H Sk Γ (envOf ((zeroRec C.fields done).reverse ++ a.reverse)) →
     Small a (H.G (Hierarchy.index N d.level)) (Fs.map (sField H Sk)) (zeroRec C.fields done).reverse
   | [], _, _, _, _, _, _, _ => trivial
-  | .plain A l :: Fs, P, Γ, done, ⟨hA, hl, hFs⟩, hP, hd, hΓ => by
+  | .plain A l :: Fs, P, Γ, done, ⟨hA, hl', hFs⟩, hP, hd, hΓ => by
     have hget : C.fields[done.length]? = some (.plain A l) := by
       rw [hP, hd, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hAU : interp H Sk A (envOf ((zeroRec C.fields done).reverse ++ a.reverse)) ∈ₛ H.U l := by
       have := hA _ hΓ
       rwa [show interp H Sk (.sort l) _ = univCode l (H.U l) from rfl, El_univCode] at this
-    refine ⟨H.U_sub hl hAU, fun x hx => ?_⟩
+    refine ⟨H.U_sub hl' hAU, fun x hx => ?_⟩
     have hΓ' : EnvOk H Sk (A :: Γ) (envOf ((zeroRec C.fields (done ++ [x])).reverse ++ a.reverse)) := by
       rw [zeroRec_snoc hget]
       simp only [fieldVal, List.reverse_append, List.reverse_singleton, List.cons_append,
         ← cons_envOf]
       exact ⟨hΓ, hx⟩
-    have := small_of DW (P := P ++ [.plain A l]) (done := done ++ [x])
+    have := small_of hl (P := P ++ [.plain A l]) (done := done ++ [x])
       (by simpa using hFs) (by simp [hP]) (by simp [hd]) hΓ'
     rw [zeroRec_snoc hget] at this
     simpa [fieldVal] using this
-  | .recur Δ ys :: Fs, P, Γ, done, ⟨hys, hFs⟩, hP, hd, hΓ => by
-    have hget : C.fields[done.length]? = some (.recur Δ ys) := by
+  | .recur p Δ ys :: Fs, P, Γ, done, ⟨⟨dp, hp, hys⟩, hFs⟩, hP, hd, hΓ => by
+    have hget : C.fields[done.length]? = some (.recur p Δ ys) := by
       rw [hP, hd, List.getElem?_append_right (Nat.le_refl _)]; simp
-    refine ⟨branch_small hys hΓ, ?_⟩
+    have hsm := branch_small hys hΓ
+    rw [hl dp (List.mem_of_getElem? hp)] at hsm
+    refine ⟨hsm, ?_⟩
     have hΓ' : EnvOk H Sk (.top :: Γ) (envOf ((zeroRec C.fields (done ++ [empty])).reverse ++ a.reverse)) := by
       rw [zeroRec_snoc hget]
       simp only [fieldVal, List.reverse_append, List.reverse_singleton, List.cons_append,
         ← cons_envOf]
       exact ⟨hΓ, (holds_propCode (p := True)).2 trivial⟩
-    have := small_of DW (P := P ++ [.recur Δ ys]) (done := done ++ [empty])
+    have := small_of hl (P := P ++ [.recur p Δ ys]) (done := done ++ [empty])
       (by simpa using hFs) (by simp [hP]) (by simp [hd]) hΓ'
     rw [zeroRec_snoc hget] at this
     simpa [fieldVal] using this
 
-theorem semCtors_get {S : Glob → ZFSet.{u}} {c : Nat} {C' : SCtor.{u}}
-    (h : (semCtors H S d)[c]? = some C') : ∃ C, d.ctors[c]? = some C ∧ C' = sCtor H S C := by
+theorem semCtors_get {S : Glob → ZFSet.{u}} {q : Nat} {C' : SCtor.{u}}
+    (h : (semCtors H S B)[q]? = some C') :
+    ∃ j c C dj, B[j]? = some dj ∧ dj.ctors[c]? = some C ∧ q = B.offset j + c ∧ C' = sCtor H S j C := by
   simp only [semCtors, List.getElem?_map] at h
-  cases hc : d.ctors[c]? with
-  | none => simp [hc] at h
-  | some C => simp only [hc, Option.map_some, Option.some.injEq] at h; exact ⟨C, rfl, h.symm⟩
+  cases hq : B.ctors[q]? with
+  | none => simp [hq] at h
+  | some e =>
+    obtain ⟨j, c, C⟩ := e
+    simp only [hq, Option.map_some, Option.some.injEq] at h
+    obtain ⟨dj, hj, hc, hq'⟩ := Block.ctors_get_inv hq
+    exact ⟨j, c, C, dj, hj, hc, hq', h.symm⟩
+
+theorem semCtors_at {S : Glob → ZFSet.{u}} {i c : Nat} {C : Ctor} (hi : B[i]? = some d)
+    (hc : d.ctors[c]? = some C) : (semCtors H S B)[B.offset i + c]? = some (sCtor H S i C) := by
+  simp [semCtors, Block.ctors_get hi hc]
 
 /-- At parameters that fit, every constructor's plain fields are small. -/
-theorem smalls (DW : DeclWith (Valid H Sk) k d) {a : List ZFSet.{u}}
+theorem smalls (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.{u}}
     (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) :
-    ∀ (c : Nat) (C : SCtor.{u}), (semCtors H Sk d)[c]? = some C →
+    ∀ (q : Nat) (C : SCtor.{u}), (semCtors H Sk B)[q]? = some C →
       Small a (H.G (Hierarchy.index N d.level)) C.fields [] := by
-  intro c C' h
-  let ⟨C, hc, e⟩ := semCtors_get h
-  subst e
+  intro q C' h
+  obtain ⟨j, c, C, dj, hj, hc, -, rfl⟩ := semCtors_get h
+  have hdj := List.mem_of_getElem? hj
   have hC := List.mem_of_getElem? hc
-  have := small_of DW (C := C) (P := []) (done := []) (DW.fields C hC) rfl rfl
-    (by simpa [zeroRec_nil] using envOk_params ha)
+  have := small_of (d := dj) (fun d' hd' => BW.level_eq hdj hd') (C := C) (P := []) (done := [])
+    ((BW.decls dj hdj).fields C hC) rfl rfl
+    (by simpa [zeroRec_nil] using envOk_params ((args_iff_of_block BW hd hdj).2 ha))
+  rw [BW.level_eq hd hdj] at this
   simpa [sCtor, zeroRec_nil] using this
 
 /-- At parameters that fit, the family is a set. -/
-theorem bounded (DW : DeclWith (Valid H Sk) k d) {a : List ZFSet.{u}}
-    (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) : Bounded (semCtors H Sk d) a :=
-  bounded_of (H.isUniverse _ (H.indexLt d.level)) (smalls DW ha)
+theorem bounded (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.{u}}
+    (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) : Bounded (semCtors H Sk B) a :=
+  bounded_of (H.isUniverse _ (H.indexLt d.level)) (smalls BW hd ha)
 
 /-- Data-Form, in sets. -/
-theorem dataCode_mem (DW : DeclWith (Valid H Sk) k d) {a : List ZFSet.{u}}
-    (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (xs : List ZFSet.{u}) :
-    dataCode (semCtors H Sk d) a k xs ∈ₛ H.U d.level := by
+theorem dataCode_mem (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.{u}}
+    (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (i : Nat) (xs : List ZFSet.{u}) :
+    dataCode (semCtors H Sk B) a k i xs ∈ₛ H.U d.level := by
   have hU : H.U d.level = H.G (Hierarchy.index N d.level) := by
-    unfold Hierarchy.U; simp [Nat.pos_iff_ne_zero.1 DW.level_pos]
+    unfold Hierarchy.U; simp [Nat.pos_iff_ne_zero.1 (BW.decls d hd).level_pos]
   rw [hU]
   have hG := H.isUniverse _ (H.indexLt d.level)
-  have hs := smalls DW ha
-  exact hG.pair_mem (hG.pair_mem (hG.nat_mem 4) (hG.pair_mem (hG.nat_mem k) (label_mem hG hs)))
-    (famSet_mem hG hs xs)
+  have hs := smalls BW hd ha
+  exact hG.pair_mem (hG.pair_mem (hG.nat_mem 4) (hG.pair_mem (hG.pair_mem (hG.nat_mem k) (hG.nat_mem i))
+    (label_mem hG hs))) (famSet_mem hG hs xs)
 
 /-! ### The whole signature around a declaration -/
 
-variable (hglob : ∀ g, g.decl = k → S g = meaning H Sk k d g)
+variable (hglob : ∀ g, g.decl = k → S g = meaning H Sk k B g)
   (hbelow : ∀ g, g.decl < k → S g = Sk g)
 include hglob hbelow
 
@@ -690,44 +721,50 @@ theorem semTele_decl {Δ : List (Tm × Nat)} (hΔ : ∀ p ∈ Δ, p.1.globsBelow
   List.map_congr_left fun p hp => funext fun _ => interp_decl hbelow (hΔ p hp) _
 
 omit hbelow in
-theorem apps_data {vs : List ZFSet.{u}} (htop : ∀ v ∈ vs, v ∈ₛ top H) (hl : vs.length = d.params.length) :
-    apps (S (.data k)) vs = dataCode (semCtors H Sk d) (vs.take d.uniform) k (vs.drop d.uniform) := by
-  rw [hglob _ rfl, meaning, ← hl, apps_curry _ vs htop]
+theorem apps_data {i : Nat} (hi : B[i]? = some d) {vs : List ZFSet.{u}} (htop : ∀ v ∈ vs, v ∈ₛ top H)
+    (hl : vs.length = d.params.length) :
+    apps (S (.data k i)) vs = dataCode (semCtors H Sk B) (vs.take d.uniform) k i (nat i :: vs.drop d.uniform) := by
+  rw [hglob _ rfl]
+  simp only [meaning, hi]
+  rw [← hl, apps_curry _ vs htop]
 
 omit hbelow in
-theorem apps_ctor {c : Nat} {C : Ctor} (hc : d.ctors[c]? = some C) {ps fs : List ZFSet.{u}}
+theorem apps_ctor {i c : Nat} (hi : B[i]? = some d) {C : Ctor} (hc : d.ctors[c]? = some C) {ps fs : List ZFSet.{u}}
     (htop : ∀ v ∈ ps ++ fs, v ∈ₛ top H) (hps : ps.length = d.uniform)
-    (hfs : fs.length = C.fields.length) : apps (S (.ctor k c)) (ps ++ fs) = val c fs := by
+    (hfs : fs.length = C.fields.length) : apps (S (.ctor k i c)) (ps ++ fs) = val (B.offset i + c) fs := by
   have hl : (ps ++ fs).length = d.uniform + ((d.ctors[c]?.map fun C => C.fields.length).getD 0) := by
     simp [hc, hps, hfs]
-  rw [hglob _ rfl, meaning, ← hl, apps_curry _ _ htop]
+  rw [hglob _ rfl]
+  simp only [meaning, hi]
+  rw [← hl, apps_curry _ _ htop]
   congr 1
   rw [← hps, List.drop_left]
 
 omit hglob in
-/-- The type former at its own parameters, read in an environment past them. -/
-theorem interp_dataApp {ys : List Tm} (hys : ∀ y ∈ ys, y.globsBelow k) {a L : List ZFSet.{u}} {n : Nat}
-    (hL : L.length = n) (ha : a.length = d.uniform) :
-    interp H S (Tm.apps (.glob (.data k)) (paramVars d.uniform n ++ ys)) (envOf (L ++ a.reverse)) =
-      apps (S (.data k)) (a ++ ys.map (interp H Sk · (envOf (L ++ a.reverse)))) := by
+/-- A member of the block at its own parameters, read in an environment past
+them. -/
+theorem interp_dataApp {p u : Nat} {ys : List Tm} (hys : ∀ y ∈ ys, y.globsBelow k) {a L : List ZFSet.{u}} {n : Nat}
+    (hL : L.length = n) (ha : a.length = u) :
+    interp H S (Tm.apps (.glob (.data k p)) (paramVars u n ++ ys)) (envOf (L ++ a.reverse)) =
+      apps (S (.data k p)) (a ++ ys.map (interp H Sk · (envOf (L ++ a.reverse)))) := by
   rw [interp_apps, List.map_append, paramVars_interp (H := H) (S := S) hL ha,
     List.map_congr_left fun y hy => interp_decl hbelow (hys y hy) _]
   rfl
 
 omit hglob in
 /-- Fields fitting a constructor's telescope fit its fields in sets, with `R`
-holding of each recursive field's value, at binders that fit, that is in the
-family at its indices. -/
-theorem fieldsFit (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ctors)
+holding of each recursive field's value, at binders that fit, that is in its
+member's family at its indices. -/
+theorem fieldsFit (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ctors)
     {a : List ZFSet.{u}} (ha : a.length = d.uniform) {R : List ZFSet.{u} → ZFSet.{u} → Prop} {Rest : List Field} :
     {Fs P : List Field} → {done fs : List ZFSet.{u}} → C.fields = P ++ Fs ++ Rest → done.length = P.length →
     ArgsOk H S (a ++ done) fs (fieldsTele k d P.length Fs) →
-    (∀ (i : Nat) (Δ : List (Tm × Nat)) (ys : List Tm) (bs : List ZFSet.{u}) (x : ZFSet.{u}),
-      Fs[i]? = some (Field.recur Δ ys) →
+    (∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm) (bs : List ZFSet.{u}) (x : ZFSet.{u}),
+      Fs[i]? = some (Field.recur p Δ ys) →
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse) bs →
-      x ∈ₛ El (apps (S (.data k)) (a ++ ys.map (interp H Sk · (envOf (bs.reverse ++
+      x ∈ₛ El (apps (S (.data k p)) (a ++ ys.map (interp H Sk · (envOf (bs.reverse ++
         (zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse))))) →
-      R (ys.map (interp H Sk · (envOf (bs.reverse ++ (zeroRec C.fields (done ++ fs.take i)).reverse ++
+      R (nat p :: ys.map (interp H Sk · (envOf (bs.reverse ++ (zeroRec C.fields (done ++ fs.take i)).reverse ++
         a.reverse)))) x) →
     FieldsOk a R (Fs.map (sField H Sk)) (zeroRec C.fields done).reverse fs
   | [], _, _, [], _, _, _, _ => trivial
@@ -742,15 +779,15 @@ theorem fieldsFit (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ctor
         ← List.reverse_append]
       exact hx
     · have := fieldsFit DW hC ha (Rest := Rest) (Fs := Fs) (P := P ++ [.plain A l]) (done := done ++ [x])
-        (by simp [hP]) (by simp [hd]) (by simpa [fieldsTele] using h) (fun i Δ ys bs y hi hbs hy => by
-          have := hR (i + 1) Δ ys bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
+        (by simp [hP]) (by simp [hd]) (by simpa [fieldsTele] using h) (fun i p Δ ys bs y hi hbs hy => by
+          have := hR (i + 1) p Δ ys bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
           simpa using this)
       rw [zeroRec_snoc hget] at this
       simpa [fieldVal] using this
-  | .recur Δ ys :: Fs, P, done, x :: fs, hP, hd, ⟨_, hx, h⟩, hR => by
-    have hsc : (∀ p ∈ Δ, p.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
-      (DW.inScope.2 C hC).2 (.recur Δ ys) (by rw [hP]; simp)
-    have hget : C.fields[P.length]? = some (.recur Δ ys) := by
+  | .recur p Δ ys :: Fs, P, done, x :: fs, hP, hd, ⟨_, hx, h⟩, hR => by
+    have hsc : (∀ q ∈ Δ, q.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
+      (DW.inScope.2 C hC).2 (.recur p Δ ys) (by rw [hP]; simp)
+    have hget : C.fields[P.length]? = some (.recur p Δ ys) := by
       rw [hP, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hj : P.length < C.fields.length := by rw [hP]; simp
     refine ⟨?_, ?_⟩
@@ -762,33 +799,36 @@ theorem fieldsFit (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ctor
           (bs.reverse ++ (zeroRec C.fields done).reverse) ++ a.reverse by simp,
         interp_dataApp hbelow hsc.2 (n := P.length + Δ.length)
           (by simp [zeroRec_length, hbs.length, hd, semTele]; omega) ha] at hy
-      have := hR 0 Δ ys bs y rfl (by simpa using hbs) (by simpa using hy)
+      have := hR 0 p Δ ys bs y rfl (by simpa using hbs) (by simpa using hy)
       simpa using this
-    · have := fieldsFit DW hC ha (Rest := Rest) (Fs := Fs) (P := P ++ [.recur Δ ys]) (done := done ++ [x])
-        (by simp [hP]) (by simp [hd]) (by simpa [fieldsTele] using h) (fun i Δ' ys' bs y hi hbs hy => by
-          have := hR (i + 1) Δ' ys' bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
+    · have := fieldsFit DW hC ha (Rest := Rest) (Fs := Fs) (P := P ++ [.recur p Δ ys]) (done := done ++ [x])
+        (by simp [hP]) (by simp [hd]) (by simpa [fieldsTele] using h) (fun i p' Δ' ys' bs y hi hbs hy => by
+          have := hR (i + 1) p' Δ' ys' bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
           simpa using this)
       rw [zeroRec_snoc (by rw [hd]; exact hget)] at this
       simpa [fieldVal] using this
   | .plain _ _ :: _, _, _, [], _, _, h, _ => h.elim
-  | .recur _ _ :: _, _, _, [], _, _, h, _ => h.elim
+  | .recur _ _ _ :: _, _, _, [], _, _, h, _ => h.elim
   | [], _, _, _ :: _, _, _, h, _ => h.elim
 
 omit hglob in
-theorem params_congr (DW : DeclWith (Valid H Sk) k d) {pre a : List ZFSet.{u}} {n : Nat} :
+theorem params_congr (DW : DeclWith (Valid H Sk) k B d) {pre a : List ZFSet.{u}} {n : Nat} :
     ArgsOk H S pre a (d.params.take n) ↔ ArgsOk H Sk pre a (d.params.take n) :=
   ArgsOk.congr fun p hp ρ => interp_decl hbelow (DW.inScope.1 p (List.mem_of_mem_take hp)) ρ
 
 omit hglob in
-theorem indices_congr (DW : DeclWith (Valid H Sk) k d) {pre a : List ZFSet.{u}} :
+theorem indices_congr (DW : DeclWith (Valid H Sk) k B d) {pre a : List ZFSet.{u}} :
     ArgsOk H S pre a d.indices ↔ ArgsOk H Sk pre a d.indices :=
   ArgsOk.congr fun p hp ρ => interp_decl hbelow (DW.inScope.1 p (List.mem_of_mem_drop hp)) ρ
 
 omit hbelow in
-/-- A value of the type former at fitting indices is in the family. -/
-theorem member_of_El (DW : DeclWith (Valid H Sk) k d) {a ys : List ZFSet.{u}} {x : ZFSet.{u}}
-    (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (hys : ArgsOk H Sk a ys d.indices) :
-    x ∈ₛ El (apps (S (.data k)) (a ++ ys)) ↔ Member (semCtors H Sk d) a ys x := by
+/-- A value of member `i`'s type former at fitting indices is in the family at
+`nat i` and those indices. -/
+theorem member_of_El (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) {a ys : List ZFSet.{u}}
+    {x : ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (hys : ArgsOk H Sk a ys d.indices) :
+    x ∈ₛ El (apps (S (.data k i)) (a ++ ys)) ↔ Member (semCtors H Sk B) a (nat i :: ys) x := by
+  have hd := List.mem_of_getElem? hi
+  have DW := BW.decls d hd
   have hal : a.length = d.uniform := by
     rw [ha.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
   have htop : ∀ v ∈ a ++ ys, v ∈ₛ top H := fun v hv => by
@@ -798,39 +838,39 @@ theorem member_of_El (DW : DeclWith (Valid H Sk) k d) {a ys : List ZFSet.{u}} {x
   have hlen : (a ++ ys).length = d.params.length := by
     rw [List.length_append, hal, hys.length, Decl.indices, List.length_drop]
     have := DW.uniform_le; omega
-  rw [apps_data hglob htop hlen, El_dataCode, List.take_left' hal, List.drop_left' hal]
-  exact mem_famSet (bounded DW ha)
+  rw [apps_data hglob hi htop hlen, El_dataCode, List.take_left' hal, List.drop_left' hal]
+  exact mem_famSet (bounded BW hd ha)
 
-/-- Data-Ctor, in sets: fields fitting a constructor are the family's
-fields, and its result's indices fit. -/
-theorem ctorFacts (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ctors)
+/-- Data-Ctor, in sets: fields fitting a constructor of member `i` are the
+family's fields, and its result's indices fit. -/
+theorem ctorFacts (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) {C : Ctor} (hC : C ∈ d.ctors)
     {a fs : List ZFSet.{u}} (ha : ArgsOk H S [] a (d.params.take d.uniform))
     (hfs : ArgsOk H S a fs (C.tele k d)) :
-    FieldsOk a (Member (semCtors H Sk d) a) (sCtor H Sk C).fields [] fs ∧
-      ArgsOk H Sk a (resultOf a (sCtor H Sk C) fs) d.indices := by
+    FieldsOk a (Member (semCtors H Sk B) a) (sCtor H Sk i C).fields [] fs ∧
+      ArgsOk H Sk a (C.result.map (interp H Sk · (envOf ((zeroRec C.fields fs).reverse ++ a.reverse))))
+        d.indices := by
+  have hd := List.mem_of_getElem? hi
+  have DW := BW.decls d hd
   have hal : a.length = d.uniform := by
     rw [ha.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
   have ha' := (params_congr hbelow DW).1 ha
   have hfs' : ArgsOk H S (a ++ []) fs (fieldsTele k d ([] : List Field).length C.fields) := by
     simpa [Ctor.tele] using hfs
   have plain := fieldsFit hbelow DW hC hal (R := fun _ _ => True) (Rest := []) (P := []) (done := [])
-    (by simp) rfl hfs' (fun _ _ _ _ _ _ _ _ => trivial)
-  have w := walk DW (C := C) (P := []) (done := []) (R := fun _ _ => True) (Rest := []) (DW.fields C hC)
-    (by simp) rfl (by simpa [zeroRec_nil] using envOk_params ha') hal (by simpa [zeroRec_nil] using plain)
+    (by simp) rfl hfs' (fun _ _ _ _ _ _ _ _ _ => trivial)
+  have w := walk (fun d' hd' => BW.uniform_eq hd hd') (C := C) (P := []) (done := []) (R := fun _ _ => True)
+    (Rest := []) (DW.fields C hC) (by simp) rfl (by simpa [zeroRec_nil] using envOk_params ha') hal
+    (by simpa [zeroRec_nil] using plain)
   refine ⟨?_, ?_⟩
-  · have := fieldsFit hbelow DW hC hal (R := Member (semCtors H Sk d) a) (Rest := []) (P := [])
-      (done := []) (by simp) rfl hfs' (fun i Δ ys bs x hi hbs hx => by
-        have hfit := w.2 i Δ ys hi bs hbs
-        exact (member_of_El hglob DW ha' hfit).1 hx)
+  · have := fieldsFit hbelow DW hC hal (R := Member (semCtors H Sk B) a) (Rest := []) (P := [])
+      (done := []) (by simp) rfl hfs' (fun i' p Δ ys bs x hi' hbs hx => by
+        obtain ⟨dp, hp, hfit⟩ := w.2 i' p Δ ys hi'
+        have hdp := List.mem_of_getElem? hp
+        exact (member_of_El hglob BW hp ((args_iff_of_block BW hd hdp).2 ha') (hfit bs hbs)).1 hx)
     simpa [sCtor, zeroRec_nil] using this
   · have hres := DW.result C hC _ w.1
     rw [paramVars_interp (H := H) (S := Sk) (by simp [zeroRec_length, plain.length]) hal] at hres
-    simp only [List.nil_append] at hres
-    show ArgsOk H Sk a ((sCtor H Sk C).result ((zeroed (sCtor H Sk C).fields fs).reverse ++ a.reverse))
-      d.indices
-    simp only [sCtor]
-    rw [zeroed_sField]
-    exact hres
+    simpa using hres
 
 omit hglob hbelow in
 /-- Every field that fits lies in the largest universe. -/
@@ -843,7 +883,7 @@ theorem fields_top {G : ZFSet.{u}} (hGi : ∀ x, x ∈ₛ G → x ∈ₛ top H) 
     rcases List.mem_cons.1 hv with e | hv
     · subst e; exact hGi _ (hG.trans _ _ (hG.snd_mem hA) hx)
     · exact fields_top hGi hG hR (hs x hx) hf v hv
-  | .recur _ _ :: _, _, x :: _, ⟨hΔ, hs⟩, ⟨hx, hf⟩ => fun v hv => by
+  | .recur _ _ _ :: _, _, x :: _, ⟨hΔ, hs⟩, ⟨hx, hf⟩ => fun v hv => by
     rcases List.mem_cons.1 hv with e | hv
     · subst e; exact hGi _ (fun_mem hG hΔ (fun _ y h => hR _ _ h) hx)
     · exact fields_top hGi hG hR hs hf v hv
@@ -856,37 +896,38 @@ theorem level_top {x : ZFSet.{u}}
 
 omit hglob hbelow in
 /-- The fields of a value of the family lie in the largest universe. -/
-theorem member_fields_top (DW : DeclWith (Valid H Sk) k d) {a fs : List ZFSet.{u}}
+theorem member_fields_top (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a fs : List ZFSet.{u}}
     (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) {c : Nat} {C : SCtor.{u}}
-    (hc : (semCtors H Sk d)[c]? = some C) (hf : FieldsOk a (Member (semCtors H Sk d) a) C.fields [] fs) :
+    (hc : (semCtors H Sk B)[c]? = some C) (hf : FieldsOk a (Member (semCtors H Sk B) a) C.fields [] fs) :
     ∀ v ∈ fs, v ∈ₛ top H := by
   have hG := H.isUniverse _ (H.indexLt d.level)
-  have hs := smalls DW ha
+  have hs := smalls BW hd ha
   let ⟨X, hX, hXm⟩ := exists_bound hG hs
-  exact fields_top (fun _ hx => level_top hx) hG
+  exact fields_top (fun _ hx => level_top (d := d) hx) hG
     (fun ys x hx => hG.trans _ _ hX (hXm ys x hx)) (hs c C hc) hf
 
 omit hglob hbelow in
 /-- A value of the family lies in the largest universe. -/
-theorem member_top (DW : DeclWith (Valid H Sk) k d) {a : List ZFSet.{u}}
+theorem member_top (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.{u}}
     (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) {ys : List ZFSet.{u}} {y : ZFSet.{u}}
-    (h : Member (semCtors H Sk d) a ys y) : y ∈ₛ top H := by
+    (h : Member (semCtors H Sk B) a ys y) : y ∈ₛ top H := by
   have hG := H.isUniverse _ (H.indexLt d.level)
-  let ⟨X, hX, hXm⟩ := exists_bound hG (smalls DW ha)
-  exact level_top (hG.trans _ _ hX (hXm ys y h))
+  let ⟨X, hX, hXm⟩ := exists_bound hG (smalls BW hd ha)
+  exact level_top (d := d) (hG.trans _ _ hX (hXm ys y h))
 
 omit hglob in
 /-- Fields that fit the first `j` of a constructor's: as the fields after
 them see them, they are a shape, and a recursive field number `j`'s indices
-fit after them, at every binders that fit. -/
-theorem prefixFacts (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ctors) {j : Nat}
-    (hj : j < C.fields.length) {a bs : List ZFSet.{u}}
+fit its member's after them, at every binders that fit. -/
+theorem prefixFacts (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors) {j : Nat}
+    (hj : j < C.fields.length) {a bs : List ZFSet.{u}} (i : Nat)
     (ha : ArgsOk H S [] a (d.params.take d.uniform)) (hbs : ArgsOk H S a bs ((C.tele k d).take j)) :
-    ShapeOk a ((sCtor H Sk C).fields.take j) [] (zeroRec C.fields bs) ∧
-    ∀ Δ ys, C.fields[j]? = some (Field.recur Δ ys) → ∀ cs,
+    ShapeOk a ((sCtor H Sk i C).fields.take j) [] (zeroRec C.fields bs) ∧
+    ∀ p Δ ys, C.fields[j]? = some (Field.recur p Δ ys) → ∃ dp, B[p]? = some dp ∧ ∀ cs,
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields bs).reverse ++ a.reverse) cs →
       ArgsOk H Sk a (ys.map (interp H Sk · (envOf (cs.reverse ++ (zeroRec C.fields bs).reverse ++
-        a.reverse)))) d.indices := by
+        a.reverse)))) dp.indices := by
+  have DW := BW.decls d hd
   have hal : a.length = d.uniform := by
     rw [ha.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
   have ha' := (params_congr hbelow DW).1 ha
@@ -894,73 +935,83 @@ theorem prefixFacts (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ct
     rw [Ctor.tele, fieldsTele_take] at hbs; simpa using hbs
   have hsplit : C.fields = [] ++ C.fields.take j ++ C.fields.drop j := by simp
   have plain := fieldsFit hbelow DW hC hal (R := fun _ _ => True) (Rest := C.fields.drop j) (P := [])
-    (done := []) hsplit rfl hbs' (fun _ _ _ _ _ _ _ _ => trivial)
+    (done := []) hsplit rfl hbs' (fun _ _ _ _ _ _ _ _ _ => trivial)
   have FT := FieldsTyped.append (Fs := C.fields.take j) (R := C.fields.drop j)
     (by rw [List.take_append_drop]; exact DW.fields C hC)
-  have w := walk DW (C := C) (R := fun _ _ => True) (Rest := C.fields.drop j) (P := []) (done := []) FT.1
+  have w := walk (fun d' hd' => BW.uniform_eq hd hd') (C := C) (R := fun _ _ => True)
+    (Rest := C.fields.drop j) (P := []) (done := []) FT.1
     hsplit rfl (by simpa [zeroRec_nil] using envOk_params ha') hal (by simpa [zeroRec_nil] using plain)
   have hbl : bs.length = j := by
     rw [hbs.length, List.length_take, Ctor.tele, fieldsTele_length]; omega
-  refine ⟨?_, fun Δ ys hF => ?_⟩
+  refine ⟨?_, fun p Δ ys hF => ?_⟩
   · have := shapeOk_zeroed plain
     rw [zeroed_sField, zeroRec_take (by omega)] at this
-    have e1 : (sCtor H Sk C).fields.take j = (C.fields.take j).map (sField H Sk) := by
+    have e1 : (sCtor H Sk i C).fields.take j = (C.fields.take j).map (sField H Sk) := by
       simp [sCtor, List.map_take]
     rw [e1]
     simpa [zeroRec_nil] using this
-  · have hdrop : C.fields.drop j = .recur Δ ys :: C.fields.drop (j + 1) := by
+  · have hdrop : C.fields.drop j = .recur p Δ ys :: C.fields.drop (j + 1) := by
       rw [List.drop_eq_getElem_cons hj]
       congr 1
       exact Option.some.inj ((List.getElem?_eq_getElem hj).symm.trans hF)
     have h2 := FT.2
     rw [hdrop] at h2
     simp only [List.length_take, Nat.zero_add, Nat.min_eq_left (Nat.le_of_lt hj)] at h2
-    intro cs hcs
-    have := branch_args hal h2.1 w.1 (by simp [zeroRec_length, hbl]) cs (by simpa using hcs)
+    obtain ⟨⟨dp, hp, hys⟩, -⟩ := h2
+    refine ⟨dp, hp, fun cs hcs => ?_⟩
+    have hadp : a.length = dp.uniform := by rw [hal, BW.uniform_eq hd (List.mem_of_getElem? hp)]
+    have := branch_args hadp hys w.1 (by simp [zeroRec_length, hbl]) cs (by simpa using hcs)
     simpa using this
 
 omit hbelow in
 /-- A recursive field's type, at two parameters with the same label, is the
 same when the label's records of it agree. -/
-theorem interp_recur_eq (DW : DeclWith (Valid H Sk) k d) {ys : List Tm} (hys : ∀ y ∈ ys, y.globsBelow k)
+theorem interp_recur_eq (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {p : Nat} {dp : Decl}
+    (hp : B[p]? = some dp) {ys : List Tm} (hys : ∀ y ∈ ys, y.globsBelow k)
     (hbelow : ∀ g, g.decl < k → S g = Sk g) {lv : Nat} (hlv : lv ≠ 0)
     {a a' : List ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform))
     (ha' : ArgsOk H Sk [] a' (d.params.take d.uniform))
-    (hl : label (semCtors H Sk d) a = label (semCtors H Sk d) a') :
-    (Δ : List (Tm × Nat)) → (∀ p ∈ Δ, p.1.globsBelow k) → (n : Nat) → (L L' : List ZFSet.{u}) →
+    (hl : label (semCtors H Sk B) a = label (semCtors H Sk B) a') :
+    (Δ : List (Tm × Nat)) → (∀ q ∈ Δ, q.1.globsBelow k) → (n : Nat) → (L L' : List ZFSet.{u}) →
     L.length = n → L'.length = n →
     (∀ bs, BranchFit (semTele H Sk Δ) (L ++ a.reverse) bs →
-      ArgsOk H Sk a (ys.map (interp H Sk · (envOf (bs.reverse ++ L ++ a.reverse)))) d.indices) →
+      ArgsOk H Sk a (ys.map (interp H Sk · (envOf (bs.reverse ++ L ++ a.reverse)))) dp.indices) →
     (∀ bs, BranchFit (semTele H Sk Δ) (L' ++ a'.reverse) bs →
-      ArgsOk H Sk a' (ys.map (interp H Sk · (envOf (bs.reverse ++ L' ++ a'.reverse)))) d.indices) →
-    recCode (semCtors H Sk d) a (fun E => ys.map (interp H Sk · (envOf E))) (semTele H Sk Δ) (L ++ a.reverse) =
-      recCode (semCtors H Sk d) a' (fun E => ys.map (interp H Sk · (envOf E))) (semTele H Sk Δ)
+      ArgsOk H Sk a' (ys.map (interp H Sk · (envOf (bs.reverse ++ L' ++ a'.reverse)))) dp.indices) →
+    recCode (semCtors H Sk B) a (fun E => nat p :: ys.map (interp H Sk · (envOf E))) (semTele H Sk Δ)
+        (L ++ a.reverse) =
+      recCode (semCtors H Sk B) a' (fun E => nat p :: ys.map (interp H Sk · (envOf E))) (semTele H Sk Δ)
         (L' ++ a'.reverse) →
-    interp H S (pis Δ (Tm.apps (.glob (.data k)) (paramVars d.uniform (n + Δ.length) ++ ys)) lv)
+    interp H S (pis Δ (Tm.apps (.glob (.data k p)) (paramVars d.uniform (n + Δ.length) ++ ys)) lv)
         (envOf (L ++ a.reverse)) =
-      interp H S (pis Δ (Tm.apps (.glob (.data k)) (paramVars d.uniform (n + Δ.length) ++ ys)) lv)
+      interp H S (pis Δ (Tm.apps (.glob (.data k p)) (paramVars d.uniform (n + Δ.length) ++ ys)) lv)
         (envOf (L' ++ a'.reverse))
   | [], _, n, L, L', hL, hL', f, f', hr => by
+    have hdp := List.mem_of_getElem? hp
+    have DWp := BW.decls dp hdp
     have hal : a.length = d.uniform := by
-      rw [ha.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
+      rw [ha.length, List.length_take]; exact Nat.min_eq_left (BW.decls d hd).uniform_le
     have hal' : a'.length = d.uniform := by
-      rw [ha'.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
+      rw [ha'.length, List.length_take]; exact Nat.min_eq_left (BW.decls d hd).uniform_le
+    have hu : dp.uniform = d.uniform := BW.uniform_eq hd hdp
     have hf := f [] trivial
     have hf' := f' [] trivial
     simp only [List.reverse_nil, List.nil_append] at hf hf'
     simp only [pis, List.length_nil, Nat.add_zero]
     rw [interp_dataApp hbelow hys hL hal, interp_dataApp hbelow hys hL' hal']
+    have hap : ∀ b, ArgsOk H Sk [] b (d.params.take d.uniform) → ArgsOk H Sk [] b (dp.params.take dp.uniform) :=
+      fun b h => (args_iff_of_block BW hd hdp).2 h
     have htop : ∀ (b ys' : List ZFSet.{u}), ArgsOk H Sk [] b (d.params.take d.uniform) →
-        ArgsOk H Sk b ys' d.indices → ∀ v ∈ b ++ ys', v ∈ₛ top H := fun b ys' h1 h2 v hv => by
+        ArgsOk H Sk b ys' dp.indices → ∀ v ∈ b ++ ys', v ∈ₛ top H := fun b ys' h1 h2 v hv => by
       rcases List.mem_append.1 hv with hv | hv
       · exact h1.top v hv
       · exact h2.top v hv
-    have hlen : ∀ (b ys' : List ZFSet.{u}), b.length = d.uniform → ArgsOk H Sk b ys' d.indices →
-        (b ++ ys').length = d.params.length := fun b ys' h1 h2 => by
-      rw [List.length_append, h1, h2.length, Decl.indices, List.length_drop]
-      have := DW.uniform_le; omega
-    rw [apps_data hglob (htop _ _ ha hf) (hlen _ _ hal hf), apps_data hglob (htop _ _ ha' hf') (hlen _ _ hal' hf'),
-      List.take_left' hal, List.drop_left' hal, List.take_left' hal', List.drop_left' hal']
+    have hlen : ∀ (b ys' : List ZFSet.{u}), b.length = d.uniform → ArgsOk H Sk b ys' dp.indices →
+        (b ++ ys').length = dp.params.length := fun b ys' h1 h2 => by
+      rw [List.length_append, h1, h2.length, Decl.indices, List.length_drop, ← hu]
+      have := DWp.uniform_le; omega
+    rw [apps_data hglob hp (htop _ _ ha hf) (hlen _ _ hal hf), apps_data hglob hp (htop _ _ ha' hf') (hlen _ _ hal' hf'),
+      hu, List.take_left' hal, List.drop_left' hal, List.take_left' hal', List.drop_left' hal']
     simp only [recCode, semTele, List.map_nil] at hr
     unfold dataCode
     rw [hl, hr]
@@ -978,7 +1029,7 @@ theorem interp_recur_eq (DW : DeclWith (Valid H Sk) k d) {ys : List Tm} (hys : �
       rw [← interp_globs H S hbelow A hAg, hA']; exact hb
     have hbA' : b ∈ₛ El (interp H Sk A (envOf (L' ++ a'.reverse))) := by
       rw [← interp_globs H S hbelow A hAg]; exact hb
-    have := interp_recur_eq DW hys hbelow hlv ha ha' hl Δ (fun p hp => hΔ p (List.mem_cons_of_mem _ hp)) (n + 1)
+    have := interp_recur_eq BW hd hp hys hbelow hlv ha ha' hl Δ (fun q hq => hΔ q (List.mem_cons_of_mem _ hq)) (n + 1)
       (b :: L) (b :: L') (by simp [hL]) (by simp [hL'])
       (fun bs hbs => by simpa using f (b :: bs) ⟨hbA, hbs⟩)
       (fun bs hbs => by simpa using f' (b :: bs) ⟨hbA', hbs⟩)

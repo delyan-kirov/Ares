@@ -109,21 +109,28 @@ inductive Deriv (N : Nat) (sig : Sig) : Jdg → Prop where
       Deriv N sig (args Γ pre (t :: ts) ((A, l) :: Δ))
 
   -- Inductive types, applied to all their arguments (a partial application
-  -- is its eta-expansion, as the kernel's `curry` makes it)
+  -- is its eta-expansion, as the kernel's `curry` makes it). Member `i` of
+  -- declaration `k` is `d`.
   -- Rule [Data-Form]
-  | dataForm {Γ as} {k : Nat} {d : Decl} : sig[k]? = some d → Deriv N sig (args Γ [] as d.params) →
-      Deriv N sig (ty Γ (apps (glob (.data k)) as) (sort d.level))
+  | dataForm {Γ as} {k i : Nat} {B : Block} {d : Decl} : sig[k]? = some B → B[i]? = some d →
+      Deriv N sig (args Γ [] as d.params) →
+      Deriv N sig (ty Γ (apps (glob (.data k i)) as) (sort d.level))
   -- Rule [Data-Ctor]
-  | ctor {Γ ps fs} {k c : Nat} {d : Decl} {C : Ctor} : sig[k]? = some d → d.ctors[c]? = some C →
+  | ctor {Γ ps fs} {k i c : Nat} {B : Block} {d : Decl} {C : Ctor} : sig[k]? = some B → B[i]? = some d →
+      d.ctors[c]? = some C →
       Deriv N sig (args Γ [] ps (d.params.take d.uniform)) →
       Deriv N sig (args Γ ps fs (C.tele k d)) →
-      Deriv N sig (ty Γ (apps (glob (.ctor k c)) (ps ++ fs))
-        (apps (glob (.data k)) (ps ++ C.result.map (substL (ps ++ fs)))))
+      Deriv N sig (ty Γ (apps (glob (.ctor k i c)) (ps ++ fs))
+        (apps (glob (.data k i)) (ps ++ C.result.map (substL (ps ++ fs)))))
   -- Rule [Data-Elim]
-  | elim {Γ ps P ms xs x} {k m : Nat} {d : Decl} : sig[k]? = some d → ps.length = d.uniform →
-      ms.length = d.ctors.length →
-      Deriv N sig (args Γ [] (ps ++ [P] ++ ms ++ xs ++ [x]) (d.elimTele k m)) →
-      Deriv N sig (ty Γ (apps (glob (.elim k m)) (ps ++ [P] ++ ms ++ xs ++ [x])) (apps P (xs ++ [x])))
+  -- Rule [Data-Mutual]: one motive per member, each at its own level, and the
+  -- methods for every member's constructors
+  | elim {Γ ps Ps Ms xs x} {k i : Nat} {ms : List Nat} {B : Block} {d : Decl} : sig[k]? = some B →
+      B[i]? = some d → ps.length = d.uniform → Ps.length = B.length → Ms.length = B.ctors.length →
+      ms.length = B.length →
+      Deriv N sig (args Γ [] (ps ++ Ps ++ Ms ++ xs ++ [x]) (B.elimTele k i d ms)) →
+      Deriv N sig (ty Γ (apps (glob (.elim k i ms)) (ps ++ Ps ++ Ms ++ xs ++ [x]))
+        (apps (Ps.getD i irr) (xs ++ [x])))
 
   -- Quotients. A class carries its quotient's carrier and relation, as
   -- Lean's `Quot.mk` does: the kernel's `@qin a` is checked against a known
@@ -281,75 +288,84 @@ inductive Deriv (N : Nat) (sig : Sig) : Jdg → Prop where
           (cast (inst B (fst p)) (inst B' (cast A A' irr (fst p))) irr (snd p)))
         (sigma m m' A' B'))
   -- Rule [Data-Iota]: for an indexed family, the method's result is cast from
-  -- the constructor's own indices to the value's
-  | iota {Γ ps P ms xs fs} {k m c : Nat} {d : Decl} {C : Ctor} : sig[k]? = some d → d.ctors[c]? = some C →
-      ps.length = d.uniform → ms.length = d.ctors.length →
+  -- the constructor's own indices to the value's; the method is the one for
+  -- constructor `c` of member `i`, after the earlier members' methods
+  | iota {Γ ps Ps Ms xs fs} {k i c : Nat} {ms : List Nat} {B : Block} {d : Decl} {C : Ctor} :
+      sig[k]? = some B → B[i]? = some d → d.ctors[c]? = some C →
+      ps.length = d.uniform → Ps.length = B.length → Ms.length = B.ctors.length → ms.length = B.length →
       Deriv N sig (args Γ ps fs (C.tele k d)) →
-      Deriv N sig (args Γ [] (ps ++ [P] ++ ms ++ xs ++ [apps (glob (.ctor k c)) (ps ++ fs)])
-        (d.elimTele k m)) →
+      Deriv N sig (args Γ [] (ps ++ Ps ++ Ms ++ xs ++ [apps (glob (.ctor k i c)) (ps ++ fs)])
+        (B.elimTele k i d ms)) →
       Deriv N sig (conv Γ
-        (apps (glob (.elim k m)) (ps ++ [P] ++ ms ++ xs ++ [apps (glob (.ctor k c)) (ps ++ fs)]))
-        (Tm.cast (apps P (C.result.map (substL (ps ++ fs)) ++ [apps (glob (.ctor k c)) (ps ++ fs)]))
-          (apps P (xs ++ [apps (glob (.ctor k c)) (ps ++ fs)])) irr
-          (apps (ms.getD c irr) (fs ++ Decl.ihArgs k m ps P ms fs C.fields 0)))
-        (apps P (xs ++ [apps (glob (.ctor k c)) (ps ++ fs)])))
+        (apps (glob (.elim k i ms)) (ps ++ Ps ++ Ms ++ xs ++ [apps (glob (.ctor k i c)) (ps ++ fs)]))
+        (Tm.cast (apps (Ps.getD i irr) (C.result.map (substL (ps ++ fs)) ++ [apps (glob (.ctor k i c)) (ps ++ fs)]))
+          (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor k i c)) (ps ++ fs)])) irr
+          (apps (Ms.getD (B.offset i + c) irr) (fs ++ Decl.ihArgs k ms ps Ps Ms fs C.fields 0)))
+        (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor k i c)) (ps ++ fs)])))
   -- Rule [Eq-Ctor]: different constructors
-  | eqCtorNeq {Γ ps fs ps' fs' as} {k c c' : Nat} {d : Decl} {C C' : Ctor} : sig[k]? = some d → c ≠ c' →
+  | eqCtorNeq {Γ ps fs ps' fs' as} {k i c c' : Nat} {B : Block} {d : Decl} {C C' : Ctor} :
+      sig[k]? = some B → B[i]? = some d → c ≠ c' →
       d.ctors[c]? = some C → d.ctors[c']? = some C' →
       Deriv N sig (args Γ [] ps (d.params.take d.uniform)) → Deriv N sig (args Γ ps fs (C.tele k d)) →
       Deriv N sig (args Γ [] ps' (d.params.take d.uniform)) →
       Deriv N sig (args Γ ps' fs' (C'.tele k d)) →
-      Deriv N sig (conv Γ (eq d.level (apps (glob (.data k)) as) (apps (glob (.ctor k c)) (ps ++ fs))
-        (apps (glob (.ctor k c')) (ps' ++ fs'))) bot (sort 0))
+      Deriv N sig (conv Γ (eq d.level (apps (glob (.data k i)) as) (apps (glob (.ctor k i c)) (ps ++ fs))
+        (apps (glob (.ctor k i c')) (ps' ++ fs'))) bot (sort 0))
   -- Rule [Eq-Ctor]: the same constructor
-  | eqCtor {Γ ps fs ps' fs' as} {k c : Nat} {d : Decl} {C : Ctor} : sig[k]? = some d → d.ctors[c]? = some C →
+  | eqCtor {Γ ps fs ps' fs' as} {k i c : Nat} {B : Block} {d : Decl} {C : Ctor} :
+      sig[k]? = some B → B[i]? = some d → d.ctors[c]? = some C →
       Deriv N sig (args Γ [] ps (d.params.take d.uniform)) → Deriv N sig (args Γ ps fs (C.tele k d)) →
       Deriv N sig (args Γ [] ps' (d.params.take d.uniform)) →
       Deriv N sig (args Γ ps' fs' (C.tele k d)) →
-      Deriv N sig (conv Γ (eq d.level (apps (glob (.data k)) as) (apps (glob (.ctor k c)) (ps ++ fs))
-        (apps (glob (.ctor k c)) (ps' ++ fs'))) (andAll (d.eqFields k ps fs fs' C.fields 0)) (sort 0))
+      Deriv N sig (conv Γ (eq d.level (apps (glob (.data k i)) as) (apps (glob (.ctor k i c)) (ps ++ fs))
+        (apps (glob (.ctor k i c)) (ps' ++ fs'))) (andAll (d.eqFields k ps fs fs' C.fields 0)) (sort 0))
   -- Rule [Eq-Univ-Data]
-  | eqUnivData {Γ} {k : Nat} {d : Decl} : sig[k]? = some d → d.params = [] → Deriv N sig (wf Γ) →
-      Deriv N sig (conv Γ (eq (d.level + 1) (sort d.level) (glob (.data k)) (glob (.data k))) top
+  | eqUnivData {Γ} {k i : Nat} {B : Block} {d : Decl} : sig[k]? = some B → B[i]? = some d → d.params = [] →
+      Deriv N sig (wf Γ) →
+      Deriv N sig (conv Γ (eq (d.level + 1) (sort d.level) (glob (.data k i)) (glob (.data k i))) top
         (sort 0))
-  -- Rule [Eq-Univ-Neq]: two inductive types
-  | eqDataNeq {Γ as as'} {k k' l : Nat} {d d' : Decl} : sig[k]? = some d → sig[k']? = some d' → k ≠ k' →
+  -- Rule [Eq-Univ-Neq]: two inductive types, of two declarations or two
+  -- members of one
+  | eqDataNeq {Γ as as'} {k i k' i' l : Nat} {B B' : Block} {d d' : Decl} :
+      sig[k]? = some B → B[i]? = some d → sig[k']? = some B' → B'[i']? = some d' → (k, i) ≠ (k', i') →
       Deriv N sig (args Γ [] as d.params) → Deriv N sig (args Γ [] as' d'.params) →
-      Deriv N sig (conv Γ (eq (l + 1) (sort l) (apps (glob (.data k)) as) (apps (glob (.data k')) as'))
+      Deriv N sig (conv Γ (eq (l + 1) (sort l) (apps (glob (.data k i)) as) (apps (glob (.data k' i')) as'))
         bot (sort 0))
   -- Rule [Eq-Univ-Neq]: an inductive type and another former, either way round
-  | eqDataHead {Γ as Y h} {k l : Nat} {d : Decl} : sig[k]? = some d → Deriv N sig (args Γ [] as d.params) →
-      head Y = some h →
-      Deriv N sig (conv Γ (eq (l + 1) (sort l) (apps (glob (.data k)) as) Y) bot (sort 0))
-  | eqHeadData {Γ as Y h} {k l : Nat} {d : Decl} : sig[k]? = some d → Deriv N sig (args Γ [] as d.params) →
-      head Y = some h →
-      Deriv N sig (conv Γ (eq (l + 1) (sort l) Y (apps (glob (.data k)) as)) bot (sort 0))
+  | eqDataHead {Γ as Y h} {k i l : Nat} {B : Block} {d : Decl} : sig[k]? = some B → B[i]? = some d →
+      Deriv N sig (args Γ [] as d.params) → head Y = some h →
+      Deriv N sig (conv Γ (eq (l + 1) (sort l) (apps (glob (.data k i)) as) Y) bot (sort 0))
+  | eqHeadData {Γ as Y h} {k i l : Nat} {B : Block} {d : Decl} : sig[k]? = some B → B[i]? = some d →
+      Deriv N sig (args Γ [] as d.params) → head Y = some h →
+      Deriv N sig (conv Γ (eq (l + 1) (sort l) Y (apps (glob (.data k i)) as)) bot (sort 0))
   -- Rule [Cast-Ctor]: into a constructor at the target's parameters, cast
   -- again from its own indices to the target's
-  | castCtor {Γ ps fs as as' e} {k c : Nat} {d : Decl} {C : Ctor} : sig[k]? = some d → d.ctors[c]? = some C →
+  | castCtor {Γ ps fs as as' e} {k i c : Nat} {B : Block} {d : Decl} {C : Ctor} :
+      sig[k]? = some B → B[i]? = some d → d.ctors[c]? = some C →
       Deriv N sig (args Γ [] ps (d.params.take d.uniform)) → Deriv N sig (args Γ ps fs (C.tele k d)) →
       Deriv N sig (args Γ [] as' d.params) →
-      Deriv N sig (ty Γ e (eq (d.level + 1) (sort d.level) (apps (glob (.data k)) as)
-        (apps (glob (.data k)) as'))) →
+      Deriv N sig (ty Γ e (eq (d.level + 1) (sort d.level) (apps (glob (.data k i)) as)
+        (apps (glob (.data k i)) as'))) →
       Deriv N sig (conv Γ
-        (Tm.cast (apps (glob (.data k)) as) (apps (glob (.data k)) as') e
-          (apps (glob (.ctor k c)) (ps ++ fs)))
-        (Tm.cast (apps (glob (.data k)) (as'.take d.uniform ++ C.result.map
+        (Tm.cast (apps (glob (.data k i)) as) (apps (glob (.data k i)) as') e
+          (apps (glob (.ctor k i c)) (ps ++ fs)))
+        (Tm.cast (apps (glob (.data k i)) (as'.take d.uniform ++ C.result.map
             (substL (as'.take d.uniform ++ d.castFields k ps (as'.take d.uniform) fs C.fields 0 []))))
-          (apps (glob (.data k)) as') irr
-          (apps (glob (.ctor k c))
+          (apps (glob (.data k i)) as') irr
+          (apps (glob (.ctor k i c))
             (as'.take d.uniform ++ d.castFields k ps (as'.take d.uniform) fs C.fields 0 [])))
-        (apps (glob (.data k)) as'))
+        (apps (glob (.data k i)) as'))
   -- Rule [Eq-Data-Stuck]: no rule reduces `D as ~ D as'`; the projections below
   -- are its only use
   -- Rule [Data-Eq-Projection]: `D as ~ D as'` makes field `j`'s types equal,
   -- after the fields before it, cast (which must fit at `as'`, for the
   -- statement to be well typed)
-  | dataProj {Γ as as' e bs} {k c j : Nat} {d : Decl} {C : Ctor} {F : Field} : sig[k]? = some d → d.ctors[c]? = some C →
+  | dataProj {Γ as as' e bs} {k i c j : Nat} {B : Block} {d : Decl} {C : Ctor} {F : Field} :
+      sig[k]? = some B → B[i]? = some d → d.ctors[c]? = some C →
       C.fields[j]? = some F →
       Deriv N sig (args Γ [] as d.params) → Deriv N sig (args Γ [] as' d.params) →
-      Deriv N sig (ty Γ e (eq (d.level + 1) (sort d.level) (apps (glob (.data k)) as)
-        (apps (glob (.data k)) as'))) →
+      Deriv N sig (ty Γ e (eq (d.level + 1) (sort d.level) (apps (glob (.data k i)) as)
+        (apps (glob (.data k i)) as'))) →
       Deriv N sig (args Γ (as.take d.uniform) bs ((C.tele k d).take j)) →
       Deriv N sig (args Γ (as'.take d.uniform)
         (d.castFields k (as.take d.uniform) (as'.take d.uniform) bs (C.fields.take j) 0 [])
@@ -404,20 +420,24 @@ def TeleOk (J : Jdg → Prop) : List Tm → List (Tm × Nat) → Prop
   | Γ, [] => J (.wf Γ)
   | Γ, (A, l) :: Δ => J (.ty Γ A (.sort l)) ∧ TeleOk J (A :: Γ) Δ
 
--- Rule [Positivity-Branching]: a recursive field is the type at its own
--- parameters after binders whose types are no larger than the type's universe
+-- Rule [Positivity-Branching]: a recursive field is a member of the block at
+-- its own parameters after binders whose types are no larger than the type's
+-- universe
 /-- A recursive field's binders `Δ` and indices `ys` are well formed in
-context `Γ`, under `j` binders after the uniform parameters. -/
+context `Γ`, under `j` binders after the uniform parameters, for a field of
+member `d`. -/
 def BranchTyped (J : Jdg → Prop) (d : Decl) : List Tm → Nat → List (Tm × Nat) → List Tm → Prop
   | Γ, j, [], ys => J (.args Γ (paramVars d.uniform j) ys d.indices)
   | Γ, j, (A, l) :: Δ, ys => J (.ty Γ A (.sort l)) ∧ l ≤ d.level ∧ BranchTyped J d (A :: Γ) (j + 1) Δ ys
 
-/-- The fields from number `j` on are well formed in context `Γ`, which holds
-the uniform parameters and the fields before them. -/
-def FieldsTyped (J : Jdg → Prop) (d : Decl) : List Tm → Nat → List Field → Prop
+/-- The fields from number `j` on, of a member of block `B` in `@Type
+d.level`, are well formed in context `Γ`, which holds the uniform parameters
+and the fields before them. -/
+def FieldsTyped (J : Jdg → Prop) (B : Block) (d : Decl) : List Tm → Nat → List Field → Prop
   | _, _, [] => True
-  | Γ, j, .plain A l :: Fs => J (.ty Γ A (.sort l)) ∧ l ≤ d.level ∧ FieldsTyped J d (A :: Γ) (j + 1) Fs
-  | Γ, j, .recur Δ ys :: Fs => BranchTyped J d Γ j Δ ys ∧ FieldsTyped J d (.top :: Γ) (j + 1) Fs
+  | Γ, j, .plain A l :: Fs => J (.ty Γ A (.sort l)) ∧ l ≤ d.level ∧ FieldsTyped J B d (A :: Γ) (j + 1) Fs
+  | Γ, j, .recur p Δ ys :: Fs => (∃ dp, B[p]? = some dp ∧ BranchTyped J dp Γ j Δ ys) ∧
+      FieldsTyped J B d (.top :: Γ) (j + 1) Fs
 
 /-- The parameters' context. -/
 def Decl.paramCtx (d : Decl) : List Tm := ((d.params.take d.uniform).map Prod.fst).reverse
@@ -425,30 +445,48 @@ def Decl.paramCtx (d : Decl) : List Tm := ((d.params.take d.uniform).map Prod.fs
 -- Rule [Data-Form]
 -- Rule [Positivity-Restricted]: a field mentions the type only as a recursive
 -- field, since its other terms name only earlier globals
-/-- Declaration `d` is well formed as declaration number `k`. -/
-structure DeclWith (J : Jdg → Prop) (k : Nat) (d : Decl) : Prop where
+/-- Member `d` of block `B` is well formed as a member of declaration number
+`k`. -/
+structure DeclWith (J : Jdg → Prop) (k : Nat) (B : Block) (d : Decl) : Prop where
   level_pos : 0 < d.level
   uniform_le : d.uniform ≤ d.params.length
   params : TeleOk J [] d.params
-  fields : ∀ C ∈ d.ctors, FieldsTyped J d d.paramCtx 0 C.fields
+  fields : ∀ C ∈ d.ctors, FieldsTyped J B d d.paramCtx 0 C.fields
   result : ∀ C ∈ d.ctors, J (.args (fieldCtx d.paramCtx C.fields)
     (paramVars d.uniform C.fields.length) C.result d.indices)
   unused : ∀ C ∈ d.ctors, C.recursiveUnused
   inScope : d.scoped k
+
+-- Rule [Data-Mutual]: the members share their uniform parameters and universe
+/-- Block `B` is well formed as declaration number `k`. -/
+structure BlockWith (J : Jdg → Prop) (k : Nat) (B : Block) : Prop where
+  shared : ∀ d ∈ B, ∀ d' ∈ B, d.uniform = d'.uniform ∧ d.level = d'.level ∧
+    d.params.take d.uniform = d'.params.take d'.uniform
+  decls : ∀ d ∈ B, DeclWith J k B d
+
+theorem BlockWith.uniform_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+    (hd : d ∈ B) (hd' : d' ∈ B) : d'.uniform = d.uniform := (BW.shared d' hd' d hd).1
+
+theorem BlockWith.level_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+    (hd : d ∈ B) (hd' : d' ∈ B) : d'.level = d.level := (BW.shared d' hd' d hd).2.1
+
+theorem BlockWith.params_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+    (hd : d ∈ B) (hd' : d' ∈ B) : d'.params.take d'.uniform = d.params.take d.uniform :=
+  (BW.shared d' hd' d hd).2.2
 
 theorem TeleOk.map {J J' : Jdg → Prop} (h : ∀ j, J j → J' j) :
     {Γ : List Tm} → {Δ : List (Tm × Nat)} → TeleOk J Γ Δ → TeleOk J' Γ Δ
   | _, [], t => h _ t
   | _, _ :: _, ⟨t, ts⟩ => ⟨h _ t, TeleOk.map h ts⟩
 
-theorem FieldsTyped.append {J : Jdg → Prop} {d : Decl} :
-    {Γ : List Tm} → {i : Nat} → {Fs R : List Field} → FieldsTyped J d Γ i (Fs ++ R) →
-    FieldsTyped J d Γ i Fs ∧ FieldsTyped J d (fieldCtx Γ Fs) (i + Fs.length) R
+theorem FieldsTyped.append {J : Jdg → Prop} {B : Block} {d : Decl} :
+    {Γ : List Tm} → {i : Nat} → {Fs R : List Field} → FieldsTyped J B d Γ i (Fs ++ R) →
+    FieldsTyped J B d Γ i Fs ∧ FieldsTyped J B d (fieldCtx Γ Fs) (i + Fs.length) R
   | _, _, [], _, h => ⟨trivial, by simpa [fieldCtx] using h⟩
   | _, _, .plain _ _ :: _, _, ⟨t, hl, h⟩ =>
     let ih := FieldsTyped.append h
     ⟨⟨t, hl, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
-  | _, _, .recur _ _ :: _, _, ⟨t, h⟩ =>
+  | _, _, .recur _ _ _ :: _, _, ⟨t, h⟩ =>
     let ih := FieldsTyped.append h
     ⟨⟨t, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
 
@@ -458,21 +496,25 @@ theorem BranchTyped.map {J J' : Jdg → Prop} {d : Decl} (h : ∀ j, J j → J' 
   | _, _, [], _, t => h _ t
   | _, _, (_, _) :: _, _, ⟨t, hl, ts⟩ => ⟨h _ t, hl, BranchTyped.map h ts⟩
 
-theorem FieldsTyped.map {J J' : Jdg → Prop} {d : Decl} (h : ∀ j, J j → J' j) :
-    {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J d Γ i Fs → FieldsTyped J' d Γ i Fs
+theorem FieldsTyped.map {J J' : Jdg → Prop} {B : Block} {d : Decl} (h : ∀ j, J j → J' j) :
+    {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J B d Γ i Fs → FieldsTyped J' B d Γ i Fs
   | _, _, [], t => t
   | _, _, .plain _ _ :: _, ⟨t, hl, ts⟩ => ⟨h _ t, hl, FieldsTyped.map h ts⟩
-  | _, _, .recur _ _ :: _, ⟨t, ts⟩ => ⟨t.map h, FieldsTyped.map h ts⟩
+  | _, _, .recur _ _ _ :: _, ⟨⟨dp, hp, t⟩, ts⟩ => ⟨⟨dp, hp, t.map h⟩, FieldsTyped.map h ts⟩
 
-theorem DeclWith.map {J J' : Jdg → Prop} {k : Nat} {d : Decl} (h : ∀ j, J j → J' j)
-    (w : DeclWith J k d) : DeclWith J' k d :=
+theorem DeclWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} {d : Decl} (h : ∀ j, J j → J' j)
+    (w : DeclWith J k B d) : DeclWith J' k B d :=
   ⟨w.level_pos, w.uniform_le, w.params.map h, fun C hC => (w.fields C hC).map h,
    fun C hC => h _ (w.result C hC), w.unused, w.inScope⟩
 
-/-- Declaration `d` is well formed as the next one after `sig`. -/
-abbrev DeclOk (N : Nat) (sig : Sig) (d : Decl) : Prop := DeclWith (Deriv N sig) sig.length d
+theorem BlockWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} (h : ∀ j, J j → J' j)
+    (w : BlockWith J k B) : BlockWith J' k B :=
+  ⟨w.shared, fun d hd => (w.decls d hd).map h⟩
+
+/-- Block `B` is well formed as the next declaration after `sig`. -/
+abbrev BlockOk (N : Nat) (sig : Sig) (B : Block) : Prop := BlockWith (Deriv N sig) sig.length B
 
 /-- Every declaration is well formed after the ones before it. -/
 inductive SigOk (N : Nat) : Sig → Prop where
   | nil : SigOk N []
-  | snoc {sig : Sig} {d : Decl} : SigOk N sig → DeclOk N sig d → SigOk N (sig ++ [d])
+  | snoc {sig : Sig} {B : Block} : SigOk N sig → BlockOk N sig B → SigOk N (sig ++ [B])

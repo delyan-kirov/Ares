@@ -127,7 +127,7 @@ redistributed, or that is not fetched yet, has `-` for its path and hash.
 | PLT25 Decidability | PLT25 | Theorem 5.6 | CIC^obs restricted to Π, N and universes, with Cast-Refl in conversion | Agda |
 | PLT25 Consistency | PLT25 | Theorem 6.5 | CIC^obs with its scheme of parameterised inductive types (Section 4.1) | paper |
 | Puj22 Cast-Refl decidability | Puj22 | Theorem 5.1.2, Section 5.1.4 | CC^obs with Cast-Refl decided during conversion | Agda |
-| Lean Consistency | - | `consistency-proof/Proofs/Consistency.lean`, `consistent₁` to `consistent₄` and `consistent_poly` | every rule below that names it, at once, as `Deriv` in `consistency-proof/Proofs/Typing.lean` (Bool-Reflection as a rule derived from it, in `consistency-proof/Proofs/Booleans.lean`, and Nat-Literal as equations derived from it, in `consistency-proof/Proofs/Numerals.lean`), over any signature of inductive declarations (`SigOk`), for each bound on the universes with a model (four are built); levels are numbers, and a level-polymorphic derivation is its instances; the differences from the kernel are listed in `consistency-proof/Proofs/Syntax.lean` | Lean |
+| Lean Consistency | - | `consistency-proof/Proofs/Consistency.lean`, `consistent₁` to `consistent₄` and `consistent_poly` | every rule below that names it, at once, as `Deriv` in `consistency-proof/Proofs/Typing.lean` (Bool-Reflection as a rule derived from it, in `consistency-proof/Proofs/Booleans.lean`, and Nat-Literal as equations derived from it, in `consistency-proof/Proofs/Numerals.lean`), over any signature of inductive declarations, each a mutual block (`SigOk`), for each bound on the universes with a model (four are built); levels are numbers, and a level-polymorphic derivation is its instances; the differences from the kernel are listed in `consistency-proof/Proofs/Syntax.lean` | Lean |
 | Lean Level comparison | - | `consistency-proof/Proofs/Levels.lean`, `Lvl.leq_sound`, `Lvl.leq_complete`, `Lvl.leq_fuel` and `Lvl.leq_iff` | Algorithm [Level comparison by case split], transcribed with fuel: a yes holds under every assignment, every inequality that holds under every assignment gets a yes, and the splits are at most `Lvl.measure` deep, so the kernel's recursion ends | Lean |
 | AC20 Non-normalisation | AC20 | Introduction and Section 2 | an impredicative Prop, proof-irrelevant equality, and a cast that reduces when its two types are definitionally equal: normalisation fails for open terms | paper |
 
@@ -187,7 +187,7 @@ The Lean model proves it for its rules (#467,
 `consistency-proof/Proofs/Weakening.lean`): a derivation over a signature
 is one over any signature that holds its declarations renumbered in order,
 its globals renumbered (`Deriv.mapG`), and so is a declaration's
-well-formedness (`DeclWith.mapG`). That the edges are complete stays shown
+well-formedness (`BlockWith.mapG`). That the edges are complete stays shown
 per script, so the row stays published-uncovered.
 
 ## Rules
@@ -241,7 +241,7 @@ per script, so the row stays published-uncovered.
 | Data-Ctor | Dyb94, PLT25 | PLT25 Section 4.1; Dyb94 not checked | published | PLT25 Consistency, Lean Consistency | - | yes |
 | Data-Elim | Dyb94 | not checked: not vendored | published | Lean Consistency | - | yes |
 | Data-Iota | Dyb94 | not checked: not vendored | published | Lean Consistency | - | yes |
-| Data-Mutual | Lean4-inductive | inductive.cpp:229-283, the types of a mutual declaration share their parameters and universe; inductive.cpp:619-700, one motive per type and the minor premises of every type's constructors in each recursor; here each motive has its own level | deviation | - | #634 | yes |
+| Data-Mutual | Lean4-inductive | inductive.cpp:229-283, the types of a mutual declaration share their parameters and universe; inductive.cpp:619-700, one motive per type and the minor premises of every type's constructors in each recursor; here each motive has its own level | deviation | Lean Consistency | - | yes |
 | Data-Nested | Lean4-inductive | inductive.cpp:973-1166, `elim_nested_inductive_fn`: a nested occurrence `I Ds` whose parameters mention the new types and no local variable becomes an auxiliary member of the mutual declaration, its constructors `I`'s at `Ds`; inductive.cpp:915, `restore_nested`, maps the recursors back to `I Ds`. Here the occurrence is a member as written, without the round trip, and the nested type has no indices | deviation | - | #467 | yes |
 | Positivity-Restricted | Dyb94 | not checked: not vendored; a nested occurrence is a member of the block (Data-Nested), so every recursive field is still `D params ys` of a member | deviation | Lean Consistency | #467 | yes |
 | Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency, Lean Consistency | - | yes |
@@ -303,7 +303,8 @@ How the deviations differ from their sources:
   on one member gives the others the motive `\_ => @Top` whatever the
   match's own type (Note [Mutual inductive types]). The set model takes each
   motive as an arbitrary family whatever its universe, so the change adds no
-  case to it; the Lean model has no mutual declarations yet.
+  case to it, and the Lean model, where a block is one family whose indices
+  start with the member's number, proves it so (`Proofs/Signature.lean`).
 - **Positivity-Eff.** A strictly positive occurrence that no source
   states for the kernel's `@Eff`, a postulate: it rests on the model the
   elaborator's postulates are read in (Effect-Postulates), where `@Eff r X`

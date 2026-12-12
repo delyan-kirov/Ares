@@ -154,8 +154,8 @@ theorem ArgsOk.split {pre vs : List ZFSet.{u}} {Δ : List (Tm × Nat)} (n : Nat)
   exact (ArgsOk.append (by simp [hl])).1 h
 
 /-- What the soundness of a rule about declaration `k` may use. -/
-theorem declAt {sig : Sig} (hG : Good H sig) {k : Nat} {d : Decl} (hk : sig[k]? = some d) :
-    DeclWith (Valid H (semSig H (sig.take k))) k d ∧
+theorem declAt {sig : Sig} (hG : Good H sig) {k : Nat} {d : Block} (hk : sig[k]? = some d) :
+    BlockWith (Valid H (semSig H (sig.take k))) k d ∧
     (∀ g, g.decl = k → semSig H sig g = meaning H (semSig H (sig.take k)) k d g) ∧
     (∀ g, g.decl < k → semSig H sig g = semSig H (sig.take k) g) := by
   have hlt : k < sig.length := (List.getElem?_eq_some_iff.1 hk).1
@@ -427,32 +427,55 @@ theorem teleEq_subst {S₂ : Glob → ZFSet.{u}} {ts : List Tm} {ρ : Nat → ZF
 
 /-! ## Methods -/
 
+/-- The motives' types: member `p`'s motive `Pof p` at indices `ys` and value
+`v`, read off the family's index `nat p :: ys`. -/
+noncomputable def motT (Pof : Nat → ZFSet.{u}) : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}
+  | y :: ys, v => apps (Pof (natOf y)) (ys ++ [v])
+  | [], _ => empty
+
+theorem motT_nat (Pof : Nat → ZFSet.{u}) (p : Nat) (ys : List ZFSet.{u}) (v : ZFSet.{u}) :
+    motT Pof (nat p :: ys) v = apps (Pof p) (ys ++ [v]) := by
+  simp only [motT, natOf_nat]
+
+/-- A telescope moved under `M` more binders fits what it did. -/
+theorem teleFit_liftTele {M R : List ZFSet.{u}} : {Δ : List (Tm × Nat)} → {X vs : List ZFSet.{u}} →
+    (TeleFit H S (X ++ M ++ R) (Decl.liftTele M.length X.length Δ) vs ↔ TeleFit H S (X ++ R) Δ vs)
+  | [], _, [] => Iff.rfl
+  | [], _, _ :: _ => Iff.rfl
+  | _ :: _, _, [] => Iff.rfl
+  | (A, l) :: Δ, X, v :: vs => by
+    simp only [Decl.liftTele, TeleFit]
+    rw [interp_lift H S (L := X) (M := M) (R := R)]
+    have := teleFit_liftTele (M := M) (R := R) (Δ := Δ) (X := v :: X) (vs := vs)
+    simp only [List.length_cons, List.cons_append] at this
+    rw [this]
+
 section Method
 
-variable {Sk : Glob → ZFSet.{u}} {k : Nat} {d : Decl}
-  (hglob : ∀ g, g.decl = k → S g = meaning H Sk k d g)
+variable {Sk : Glob → ZFSet.{u}} {k : Nat} {B : Block} {d : Decl}
+  (hglob : ∀ g, g.decl = k → S g = meaning H Sk k B g)
   (hbelow : ∀ g, g.decl < k → S g = Sk g)
 include hglob hbelow
 
 omit hbelow in
-/-- A value of the family is a value of its type. -/
-theorem member_El (DW : DeclWith (Valid H Sk) k d) {a ys : List ZFSet.{u}} {x : ZFSet.{u}}
-    (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (hys : ArgsOk H Sk a ys d.indices)
-    (hm : Member (semCtors H Sk d) a ys x) : x ∈ₛ El (apps (S (.data k)) (a ++ ys)) :=
-  (member_of_El hglob DW ha hys).2 hm
+/-- A value of the family is a value of its member's type. -/
+theorem member_El (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) {a ys : List ZFSet.{u}}
+    {x : ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (hys : ArgsOk H Sk a ys d.indices)
+    (hm : Member (semCtors H Sk B) a (nat i :: ys) x) : x ∈ₛ El (apps (S (.data k i)) (a ++ ys)) :=
+  (member_of_El hglob BW hi ha hys).2 hm
 
 omit hglob in
 /-- The method's field binders hold the fields. -/
-theorem method_fields (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ctors)
+theorem method_fields (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ctors)
     {a M : List ZFSet.{u}} (hal : a.length = d.uniform) :
     {Fs P : List Field} → {done fs : List ZFSet.{u}} → C.fields = P ++ Fs → done.length = P.length →
-    FieldsOk a (Member (semCtors H Sk d) a) (Fs.map (sField H Sk)) (zeroRec C.fields done).reverse fs →
-    (∀ (i : Nat) (Δ : List (Tm × Nat)) (ys : List Tm) (bs : List ZFSet.{u}) (y : ZFSet.{u}),
-      Fs[i]? = some (Field.recur Δ ys) →
+    FieldsOk a (Member (semCtors H Sk B) a) (Fs.map (sField H Sk)) (zeroRec C.fields done).reverse fs →
+    (∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm) (bs : List ZFSet.{u}) (y : ZFSet.{u}),
+      Fs[i]? = some (Field.recur p Δ ys) →
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse) bs →
-      Member (semCtors H Sk d) a (ys.map (interp H Sk · (envOf (bs.reverse ++
+      Member (semCtors H Sk B) a (nat p :: ys.map (interp H Sk · (envOf (bs.reverse ++
         (zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse)))) y →
-      y ∈ₛ El (apps (S (.data k)) (a ++ ys.map (interp H Sk · (envOf (bs.reverse ++
+      y ∈ₛ El (apps (S (.data k p)) (a ++ ys.map (interp H Sk · (envOf (bs.reverse ++
         (zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse)))))) →
     TeleFit H S (done.reverse ++ M ++ a.reverse)
       (Decl.liftTele M.length P.length (fieldsTele k d P.length Fs)) fs
@@ -470,21 +493,21 @@ theorem method_fields (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.
       exact hx
     · have := method_fields DW hC hal (M := M) (Fs := Fs) (P := P ++ [.plain A l]) (done := done ++ [x])
         (by simp [hP]) (by simp [hd]) (by rw [zeroRec_snoc hget]; simpa [fieldVal] using hfs)
-        (fun i Δ ys bs y hi hbs hy => by
-          have := hR (i + 1) Δ ys bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
+        (fun i p Δ ys bs y hi hbs hy => by
+          have := hR (i + 1) p Δ ys bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
           simpa using this)
       simpa [fieldsTele, Decl.liftTele] using this
-  | .recur Δ ys :: Fs, P, done, x :: fs, hP, hd, ⟨hx, hfs⟩, hR => by
-    have hsc : (∀ p ∈ Δ, p.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
-      (DW.inScope.2 C hC).2 (.recur Δ ys) (by rw [hP]; simp)
-    have hget : C.fields[P.length]? = some (.recur Δ ys) := by
+  | .recur p Δ ys :: Fs, P, done, x :: fs, hP, hd, ⟨hx, hfs⟩, hR => by
+    have hsc : (∀ q ∈ Δ, q.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
+      (DW.inScope.2 C hC).2 (.recur p Δ ys) (by rw [hP]; simp)
+    have hget : C.fields[P.length]? = some (.recur p Δ ys) := by
       rw [hP, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hj : P.length < C.fields.length := by rw [hP]; simp
-    have e := interp_lift H S (t := Field.ty k d.uniform d.level P.length (.recur Δ ys)) (L := done.reverse)
+    have e := interp_lift H S (t := Field.ty k d.uniform d.level P.length (.recur p Δ ys)) (L := done.reverse)
       (M := M) (R := a.reverse)
     rw [List.length_reverse, hd] at e
     refine ⟨?_, ?_⟩
-    · show x ∈ₛ El (interp H S (Tm.lift P.length M.length (Field.ty k d.uniform d.level P.length (.recur Δ ys)))
+    · show x ∈ₛ El (interp H S (Tm.lift P.length M.length (Field.ty k d.uniform d.level P.length (.recur p Δ ys)))
         (envOf (done.reverse ++ M ++ a.reverse)))
       rw [e, interp_fieldTy_unused (DW.unused C hC) hj hget hd]
       simp only [Field.ty]
@@ -494,39 +517,42 @@ theorem method_fields (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.
           (bs.reverse ++ (zeroRec C.fields done).reverse) ++ a.reverse by simp,
         interp_dataApp hbelow hsc.2 (n := P.length + Δ.length)
           (by simp [zeroRec_length, hbs.length, hd, semTele]; omega) hal]
-      have := hR 0 Δ ys bs y rfl (by simpa using hbs) (by simpa using hy)
+      have := hR 0 p Δ ys bs y rfl (by simpa using hbs) (by simpa using hy)
       simpa using this
-    · have := method_fields DW hC hal (M := M) (Fs := Fs) (P := P ++ [.recur Δ ys]) (done := done ++ [x])
+    · have := method_fields DW hC hal (M := M) (Fs := Fs) (P := P ++ [.recur p Δ ys]) (done := done ++ [x])
         (by simp [hP]) (by simp [hd]) (by rw [zeroRec_snoc (by rw [hd]; exact hget)]; simpa [fieldVal] using hfs)
-        (fun i Δ' ys' bs y hi hbs hy => by
-          have := hR (i + 1) Δ' ys' bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
+        (fun i p' Δ' ys' bs y hi hbs hy => by
+          have := hR (i + 1) p' Δ' ys' bs y (by simpa using hi) (by simpa using hbs) (by simpa using hy)
           simpa using this)
       simpa [fieldsTele, Decl.liftTele] using this
   | .plain _ _ :: _, _, _, [], _, _, h, _ => h.elim
-  | .recur _ _ :: _, _, _, [], _, _, h, _ => h.elim
+  | .recur _ _ _ :: _, _, _, [], _, _, h, _ => h.elim
   | [], _, _, _ :: _, _, _, h, _ => h.elim
 
 omit hglob hbelow in
-theorem ihsOk_nil {a pre xs rs : List ZFSet.{u}} {P : ZFSet.{u}} {m : Nat} (h : IhsOk a P m [] pre xs rs) :
-    rs = [] := by
+theorem ihsOk_nil {a pre xs rs : List ZFSet.{u}} {T : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}} {ml : Nat → Nat}
+    (h : IhsOk a T ml [] pre xs rs) : rs = [] := by
   cases xs <;> cases rs <;> first | rfl | exact h.elim
 
 omit hglob in
 /-- The method's induction hypotheses' binders hold the recursor's results. -/
-theorem method_ihs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ctors) (m : Nat)
-    {a M fs : List ZFSet.{u}} {P : ZFSet.{u}} (hM : M[M.length - 1]? = some P) (hM1 : 0 < M.length)
+theorem method_ihs (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ctors) (ms : List Nat)
+    {a M fs : List ZFSet.{u}} {Pof : Nat → ZFSet.{u}}
+    (hM : ∀ p, p < B.length → M[M.length - 1 - p]? = some (Pof p)) (hMn : B.length ≤ M.length)
     (hfl : fs.length = C.fields.length)
-    (hP0 : m = 0 → ∀ ys y z, ArgsOk H Sk a ys d.indices → Member (semCtors H Sk d) a ys y →
-      z ∈ₛ El (apps P (ys ++ [y])) → z = empty)
-    (hmem : FieldsOk a (Member (semCtors H Sk d) a) (C.fields.map (sField H Sk)) [] fs)
-    (hfit : ∀ (i : Nat) (Δ : List (Tm × Nat)) (ys : List Tm), C.fields[i]? = some (Field.recur Δ ys) →
-      ∀ bs, BranchFit (semTele H Sk Δ) ((zeroRec C.fields (fs.take i)).reverse ++ a.reverse) bs →
+    (hP0 : ∀ p dp, B[p]? = some dp → ms.getD p 0 = 0 → ∀ ys y z, ArgsOk H Sk a ys dp.indices →
+      Member (semCtors H Sk B) a (nat p :: ys) y → z ∈ₛ El (apps (Pof p) (ys ++ [y])) → z = empty)
+    (hmem : FieldsOk a (Member (semCtors H Sk B) a) (C.fields.map (sField H Sk)) [] fs)
+    (hfit : ∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm), C.fields[i]? = some (Field.recur p Δ ys) →
+      ∃ dp, B[p]? = some dp ∧ ∀ bs,
+      BranchFit (semTele H Sk Δ) ((zeroRec C.fields (fs.take i)).reverse ++ a.reverse) bs →
       ArgsOk H Sk a (ys.map (interp H Sk · (envOf (bs.reverse ++
-        (zeroRec C.fields (fs.take i)).reverse ++ a.reverse)))) d.indices) :
+        (zeroRec C.fields (fs.take i)).reverse ++ a.reverse)))) dp.indices) :
     {Fs Q : List Field} → {rsDone rs : List ZFSet.{u}} → C.fields = Q ++ Fs →
-    IhsOk a P m (Fs.map (sField H Sk)) (zeroRec C.fields (fs.take Q.length)).reverse (fs.drop Q.length) rs →
+    IhsOk a (motT Pof) (fun p => ms.getD p 0) (Fs.map (sField H Sk))
+      (zeroRec C.fields (fs.take Q.length)).reverse (fs.drop Q.length) rs →
     TeleFit H S (rsDone.reverse ++ fs.reverse ++ M ++ a.reverse)
-      (Decl.ihTele m M.length fs.length Fs Q.length rsDone.length) rs
+      (Decl.ihTele ms M.length fs.length Fs Q.length rsDone.length) rs
   | [], _, _, rs, _, h => by rw [ihsOk_nil h]; trivial
   | F :: Fs, Q, rsDone, rs, hQ, h => by
     have hlt : Q.length < fs.length := by rw [hfl, hQ]; simp
@@ -542,23 +568,25 @@ theorem method_ihs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.cto
     rw [hdrop] at h
     cases F with
     | plain A l =>
-      have h' : IhsOk a P m (Fs.map (sField H Sk)) (fs[Q.length] :: (zeroRec C.fields (fs.take Q.length)).reverse)
-          (fs.drop (Q.length + 1)) rs := h
+      have h' : IhsOk a (motT Pof) (fun p => ms.getD p 0) (Fs.map (sField H Sk))
+          (fs[Q.length] :: (zeroRec C.fields (fs.take Q.length)).reverse) (fs.drop (Q.length + 1)) rs := h
       rw [show fs[Q.length] = fieldVal (.plain A l) fs[Q.length] from rfl, ← hzt] at h'
-      have := method_ihs DW hC m hM hM1 hfl hP0 hmem hfit (Fs := Fs) (Q := Q ++ [.plain A l]) (rsDone := rsDone)
+      have := method_ihs DW hC ms hM hMn hfl hP0 hmem hfit (Fs := Fs) (Q := Q ++ [.plain A l]) (rsDone := rsDone)
         (by simp [hQ]) (by rw [List.length_append, List.length_singleton]; exact h')
       rw [List.length_append, List.length_singleton] at this
       exact this
-    | recur Δ ys =>
+    | recur p Δ ys =>
       obtain ⟨r, rs, rfl⟩ : ∃ r rs', rs = r :: rs' := by
         cases rs with
         | nil => exact h.elim
         | cons r rs => exact ⟨r, rs, rfl⟩
       obtain ⟨⟨g, hr, hleaf⟩, h⟩ := h
-      have hsc : (∀ p ∈ Δ, p.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
-        (DW.inScope.2 C hC).2 (.recur Δ ys) (by rw [hQ]; simp)
+      have hsc : (∀ q ∈ Δ, q.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
+        (DW.inScope.2 C hC).2 (.recur p Δ ys) (by rw [hQ]; simp)
       have hQl : (fs.take Q.length).length = Q.length := by simp; omega
       have hQc : Q.length ≤ C.fields.length := by rw [hQ]; simp
+      obtain ⟨dp, hp, hfp⟩ := hfit Q.length p Δ ys hget
+      have hpn : p < B.length := (List.getElem?_eq_some_iff.1 hp).1
       refine ⟨?_, ?_⟩
       · have hξ : ∀ n, envOf (rsDone.reverse ++ fs.reverse ++ M ++ a.reverse)
             (Decl.ihRen M.length fs.length Q.length rsDone.length n) =
@@ -574,25 +602,25 @@ theorem method_ihs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.cto
             simpa only [List.append_assoc] using this) [] rfl
         simp only [List.nil_append] at hTE
         have hbody : ∀ bs, BranchFit (semTele H Sk Δ) ((zeroRec C.fields (fs.take Q.length)).reverse ++ a.reverse) bs →
-            interp H S (Tm.apps (.var (rsDone.length + fs.length + M.length - 1 + Δ.length))
+            interp H S (Tm.apps (.var (rsDone.length + fs.length + M.length - 1 - p + Δ.length))
               (ys.map (Tm.rename (upN Δ.length (Decl.ihRen M.length fs.length Q.length rsDone.length))) ++
                 [Tm.apps (.var (rsDone.length + fs.length - 1 - Q.length + Δ.length)) (paramVars Δ.length 0)]))
               (envOf (bs.reverse ++ (rsDone.reverse ++ fs.reverse ++ M ++ a.reverse))) =
-            apps P (ys.map (interp H Sk · (envOf (bs.reverse ++
+            apps (Pof p) (ys.map (interp H Sk · (envOf (bs.reverse ++
               ((zeroRec C.fields (fs.take Q.length)).reverse ++ a.reverse)))) ++ [apps fs[Q.length] bs]) := by
           intro bs hbs
           have hbl : bs.length = Δ.length := by have := hbs.length; simpa [semTele] using this
           rw [interp_apps, List.map_append, List.map_cons, List.map_nil, interp_apps]
-          have hP' : interp H S (.var (rsDone.length + fs.length + M.length - 1 + Δ.length))
-              (envOf (bs.reverse ++ (rsDone.reverse ++ fs.reverse ++ M ++ a.reverse))) = P := by
-            show envOf _ _ = P
+          have hP' : interp H S (.var (rsDone.length + fs.length + M.length - 1 - p + Δ.length))
+              (envOf (bs.reverse ++ (rsDone.reverse ++ fs.reverse ++ M ++ a.reverse))) = Pof p := by
+            show envOf _ _ = Pof p
             simp only [List.append_assoc]
             rw [envOf_append_ge (X := bs.reverse) (by simp; omega), envOf_append_ge (by simp; omega),
               envOf_append_ge (by simp; omega), envOf_append_lt (by simp; omega)]
             unfold envOf
-            have e : rsDone.length + fs.length + M.length - 1 + Δ.length - bs.reverse.length -
-                rsDone.reverse.length - fs.reverse.length = M.length - 1 := by simp; omega
-            rw [e, hM]; rfl
+            have e : rsDone.length + fs.length + M.length - 1 - p + Δ.length - bs.reverse.length -
+                rsDone.reverse.length - fs.reverse.length = M.length - 1 - p := by simp; omega
+            rw [e, hM p hpn]; rfl
           have hx' : interp H S (.var (rsDone.length + fs.length - 1 - Q.length + Δ.length))
               (envOf (bs.reverse ++ (rsDone.reverse ++ fs.reverse ++ M ++ a.reverse))) = fs[Q.length] := by
             show envOf _ _ = _
@@ -622,19 +650,21 @@ theorem method_ihs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.cto
               bs.reverse a.reverse (by simp [hbl])
             simpa only [List.append_assoc] using this
           rw [hP', hx', hpv, hys]
-        obtain ⟨x', hx'get, hxf⟩ := hmem.recAt Q.length (semTele H Sk Δ)
-          (fun env => ys.map (interp H Sk · (envOf env))) (by simp [hget, sField])
+        obtain ⟨x', hx'get, hxf⟩ := hmem.recAt Q.length p (semTele H Sk Δ)
+          (fun env => nat p :: ys.map (interp H Sk · (envOf env))) (by simp [hget, sField])
         rw [List.getElem?_eq_getElem hlt, Option.some.injEq] at hx'get
         subst hx'get
         rw [zeroed_sField] at hxf
         simp only [List.append_nil] at hxf
         show r ∈ₛ El (interp H S (pis (renameTele (Decl.ihRen M.length fs.length Q.length rsDone.length) 0 Δ)
-          (Tm.apps (.var (rsDone.length + fs.length + M.length - 1 + Δ.length))
+          (Tm.apps (.var (rsDone.length + fs.length + M.length - 1 - p + Δ.length))
             (ys.map (Tm.rename (upN Δ.length (Decl.ihRen M.length fs.length Q.length rsDone.length))) ++
-              [Tm.apps (.var (rsDone.length + fs.length - 1 - Q.length + Δ.length)) (paramVars Δ.length 0)])) m)
+              [Tm.apps (.var (rsDone.length + fs.length - 1 - Q.length + Δ.length)) (paramVars Δ.length 0)]))
+            (ms.getD p 0))
           (envOf (rsDone.reverse ++ fs.reverse ++ M ++ a.reverse)))
-        by_cases hm : Δ = [] ∨ m ≠ 0
-        · have hm' : renameTele (Decl.ihRen M.length fs.length Q.length rsDone.length) 0 Δ = [] ∨ m ≠ 0 := by
+        by_cases hm : Δ = [] ∨ ms.getD p 0 ≠ 0
+        · have hm' : renameTele (Decl.ihRen M.length fs.length Q.length rsDone.length) 0 Δ = [] ∨
+              ms.getD p 0 ≠ 0 := by
             rcases hm with hm | hm
             · left; subst hm; rfl
             · exact Or.inr hm
@@ -643,126 +673,157 @@ theorem method_ihs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.cto
           refine fun_lamsS fun bs hbs => ?_
           have hbs' := hTE.fit.1 hbs
           rw [hbody bs hbs']
-          exact hleaf bs hbs'
-        · have hm0 : m = 0 := Classical.byContradiction fun hne => hm (Or.inr hne)
-          rw [hr, ihVal, ite_eq_right (fun h => hm (h.imp_left (semTele_eq_nil (H := H) (S := Sk)).1))]
-          subst hm0
+          have := hleaf bs hbs'
+          rw [motT_nat] at this
+          exact this
+        · have hm0 : ms.getD p 0 = 0 := Classical.byContradiction fun hne => hm (Or.inr hne)
+          rw [hr, ihVal, ite_eq_right (fun h => hm (h.imp_left (semTele_eq_nil (H := H) (S := Sk)).1)), hm0]
           refine holds_pis_zero fun bs hbs => ?_
           have hbs' := hTE.fit.1 hbs
           rw [hbody bs hbs']
-          have hf := hfit Q.length Δ ys hget bs hbs'
+          have hf := hfp bs hbs'
           simp only [List.append_assoc] at hf
-          have hz := hP0 rfl _ _ _ hf (hxf.leaf hbs') (hleaf bs hbs')
+          have hl := hleaf bs hbs'
+          rw [motT_nat] at hl
+          have hz := hP0 p dp hp hm0 _ _ _ hf (hxf.leaf hbs') hl
           rw [← hz]
-          exact hleaf bs hbs'
-      · rw [show empty = fieldVal (.recur Δ ys) fs[Q.length] from rfl, ← hzt] at h
-        have := method_ihs DW hC m hM hM1 hfl hP0 hmem hfit (Fs := Fs) (Q := Q ++ [.recur Δ ys])
+          exact hl
+      · rw [show empty = fieldVal (.recur p Δ ys) fs[Q.length] from rfl, ← hzt] at h
+        have := method_ihs DW hC ms hM hMn hfl hP0 hmem hfit (Fs := Fs) (Q := Q ++ [.recur p Δ ys])
           (rsDone := rsDone ++ [r]) (by simp [hQ])
           (by rw [List.length_append, List.length_singleton]; exact h)
         rw [List.length_append, List.length_singleton, List.length_append, List.length_singleton]
           at this
         simpa using this
 
-/-- The method's result is the motive at the constructor's indices and value. -/
-theorem method_result (DW : DeclWith (Valid H Sk) k d) {c : Nat} {C : Ctor} (hc : d.ctors[c]? = some C)
-    {a M fs rs : List ZFSet.{u}} {P : ZFSet.{u}} (hM : M[M.length - 1]? = some P)
-    (hMl : M.length = 1 + c) (hal : a.length = d.uniform) (hfl : fs.length = C.fields.length)
+/-- The method's result is member `j`'s motive at the constructor's indices
+and value. -/
+theorem method_result (DW : DeclWith (Valid H Sk) k B d) {j c : Nat} (hj : B[j]? = some d) {C : Ctor}
+    (hc : d.ctors[c]? = some C) {a M fs rs : List ZFSet.{u}} {P : ZFSet.{u}} (hM : M[M.length - 1 - j]? = some P)
+    (hjM : j < M.length) (hal : a.length = d.uniform) (hfl : fs.length = C.fields.length)
     (hrl : rs.length = Decl.Ctor.recCount C) (htop : ∀ v ∈ a ++ fs, v ∈ₛ top H) :
-    interp H S (Decl.methodResult k d c C) (envOf (rs.reverse ++ fs.reverse ++ M ++ a.reverse)) =
-      apps P (resultOf a (sCtor H Sk C) fs ++ [val c fs]) := by
+    interp H S (Decl.methodResult k d M.length j c C) (envOf (rs.reverse ++ fs.reverse ++ M ++ a.reverse)) =
+      apps P (C.result.map (interp H Sk · (envOf ((zeroRec C.fields fs).reverse ++ a.reverse))) ++
+        [val (B.offset j + c) fs]) := by
   have hC := List.mem_of_getElem? hc
   simp only [Decl.methodResult]
   rw [interp_apps, List.map_append, List.map_map]
-  have hP : interp H S (.var (Decl.Ctor.recCount C + C.fields.length + (1 + c) - 1))
+  have hP : interp H S (.var (Decl.Ctor.recCount C + C.fields.length + M.length - 1 - j))
       (envOf (rs.reverse ++ fs.reverse ++ M ++ a.reverse)) = P := by
     show envOf _ _ = P
     simp only [List.append_assoc]
     rw [envOf_append_ge (by simp; omega), envOf_append_ge (by simp; omega),
       envOf_append_lt (by simp; omega)]
     unfold envOf
-    have e : Decl.Ctor.recCount C + C.fields.length + (1 + c) - 1 - rs.reverse.length -
-        fs.reverse.length = M.length - 1 := by simp; omega
+    have e : Decl.Ctor.recCount C + C.fields.length + M.length - 1 - j - rs.reverse.length -
+        fs.reverse.length = M.length - 1 - j := by simp; omega
     rw [e, hM]; rfl
   have hres : ∀ y ∈ C.result,
       ((fun x => interp H S x (envOf (rs.reverse ++ fs.reverse ++ M ++ a.reverse))) ∘
-        fun y => y.rename fun n => Tm.liftAt C.fields.length (1 + c) n + Decl.Ctor.recCount C) y =
+        fun y => y.rename fun n => Tm.liftAt C.fields.length M.length n + Decl.Ctor.recCount C) y =
       interp H Sk y (envOf ((zeroRec C.fields fs).reverse ++ a.reverse)) := fun y hy => by
     simp only [Function.comp]
     rw [interp_rename_env H S (ρ' := envOf (fs.reverse ++ a.reverse)) fun n => by
       have := envOf_ihRename (R₁ := rs.reverse) (fs := fs) (M := M) (a := a) (Nat.le_refl _) n
       simp only [List.length_reverse, Nat.add_sub_cancel, List.take_length] at this
-      rw [hfl, hMl, hrl] at this
+      rw [hfl, hrl] at this
       exact this]
     rw [interp_decl hbelow ((DW.inScope.2 C hC).1 y hy)]
     exact interp_unused₀ (DW.unused C hC) (Nat.le_refl _) (by simp [Ctor.termsAt, hy]) hfl _
   rw [hP, List.map_congr_left hres]
-  have hro : resultOf a (sCtor H Sk C) fs =
-      C.result.map (interp H Sk · (envOf ((zeroRec C.fields fs).reverse ++ a.reverse))) := by
-    simp only [resultOf, sCtor, zeroed_sField]
-  rw [hro]
   congr 2
   simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true]
   rw [interp_apps, List.map_append]
-  show apps (S (.ctor k c)) _ = _
-  rw [show (paramVars d.uniform (Decl.Ctor.recCount C + C.fields.length + (1 + c))).map
+  show apps (S (.ctor k j c)) _ = _
+  rw [show (paramVars d.uniform (Decl.Ctor.recCount C + C.fields.length + M.length)).map
       (interp H S · (envOf (rs.reverse ++ fs.reverse ++ M ++ a.reverse))) = a by
     have := paramVars_interp' (H := H) (S := S) (L := rs.reverse ++ fs.reverse ++ M) (a := a)
-      (R := []) (j := Decl.Ctor.recCount C + C.fields.length + (1 + c)) (by simp; omega) hal
+      (R := []) (j := Decl.Ctor.recCount C + C.fields.length + M.length) (by simp; omega) hal
     simpa using this]
   rw [show (paramVars C.fields.length (Decl.Ctor.recCount C)).map
       (interp H S · (envOf (rs.reverse ++ fs.reverse ++ M ++ a.reverse))) = fs by
     have := paramVars_interp' (H := H) (S := S) (L := rs.reverse) (a := fs) (R := M ++ a.reverse)
       (j := Decl.Ctor.recCount C) (by simp [hrl]) hfl
     simpa [List.append_assoc] using this]
-  exact apps_ctor hglob hc htop hal hfl
+  exact apps_ctor hglob hj hc htop hal hfl
 
 omit hglob hbelow in
-theorem ihsOk_length {a : List ZFSet.{u}} {P : ZFSet.{u}} {m : Nat} :
-    {Fs : List Field} → {pre xs rs : List ZFSet.{u}} → IhsOk a P m (Fs.map (sField H Sk)) pre xs rs →
+theorem ihsOk_length {a : List ZFSet.{u}} {T : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}} {ml : Nat → Nat} :
+    {Fs : List Field} → {pre xs rs : List ZFSet.{u}} → IhsOk a T ml (Fs.map (sField H Sk)) pre xs rs →
     rs.length = (Fs.filter Field.isRec).length
   | [], _, xs, rs, h => by rw [ihsOk_nil h]; rfl
   | .plain _ _ :: _, _, _ :: _, _, h => by
     simp only [List.filter_cons, Field.isRec]; exact ihsOk_length h
-  | .recur _ _ :: _, _, _ :: _, _ :: _, ⟨_, h⟩ => by
+  | .recur _ _ _ :: _, _, _ :: _, _ :: _, ⟨_, h⟩ => by
     simp only [List.filter_cons, Field.isRec, ↓reduceIte, List.length_cons]
     exact congrArg (· + 1) (ihsOk_length h)
   | .plain _ _ :: _, _, [], _, h => h.elim
-  | .recur _ _ :: _, _, [], _, h => h.elim
-  | .recur _ _ :: _, _, _ :: _, [], h => h.elim
+  | .recur _ _ _ :: _, _, [], _, h => h.elim
+  | .recur _ _ _ :: _, _, _ :: _, [], h => h.elim
+
+omit hbelow in
+/-- A recursor, applied to all its arguments. -/
+theorem apps_elim {i : Nat} (hi : B[i]? = some d) (ms : List Nat) {ps Ps Ms xs : List ZFSet.{u}} {x : ZFSet.{u}}
+    (htop : ∀ v ∈ ps ++ Ps ++ Ms ++ xs ++ [x], v ∈ₛ top H) (hpl : ps.length = d.uniform)
+    (hPl : Ps.length = B.length) (hMl : Ms.length = B.ctors.length) (hxl : xs.length = d.indices.length) :
+    apps (S (.elim k i ms)) (ps ++ Ps ++ Ms ++ xs ++ [x]) =
+      recV (semCtors H Sk B) ps Ms (fun p => ms.getD p 0) x := by
+  have hlenAll : (ps ++ Ps ++ Ms ++ xs ++ [x]).length =
+      d.uniform + B.length + B.ctors.length + d.indices.length + 1 := by
+    simp only [List.length_append, List.length_singleton, hpl, hPl, hMl, hxl]
+  rw [hglob _ rfl]
+  simp only [meaning, hi]
+  rw [← hlenAll, apps_curry _ _ htop]
+  have e1 : (ps ++ Ps ++ Ms ++ xs ++ [x]).take d.uniform = ps := by
+    simp only [List.append_assoc]; exact List.take_left' hpl
+  have e2 : ((ps ++ Ps ++ Ms ++ xs ++ [x]).drop (d.uniform + B.length)).take B.ctors.length = Ms := by
+    have : (ps ++ Ps).length = d.uniform + B.length := by simp [hpl, hPl]
+    rw [show ps ++ Ps ++ Ms ++ xs ++ [x] = (ps ++ Ps) ++ (Ms ++ (xs ++ [x])) by
+        simp only [List.append_assoc],
+      List.drop_left' this, List.take_left' hMl]
+  have e3 : (ps ++ Ps ++ Ms ++ xs ++ [x]).getLastD empty = x := by
+    rw [List.getLastD_eq_getLast?, List.getLast?_concat]; rfl
+  rw [e1, e2, e3]
 
 /-- Data-Elim, in the model. -/
-theorem elim_mem (DW : DeclWith (Valid H Sk) k d) (m : Nat) {ps ms xs : List ZFSet.{u}}
-    {P x : ZFSet.{u}} (hpl : ps.length = d.uniform) (hml : ms.length = d.ctors.length)
-    (hA : ArgsOk H S [] (ps ++ [P] ++ ms ++ xs ++ [x]) (d.elimTele k m)) :
-    apps (S (.elim k m)) (ps ++ [P] ++ ms ++ xs ++ [x]) ∈ₛ El (apps P (xs ++ [x])) := by
+theorem elim_mem (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) (ms : List Nat)
+    {ps Ps Ms xs : List ZFSet.{u}} {x : ZFSet.{u}} (hpl : ps.length = d.uniform) (hPl : Ps.length = B.length)
+    (hMl : Ms.length = B.ctors.length)
+    (hA : ArgsOk H S [] (ps ++ Ps ++ Ms ++ xs ++ [x]) (B.elimTele k i d ms)) :
+    apps (S (.elim k i ms)) (ps ++ Ps ++ Ms ++ xs ++ [x]) ∈ₛ El (apps (Ps.getD i empty) (xs ++ [x])) := by
+  have hd := List.mem_of_getElem? hi
+  have DW := BW.decls d hd
   have hT1 : (d.params.take d.uniform).length = d.uniform := by
     rw [List.length_take]; exact Nat.min_eq_left DW.uniform_le
-  have hT3 : (d.ctors.mapIdx (Decl.method k d m)).length = d.ctors.length := List.length_mapIdx
-  have hT4 : (d.indices.mapIdx fun i A => (Tm.lift i (1 + d.ctors.length) A.1, A.2)).length =
+  have hT2 : (B.mapIdx fun j dj => (Decl.motive k dj j (ms.getD j 0), Decl.motiveSort dj (ms.getD j 0))).length =
+      B.length := List.length_mapIdx
+  have hT3 : (B.ctors.mapIdx fun q e => Decl.method k d ms (B.length + q) e.1 e.2.1 e.2.2).length =
+      B.ctors.length := List.length_mapIdx
+  have hT4 : (d.indices.mapIdx fun ii A => (Tm.lift ii (B.length + B.ctors.length) A.1, A.2)).length =
       d.indices.length := List.length_mapIdx
-  simp only [Decl.elimTele] at hA
+  simp only [Block.elimTele] at hA
   have hAll := hA
   have hxl : xs.length = d.indices.length := by
     have := hA.length
-    simp only [List.length_append, List.length_singleton, hT1, hT3, hT4, hpl, hml] at this
+    simp only [List.length_append, List.length_singleton, hT1, hT2, hT3, hT4, hpl, hPl, hMl] at this
     omega
-  obtain ⟨hA, hA5⟩ := (ArgsOk.append (by simp [hpl, hml, hxl, hT1, hT3, hT4])).1 hA
-  obtain ⟨hA, hA4⟩ := (ArgsOk.append (by simp [hpl, hml, hT1, hT3])).1 hA
-  obtain ⟨hA, hA3⟩ := (ArgsOk.append (by simp [hpl, hT1])).1 hA
+  obtain ⟨hA, hA5⟩ := (ArgsOk.append (by simp [hpl, hPl, hMl, hxl, hT1, hT3, hT4])).1 hA
+  obtain ⟨hA, hA4⟩ := (ArgsOk.append (by simp [hpl, hPl, hMl, hT1, hT3])).1 hA
+  obtain ⟨hA, hA3⟩ := (ArgsOk.append (by simp [hpl, hPl, hT1])).1 hA
   obtain ⟨hA1, hA2⟩ := (ArgsOk.append (by simp [hpl, hT1])).1 hA
   have hA1' := (params_congr hbelow DW).1 hA1
   -- The value is in the family at its indices.
   obtain ⟨-, hmaj, -⟩ := hA5
   simp only [List.nil_append] at hmaj hA4
   rw [interp_apps, List.map_append] at hmaj
-  have hpv : (paramVars d.uniform (d.indices.length + d.ctors.length + 1)).map
-      (interp H S · (envOf (ps ++ [P] ++ ms ++ xs).reverse)) = ps := by
-    have := paramVars_interp' (H := H) (S := S) (L := xs.reverse ++ ms.reverse ++ [P]) (a := ps)
-      (R := []) (j := d.indices.length + d.ctors.length + 1) (by simp [hxl, hml]; omega) hpl
+  have hpv : (paramVars d.uniform (d.indices.length + B.ctors.length + B.length)).map
+      (interp H S · (envOf (ps ++ Ps ++ Ms ++ xs).reverse)) = ps := by
+    have := paramVars_interp' (H := H) (S := S) (L := xs.reverse ++ Ms.reverse ++ Ps.reverse) (a := ps)
+      (R := []) (j := d.indices.length + B.ctors.length + B.length) (by simp [hxl, hMl, hPl]; omega) hpl
     simpa using this
   have hxv : (paramVars d.indices.length 0).map
-      (interp H S · (envOf (ps ++ [P] ++ ms ++ xs).reverse)) = xs := by
-    have := paramVars_interp' (H := H) (S := S) (L := []) (a := xs) (R := ms.reverse ++ [P] ++ ps.reverse)
+      (interp H S · (envOf (ps ++ Ps ++ Ms ++ xs).reverse)) = xs := by
+    have := paramVars_interp' (H := H) (S := S) (L := []) (a := xs) (R := Ms.reverse ++ Ps.reverse ++ ps.reverse)
       (j := 0) rfl hxl
     simpa using this
   rw [hpv, hxv] at hmaj
@@ -772,80 +833,112 @@ theorem elim_mem (DW : DeclWith (Valid H Sk) k d) (m : Nat) {ps ms xs : List ZFS
     · exact hA4.top v hv
   have hlen : (ps ++ xs).length = d.params.length := by
     rw [List.length_append, hpl, hxl, Decl.indices, List.length_drop]; have := DW.uniform_le; omega
-  change x ∈ₛ El (apps (S (.data k)) (ps ++ xs)) at hmaj
-  rw [apps_data hglob htop4 hlen, Family.El_dataCode, List.take_left' hpl, List.drop_left' hpl] at hmaj
-  have hx := (mem_famSet (bounded DW hA1')).1 hmaj
-  -- The motive into a proposition has proofs for values.
-  have hP0 : m = 0 → ∀ ys y z, ArgsOk H Sk ps ys d.indices → Member (semCtors H Sk d) ps ys y →
-      z ∈ₛ El (apps P (ys ++ [y])) → z = empty := by
-    intro hm0 ys y z hys hy hz
-    obtain ⟨-, hPm, -⟩ := hA2
-    simp only [List.nil_append] at hPm
+  change x ∈ₛ El (apps (S (.data k i)) (ps ++ xs)) at hmaj
+  rw [apps_data hglob hi htop4 hlen, Family.El_dataCode, List.take_left' hpl, List.drop_left' hpl] at hmaj
+  have hx := (mem_famSet (bounded BW hd hA1')).1 hmaj
+  -- Each member's motive.
+  have hmot : ∀ p dp, B[p]? = some dp → Ps.getD p empty ∈ₛ
+      El (interp H S (Decl.motive k dp p (ms.getD p 0)) (envOf ((Ps.take p).reverse ++ ps.reverse))) := by
+    intro p dp hp
+    have hpn : p < B.length := (List.getElem?_eq_some_iff.1 hp).1
+    have := ArgsOk.get H S hA2 p (by omega) (by rw [hT2]; exact hpn)
+    simp only [List.getElem_mapIdx] at this
+    rw [show B[p] = dp from (List.getElem?_eq_some_iff.1 hp).2] at this
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]
+    simpa using this
+  -- A motive into a proposition has proofs for values.
+  have hP0 : ∀ p dp, B[p]? = some dp → ms.getD p 0 = 0 → ∀ ys y z, ArgsOk H Sk ps ys dp.indices →
+      Member (semCtors H Sk B) ps (nat p :: ys) y → z ∈ₛ El (apps (Ps.getD p empty) (ys ++ [y])) →
+      z = empty := by
+    intro p dp hp hm0 ys y z hys hy hz
+    have hdp := List.mem_of_getElem? hp
+    have DWp := BW.decls dp hdp
+    have hpn : p < B.length := (List.getElem?_eq_some_iff.1 hp).1
+    have hPm := hmot p dp hp
     unfold Decl.motive at hPm
-    have hyl : ys.length = d.indices.length := hys.length
-    have h1 := apps_mem_pis H S hPm (ArgsOk.teleFit H S ((indices_congr hbelow DW).2 hys))
-    have hy' : y ∈ₛ El (interp H S (Tm.apps (.glob (.data k))
-        (paramVars d.uniform d.indices.length ++ paramVars d.indices.length 0)) (envOf (ys.reverse ++ ps.reverse))) := by
+    have hyl : ys.length = dp.indices.length := hys.length
+    have hPt : ((Ps.take p).reverse).length = p := by simp; omega
+    have hfitI : TeleFit H S ((Ps.take p).reverse ++ ps.reverse) (Decl.liftTele p 0 dp.indices) ys := by
+      have := (teleFit_liftTele H S (M := (Ps.take p).reverse) (R := ps.reverse) (Δ := dp.indices) (X := [])
+        (vs := ys)).2 (by simpa using ArgsOk.teleFit H S ((indices_congr hbelow DWp).2 hys))
+      rw [hPt] at this
+      simpa using this
+    have h1 := apps_mem_pis H S hPm hfitI
+    have hps' : ArgsOk H Sk [] ps (dp.params.take dp.uniform) := (args_iff_of_block BW hd hdp).2 hA1'
+    have hpl' : ps.length = dp.uniform := by rw [hpl, BW.uniform_eq hd hdp]
+    have hy' : y ∈ₛ El (interp H S (Tm.apps (.glob (.data k p))
+        (paramVars dp.uniform (dp.indices.length + p) ++ paramVars dp.indices.length 0))
+        (envOf (ys.reverse ++ ((Ps.take p).reverse ++ ps.reverse)))) := by
       rw [interp_apps, List.map_append]
-      have e1 := paramVars_interp' (H := H) (S := S) (L := ys.reverse) (a := ps) (R := [])
-        (j := d.indices.length) (by simp [hyl]) hpl
-      have e2 := paramVars_interp' (H := H) (S := S) (L := []) (a := ys) (R := ps.reverse) (j := 0) rfl hyl
-      simp only [List.append_nil, List.nil_append] at e1 e2
+      have e1 := paramVars_interp' (H := H) (S := S) (L := ys.reverse ++ (Ps.take p).reverse) (a := ps) (R := [])
+        (j := dp.indices.length + p) (by simp [hyl]; omega) hpl'
+      have e2 := paramVars_interp' (H := H) (S := S) (L := []) (a := ys) (R := (Ps.take p).reverse ++ ps.reverse)
+        (j := 0) rfl hyl
+      simp only [List.append_nil, List.nil_append, List.append_assoc] at e1 e2
       rw [e1, e2]
-      exact member_El H S hglob DW hA1' hys hy
+      exact member_El H S hglob BW hp hps' hys hy
     have h2 := app_mem_pi H S h1 hy'
     rw [El_sort, hm0] at h2
     rw [apps_append] at hz
     exact eq_empty H h2 hz
   -- The recursor.
-  have hlenAll : (ps ++ [P] ++ ms ++ xs ++ [x]).length =
-      d.uniform + 1 + d.ctors.length + d.indices.length + 1 := by
-    rw [List.length_append, List.length_append, List.length_append, List.length_append,
-      List.length_singleton, List.length_singleton, hpl, hml, hxl]
-  rw [hglob _ rfl]
-  simp only [meaning]
-  rw [← hlenAll, apps_curry _ _ hAll.top]
-  have e1 : (ps ++ [P] ++ ms ++ xs ++ [x]).take d.uniform = ps := by
-    simp only [List.append_assoc]; exact List.take_left' hpl
-  have e2 : ((ps ++ [P] ++ ms ++ xs ++ [x]).drop (d.uniform + 1)).take d.ctors.length = ms := by
-    have : (ps ++ [P]).length = d.uniform + 1 := by simp [hpl]
-    rw [show ps ++ [P] ++ ms ++ xs ++ [x] = (ps ++ [P]) ++ (ms ++ (xs ++ [x])) by
-        simp only [List.append_assoc],
-      List.drop_left' this, List.take_left' hml]
-  have e3 : (ps ++ [P] ++ ms ++ xs ++ [x]).getLastD empty = x := by
-    rw [List.getLastD_eq_getLast?, List.getLast?_concat]; rfl
-  rw [e1, e2, e3]
-  refine recV_mem (fun c C' fs hc' hF rs hI => ?_) hx
-  obtain ⟨C, hc, rfl⟩ := semCtors_get hc'
+  have htopAll := hAll.top
+  rw [apps_elim H S hglob hi ms htopAll hpl hPl hMl hxl]
+  have hgoal : El (apps (Ps.getD i empty) (xs ++ [x])) = El (motT (fun p => Ps.getD p empty) (nat i :: xs) x) := by
+    rw [motT_nat]
+  rw [hgoal]
+  refine recV_mem (fun q C' fs hc' hF rs hI => ?_) hx
+  obtain ⟨j, c, C, dj, hj, hc, rfl, rfl⟩ := semCtors_get hc'
+  have hdj := List.mem_of_getElem? hj
+  have DWj := BW.decls dj hdj
   have hC := List.mem_of_getElem? hc
-  have hcl : c < d.ctors.length := (List.getElem?_eq_some_iff.1 hc).1
-  have hcm : c < ms.length := by omega
+  have hq := Block.ctors_get hj hc
+  have hql : B.offset j + c < B.ctors.length := (List.getElem?_eq_some_iff.1 hq).1
+  have hqm : B.offset j + c < Ms.length := by omega
   have hfl : fs.length = C.fields.length := by simpa [sCtor] using hF.length
+  have hjn : j < B.length := (List.getElem?_eq_some_iff.1 hj).1
+  have hu : dj.uniform = d.uniform := BW.uniform_eq hd hdj
+  have hlv : dj.level = d.level := BW.level_eq hd hdj
+  have hplj : ps.length = dj.uniform := by rw [hpl, hu]
+  have hA1j : ArgsOk H Sk [] ps (dj.params.take dj.uniform) := (args_iff_of_block BW hd hdj).2 hA1'
   -- The method's type.
-  have hmeth := ArgsOk.get H S hA3 c hcm (by rw [hT3]; exact hcl)
-  simp only [List.getElem_mapIdx, List.nil_append] at hmeth
-  have eC : d.ctors[c] = C := (List.getElem?_eq_some_iff.1 hc).2
-  rw [eC] at hmeth
-  simp only [Decl.method] at hmeth
-  have eM : (ps ++ [P] ++ ms.take c).reverse = ((ms.take c).reverse ++ [P]) ++ ps.reverse := by simp
+  have hmeth := ArgsOk.get H S hA3 (B.offset j + c) hqm (by rw [hT3]; exact hql)
+  simp only [List.getElem_mapIdx] at hmeth
+  rw [show B.ctors[B.offset j + c] = (j, c, C) from (List.getElem?_eq_some_iff.1 hq).2] at hmeth
+  rw [Decl.method_congr hu.symm hlv.symm] at hmeth
+  simp only [Decl.method, List.nil_append] at hmeth
+  have eM : (ps ++ Ps ++ Ms.take (B.offset j + c)).reverse =
+      ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse) ++ ps.reverse := by simp
   rw [eM] at hmeth
-  have hMl : ((ms.take c).reverse ++ [P]).length = 1 + c := by
+  have hMlen : ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse).length = B.length + (B.offset j + c) := by
     simp [List.length_take]; omega
-  have hM : ((ms.take c).reverse ++ [P])[((ms.take c).reverse ++ [P]).length - 1]? = some P := by
-    simp
-  have hM1 : 0 < ((ms.take c).reverse ++ [P]).length := by rw [hMl]; omega
+  rw [← hMlen] at hmeth
+  have hM : ∀ p, p < B.length → ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse)[
+      ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse).length - 1 - p]? = some (Ps.getD p empty) := by
+    intro p hp
+    rw [hMlen, List.getElem?_append_right (by simp; omega), List.getElem?_reverse (by simp; omega),
+      List.getD_eq_getElem?_getD]
+    simp only [List.length_reverse, List.length_take, hPl]
+    rw [List.getElem?_eq_getElem (by omega), List.getElem?_eq_getElem (by omega)]
+    congr 2; omega
+  have hMn : B.length ≤ ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse).length := by rw [hMlen]; omega
   -- The fields' binders.
-  have hpl' : ps.length = d.uniform := hpl
-  have hF' : FieldsOk ps (Member (semCtors H Sk d) ps) (C.fields.map (sField H Sk)) [] fs := by
+  have hF' : FieldsOk ps (Member (semCtors H Sk B) ps) (C.fields.map (sField H Sk)) [] fs := by
     simpa [sCtor] using hF
-  have w := walk DW (C := C) (P := []) (done := []) (R := Member (semCtors H Sk d) ps) (Rest := [])
-    (DW.fields C hC) (by simp) rfl
-    (by simpa [zeroRec_nil] using envOk_params hA1') hpl' (by simpa [zeroRec_nil] using hF')
-  have part1 := method_fields H S hbelow DW hC hpl (M := (ms.take c).reverse ++ [P]) (Fs := C.fields)
-    (P := []) (done := []) (fs := fs) rfl rfl (by simpa [zeroRec_nil] using hF')
-    (fun i Δ ys bs y hi hbs hy => member_El H S hglob DW hA1' (w.2 i Δ ys hi bs hbs) hy)
-  have part2 := method_ihs H S hbelow DW hC m (M := (ms.take c).reverse ++ [P]) (fs := fs) hM hM1 hfl
-    hP0 hF' (fun i Δ ys hi bs hbs => by simpa using w.2 i Δ ys hi bs (by simpa using hbs))
+  have w := walk (fun d' hd' => BW.uniform_eq hdj hd') (C := C) (P := []) (done := [])
+    (R := Member (semCtors H Sk B) ps) (Rest := []) (DWj.fields C hC) (by simp) rfl
+    (by simpa [zeroRec_nil] using envOk_params hA1j) hplj (by simpa [zeroRec_nil] using hF')
+  have part1 := method_fields H S hbelow DWj hC hplj (M := (Ms.take (B.offset j + c)).reverse ++ Ps.reverse)
+    (Fs := C.fields) (P := []) (done := []) (fs := fs) rfl rfl (by simpa [zeroRec_nil] using hF')
+    (fun i' p Δ ys bs y hi' hbs hy => by
+      obtain ⟨dp, hp, hfit⟩ := w.2 i' p Δ ys hi'
+      have hdp := List.mem_of_getElem? hp
+      exact member_El H S hglob BW hp ((args_iff_of_block BW hd hdp).2 hA1') (hfit bs hbs) hy)
+  have part2 := method_ihs H S hbelow DWj hC ms (M := (Ms.take (B.offset j + c)).reverse ++ Ps.reverse)
+    (fs := fs) (Pof := fun p => Ps.getD p empty) hM hMn hfl hP0 hF'
+    (fun i' p Δ ys hi' => by
+      obtain ⟨dp, hp, hfit⟩ := w.2 i' p Δ ys hi'
+      exact ⟨dp, hp, fun bs hbs => by simpa using hfit bs (by simpa using hbs)⟩)
     (Fs := C.fields) (Q := []) (rsDone := []) rfl (by simpa [sCtor, zeroRec_nil] using hI)
   have hrl : rs.length = Decl.Ctor.recCount C := by
     have := ihsOk_length H (Sk := Sk) (Fs := C.fields) (by simpa [sCtor] using hI)
@@ -853,44 +946,23 @@ theorem elim_mem (DW : DeclWith (Valid H Sk) k d) (m : Nat) {ps ms xs : List ZFS
   have htopfs : ∀ v ∈ ps ++ fs, v ∈ₛ top H := fun v hv => by
     rcases List.mem_append.1 hv with hv | hv
     · exact hA1.top v hv
-    · exact member_fields_top DW hA1' hc' hF v hv
-  have hfit : TeleFit H S ((ms.take c).reverse ++ [P] ++ ps.reverse)
-      (Decl.methodTele k d m c C) (fs ++ rs) := by
+    · exact member_fields_top BW hd hA1' hc' hF v hv
+  have hfit : TeleFit H S ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse ++ ps.reverse)
+      (Decl.methodTele k dj ms ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse).length C) (fs ++ rs) := by
     unfold Decl.methodTele Decl.fieldTele
     refine TeleFit.append H S ?_ ?_ ?_
     · rw [Decl.liftTele_length, Ctor.tele, fieldsTele_length, hfl]
-    · rw [← hMl]; simpa [Ctor.tele] using part1
-    · rw [← hMl, ← hfl]; simpa using part2
+    · simpa [Ctor.tele] using part1
+    · rw [← hfl]; simpa using part2
   have := apps_mem_pis H S hmeth hfit
-  rw [show (fs ++ rs).reverse ++ ((ms.take c).reverse ++ [P] ++ ps.reverse) =
-      rs.reverse ++ fs.reverse ++ ((ms.take c).reverse ++ [P]) ++ ps.reverse by simp,
-    method_result H S hglob hbelow DW hc hM hMl hpl hfl hrl htopfs] at this
-  rw [List.getElem?_eq_getElem hcm]
+  have hMj : ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse)[
+      ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse).length - 1 - j]? = some (Ps.getD j empty) := hM j hjn
+  rw [show (fs ++ rs).reverse ++ ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse ++ ps.reverse) =
+      rs.reverse ++ fs.reverse ++ ((Ms.take (B.offset j + c)).reverse ++ Ps.reverse) ++ ps.reverse by simp,
+    method_result H S hglob hbelow DWj hj hc hMj (by omega) hplj hfl hrl htopfs] at this
+  rw [List.getElem?_eq_getElem hqm]
+  simp only [resultOf, sCtor, zeroed_sField, motT_nat, Option.getD_some]
   exact this
-
-omit hbelow in
-/-- The recursor, applied to all its arguments. -/
-theorem apps_elim (m : Nat) {ps ms xs : List ZFSet.{u}} {P x : ZFSet.{u}}
-    (htop : ∀ v ∈ ps ++ [P] ++ ms ++ xs ++ [x], v ∈ₛ top H) (hpl : ps.length = d.uniform)
-    (hml : ms.length = d.ctors.length) (hxl : xs.length = d.indices.length) :
-    apps (S (.elim k m)) (ps ++ [P] ++ ms ++ xs ++ [x]) = recV (semCtors H Sk d) ps ms m x := by
-  have hlenAll : (ps ++ [P] ++ ms ++ xs ++ [x]).length =
-      d.uniform + 1 + d.ctors.length + d.indices.length + 1 := by
-    rw [List.length_append, List.length_append, List.length_append, List.length_append,
-      List.length_singleton, List.length_singleton, hpl, hml, hxl]
-  rw [hglob _ rfl]
-  simp only [meaning]
-  rw [← hlenAll, apps_curry _ _ htop]
-  have e1 : (ps ++ [P] ++ ms ++ xs ++ [x]).take d.uniform = ps := by
-    simp only [List.append_assoc]; exact List.take_left' hpl
-  have e2 : ((ps ++ [P] ++ ms ++ xs ++ [x]).drop (d.uniform + 1)).take d.ctors.length = ms := by
-    have : (ps ++ [P]).length = d.uniform + 1 := by simp [hpl]
-    rw [show ps ++ [P] ++ ms ++ xs ++ [x] = (ps ++ [P]) ++ (ms ++ (xs ++ [x])) by
-        simp only [List.append_assoc],
-      List.drop_left' this, List.take_left' hml]
-  have e3 : (ps ++ [P] ++ ms ++ xs ++ [x]).getLastD empty = x := by
-    rw [List.getLastD_eq_getLast?, List.getLast?_concat]; rfl
-  rw [e1, e2, e3]
 
 omit hglob hbelow in
 theorem interp_getD (ts : List Tm) (c : Nat) (ρ : Nat → ZFSet.{u}) :
@@ -899,22 +971,25 @@ theorem interp_getD (ts : List Tm) (c : Nat) (ρ : Nat → ZFSet.{u}) :
   cases ts[c]? <;> rfl
 
 /-- The induction hypotheses Data-Iota passes are the recursor's results. -/
-theorem interp_ihArgs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.ctors) (m : Nat)
-    {ps ms fs : List Tm} {P : Tm} {ρ : Nat → ZFSet.{u}}
-    (hpl : ps.length = d.uniform) (hml : ms.length = d.ctors.length) (hfl : fs.length = C.fields.length)
+theorem interp_ihArgs (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors)
+    (ms : List Nat) {ps Ps Ms fs : List Tm} {ρ : Nat → ZFSet.{u}}
+    (hpl : ps.length = d.uniform) (hPl : Ps.length = B.length) (hMl : Ms.length = B.ctors.length)
+    (hfl : fs.length = C.fields.length)
     (hps : ArgsOk H Sk [] (ps.map (interp H S · ρ)) (d.params.take d.uniform))
-    (htop : ∀ v ∈ (ps ++ [P] ++ ms ++ fs).map (interp H S · ρ), v ∈ₛ top H)
-    (hmem : FieldsOk (ps.map (interp H S · ρ)) (Member (semCtors H Sk d) (ps.map (interp H S · ρ)))
+    (htop : ∀ v ∈ (ps ++ Ps ++ Ms ++ fs).map (interp H S · ρ), v ∈ₛ top H)
+    (hmem : FieldsOk (ps.map (interp H S · ρ)) (Member (semCtors H Sk B) (ps.map (interp H S · ρ)))
       (C.fields.map (sField H Sk)) [] (fs.map (interp H S · ρ)))
-    (hfit : ∀ (i : Nat) (Δ : List (Tm × Nat)) (ys : List Tm), C.fields[i]? = some (Field.recur Δ ys) →
-      ∀ bs, BranchFit (semTele H Sk Δ) ((zeroRec C.fields ((fs.map (interp H S · ρ)).take i)).reverse ++
+    (hfit : ∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm), C.fields[i]? = some (Field.recur p Δ ys) →
+      ∃ dp, B[p]? = some dp ∧ ∀ bs,
+      BranchFit (semTele H Sk Δ) ((zeroRec C.fields ((fs.map (interp H S · ρ)).take i)).reverse ++
         (ps.map (interp H S · ρ)).reverse) bs →
       ArgsOk H Sk (ps.map (interp H S · ρ))
         (ys.map (interp H Sk · (envOf (bs.reverse ++ (zeroRec C.fields ((fs.map (interp H S · ρ)).take i)).reverse ++
-          (ps.map (interp H S · ρ)).reverse)))) d.indices) :
+          (ps.map (interp H S · ρ)).reverse)))) dp.indices) :
     {Fs Q : List Field} → C.fields = Q ++ Fs →
-    (Decl.ihArgs k m ps P ms fs Fs Q.length).map (interp H S · ρ) =
-      ihs (ps.map (interp H S · ρ)) m (recV (semCtors H Sk d) (ps.map (interp H S · ρ)) (ms.map (interp H S · ρ)) m)
+    (Decl.ihArgs k ms ps Ps Ms fs Fs Q.length).map (interp H S · ρ) =
+      ihs (ps.map (interp H S · ρ)) (fun p => ms.getD p 0)
+        (recV (semCtors H Sk B) (ps.map (interp H S · ρ)) (Ms.map (interp H S · ρ)) (fun p => ms.getD p 0))
         (Fs.map (sField H Sk)) (zeroRec C.fields ((fs.map (interp H S · ρ)).take Q.length)).reverse
         ((fs.map (interp H S · ρ)).drop Q.length)
   | [], Q, hQ => by
@@ -937,20 +1012,21 @@ theorem interp_ihArgs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.
     rw [hdrop]
     cases F with
     | plain A l =>
-      have := interp_ihArgs DW hC m hpl hml hfl hps htop hmem hfit (Fs := Fs) (Q := Q ++ [.plain A l])
+      have := interp_ihArgs BW hd hC ms hpl hPl hMl hfl hps htop hmem hfit (Fs := Fs) (Q := Q ++ [.plain A l])
         (by simp [hQ])
       simp only [List.length_append, List.length_singleton] at this
       rw [hzt] at this
       simpa [Decl.ihArgs, ihs, sField, fieldVal] using this
-    | recur Δ ys =>
-      have := interp_ihArgs DW hC m hpl hml hfl hps htop hmem hfit (Fs := Fs) (Q := Q ++ [.recur Δ ys])
+    | recur p Δ ys =>
+      have := interp_ihArgs BW hd hC ms hpl hPl hMl hfl hps htop hmem hfit (Fs := Fs) (Q := Q ++ [.recur p Δ ys])
         (by simp [hQ])
       simp only [List.length_append, List.length_singleton] at this
       rw [hzt] at this
       simp only [Decl.ihArgs, List.map_cons, sField, ihs, List.cons.injEq]
       refine ⟨?_, by simpa [fieldVal] using this⟩
-      have hsc : (∀ p ∈ Δ, p.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
-        (DW.inScope.2 C hC).2 (.recur Δ ys) (List.mem_of_getElem? hget)
+      have DW := BW.decls d hd
+      have hsc : (∀ q ∈ Δ, q.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
+        (DW.inScope.2 C hC).2 (.recur p Δ ys) (List.mem_of_getElem? hget)
       have hQc : Q.length ≤ C.fields.length := by rw [hQ]; simp
       have hQl : ((fs.map (interp H S · ρ)).take Q.length).length = Q.length := by simp; omega
       have hts : ((ps ++ fs.take Q.length).map (interp H S · ρ)).reverse =
@@ -958,6 +1034,8 @@ theorem interp_ihArgs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.
         simp [List.map_take]
       have hx : interp H S (fs.getD Q.length .irr) ρ = interp H S fs[Q.length] ρ := by
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt]; rfl
+      obtain ⟨dp, hp, hfp⟩ := hfit Q.length p Δ ys hget
+      have hdp := List.mem_of_getElem? hp
       unfold ihVal
       split
       next hm =>
@@ -969,7 +1047,7 @@ theorem interp_ihArgs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.
             have := interp_unused (H := H) (S := Sk) (DW.unused C hC) hQc (mem_termsAt_branch hget hj) hQl bsR
               (ps.map (interp H S · ρ)).reverse (by omega)
             simpa only [List.append_assoc] using this) [] rfl
-        have hl := interp_lams H S (Tm.apps (.glob (.elim k m)) ((ps ++ [P] ++ ms).map (shiftN Δ.length) ++
+        have hl := interp_lams H S (Tm.apps (.glob (.elim k p ms)) ((ps ++ Ps ++ Ms).map (shiftN Δ.length) ++
             ys.map (substLUnder Δ.length (ps ++ fs.take Q.length)) ++
             [Tm.apps (shiftN Δ.length (fs.getD Q.length .irr)) (paramVars Δ.length 0)])) ρ
           (substTele (ps ++ fs.take Q.length) 0 Δ) []
@@ -979,8 +1057,8 @@ theorem interp_ihArgs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.
         have hbl : bs.length = Δ.length := by have := hbs.length; simpa [semTele] using this
         simp only [List.append_nil]
         rw [interp_apps, List.map_append, List.map_append, List.map_cons, List.map_nil, interp_apps]
-        have e1 : ((ps ++ [P] ++ ms).map (shiftN Δ.length)).map (interp H S · (consL bs.reverse ρ)) =
-            (ps ++ [P] ++ ms).map (interp H S · ρ) := by
+        have e1 : ((ps ++ Ps ++ Ms).map (shiftN Δ.length)).map (interp H S · (consL bs.reverse ρ)) =
+            (ps ++ Ps ++ Ms).map (interp H S · ρ) := by
           rw [List.map_map]
           refine List.map_congr_left fun t _ => ?_
           simp only [Function.comp]
@@ -1003,18 +1081,19 @@ theorem interp_ihArgs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.
         have e4 : (paramVars Δ.length 0).map (interp H S · (consL bs.reverse ρ)) = bs := by
           rw [← hbl, ← List.length_reverse, paramVars_consL, List.reverse_reverse]
         rw [e1, e2, e3, e4]
-        show apps (S (.elim k m)) _ = _
-        have hf := hfit Q.length Δ ys hget bs hbs
-        obtain ⟨x', hx'get, hxf⟩ := hmem.recAt Q.length (semTele H Sk Δ)
-          (fun env => ys.map (interp H Sk · (envOf env))) (by simp [hget, sField])
+        show apps (S (.elim k p ms)) _ = _
+        have hf := hfp bs hbs
+        obtain ⟨x', hx'get, hxf⟩ := hmem.recAt Q.length p (semTele H Sk Δ)
+          (fun env => nat p :: ys.map (interp H Sk · (envOf env))) (by simp [hget, sField])
         rw [List.getElem?_map, List.getElem?_eq_getElem hlt, Option.map_some, Option.some.injEq] at hx'get
         subst hx'get
         rw [zeroed_sField] at hxf
         simp only [List.append_nil] at hxf
         have hleafm := hxf.leaf hbs
-        simp only [List.map_append, List.map_cons, List.map_nil]
-        refine apps_elim H S hglob m (ps := ps.map (interp H S · ρ)) (P := interp H S P ρ)
-          (ms := ms.map (interp H S · ρ)) ?_ (by simp [hpl]) (by simp [hml]) hf.length
+        simp only [List.map_append]
+        refine apps_elim H S hglob hp ms (ps := ps.map (interp H S · ρ)) (Ps := Ps.map (interp H S · ρ))
+          (Ms := Ms.map (interp H S · ρ)) ?_ (by simp [hpl, BW.uniform_eq hd hdp]) (by simp [hPl])
+          (by simp [hMl]) hf.length
         intro v hv
         simp only [List.mem_append, List.mem_singleton] at hv
         rcases hv with ((((hv | hv) | hv) | hv) | hv)
@@ -1023,7 +1102,7 @@ theorem interp_ihArgs (DW : DeclWith (Valid H Sk) k d) {C : Ctor} (hC : C ∈ d.
         · exact htop v (by simp_all)
         · exact hf.top v hv
         · subst hv
-          exact member_top DW hps hleafm
+          exact member_top BW hd hps hleafm
       next hm =>
         rw [ite_eq_right (fun h => hm (h.imp_left (semTele_eq_nil (H := H) (S := Sk)).1))]
         rfl
@@ -1032,32 +1111,33 @@ end Method
 
 /-! ## Inductive types in the signature -/
 
-theorem interp_data {sig : Sig} (hG : Good H sig) {k : Nat} {d : Decl} (hk : sig[k]? = some d)
-    {as : List Tm} {ρ : Nat → ZFSet.{u}}
+theorem interp_data {sig : Sig} (hG : Good H sig) {k i : Nat} {B : Block} {d : Decl} (hk : sig[k]? = some B)
+    (hi : B[i]? = some d) {as : List Tm} {ρ : Nat → ZFSet.{u}}
     (has : ArgsOk H (semSig H sig) [] (as.map (interp H (semSig H sig) · ρ)) d.params) :
-    interp H (semSig H sig) (Tm.apps (.glob (.data k)) as) ρ =
-      dataCode (semCtors H (semSig H (sig.take k)) d) ((as.map (interp H (semSig H sig) · ρ)).take d.uniform) k
-        ((as.map (interp H (semSig H sig) · ρ)).drop d.uniform) := by
+    interp H (semSig H sig) (Tm.apps (.glob (.data k i)) as) ρ =
+      dataCode (semCtors H (semSig H (sig.take k)) B) ((as.map (interp H (semSig H sig) · ρ)).take d.uniform) k i
+        (nat i :: (as.map (interp H (semSig H sig) · ρ)).drop d.uniform) := by
   obtain ⟨_, hglob, _⟩ := declAt H hG hk
   rw [interp_apps]
-  exact apps_data hglob has.top has.length
+  exact apps_data hglob hi has.top has.length
 
-theorem interp_ctorApp {sig : Sig} (hG : Good H sig) {k c : Nat} {d : Decl} {C : Ctor}
-    (hk : sig[k]? = some d) (hc : d.ctors[c]? = some C) {ps fs : List Tm} {ρ : Nat → ZFSet.{u}}
+theorem interp_ctorApp {sig : Sig} (hG : Good H sig) {k i c : Nat} {B : Block} {d : Decl} {C : Ctor}
+    (hk : sig[k]? = some B) (hi : B[i]? = some d) (hc : d.ctors[c]? = some C) {ps fs : List Tm}
+    {ρ : Nat → ZFSet.{u}}
     (hps : ArgsOk H (semSig H sig) [] (ps.map (interp H (semSig H sig) · ρ)) (d.params.take d.uniform))
     (hfs : ArgsOk H (semSig H sig) (ps.map (interp H (semSig H sig) · ρ))
       (fs.map (interp H (semSig H sig) · ρ)) (C.tele k d)) :
-    interp H (semSig H sig) (Tm.apps (.glob (.ctor k c)) (ps ++ fs)) ρ =
-      val c (fs.map (interp H (semSig H sig) · ρ)) := by
-  obtain ⟨DW, hglob, _⟩ := declAt H hG hk
+    interp H (semSig H sig) (Tm.apps (.glob (.ctor k i c)) (ps ++ fs)) ρ =
+      val (B.offset i + c) (fs.map (interp H (semSig H sig) · ρ)) := by
+  obtain ⟨BW, hglob, _⟩ := declAt H hG hk
+  have DW := BW.decls d (List.mem_of_getElem? hi)
   rw [interp_apps, List.map_append]
-  refine apps_ctor hglob hc (fun v hv => ?_) ?_ ?_
+  refine apps_ctor hglob hi hc (fun v hv => ?_) ?_ ?_
   · rcases List.mem_append.1 hv with hv | hv
     · exact hps.top v hv
     · exact hfs.top v hv
   · rw [hps.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
   · rw [hfs.length, Ctor.tele, fieldsTele_length]
-
 /-- Casting fields is the identity in the model. -/
 theorem interp_castFields (k : Nat) (d : Decl) (ps ps' fs : List Tm) (ρ : Nat → ZFSet.{u}) :
     (Fs : List Field) → (j : Nat) → (done : List Tm) → j + Fs.length ≤ fs.length →
@@ -1684,96 +1764,106 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
     have hs := ihs ρ hρ
     rw [List.map_append] at hs
     exact ⟨hA, ht, hs⟩
-  | @dataForm Γ as k d hk _ ihas =>
+  | @dataForm Γ as k i B d hk hi _ ihas =>
     intro ρ hρ
     subst hS
-    obtain ⟨DW, hglob, hbelow⟩ := declAt H hG hk
+    obtain ⟨BW, hglob, hbelow⟩ := declAt H hG hk
+    have hd := List.mem_of_getElem? hi
+    have DW := BW.decls d hd
     have has := ihas ρ hρ
     simp only [List.map_nil] at has
     rw [interp_apps, El_sort]
-    show apps (semSig H sig (.data k)) _ ∈ₛ _
-    rw [apps_data hglob has.top (by rw [has.length])]
+    show apps (semSig H sig (.data k i)) _ ∈ₛ _
+    rw [apps_data hglob hi has.top (by rw [has.length])]
     have ha := (ArgsOk.split H _ d.uniform has).1
-    exact dataCode_mem DW ((params_congr hbelow DW).1 ha) _
-  | @ctor Γ ps fs k c d C hk hc _ _ ihps ihfs =>
+    exact dataCode_mem BW hd ((params_congr hbelow DW).1 ha) _ _
+  | @ctor Γ ps fs k i c B d C hk hi hc _ _ ihps ihfs =>
     intro ρ hρ
     subst hS
-    obtain ⟨DW, hglob, hbelow⟩ := declAt H hG hk
+    obtain ⟨BW, hglob, hbelow⟩ := declAt H hG hk
+    have hd := List.mem_of_getElem? hi
+    have DW := BW.decls d hd
     have hC := List.mem_of_getElem? hc
     have hps := ihps ρ hρ
     simp only [List.map_nil] at hps
     have hfs := ihfs ρ hρ
-    obtain ⟨hF, hR⟩ := ctorFacts hglob hbelow DW hC hps hfs
+    obtain ⟨hF, hR⟩ := ctorFacts hglob hbelow BW hi hC hps hfs
     have hpl : (ps.map (interp H (semSig H sig) · ρ)).length = d.uniform := by
       rw [hps.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
     have hfl : (fs.map (interp H (semSig H sig) · ρ)).length = C.fields.length := by
       rw [hfs.length, Ctor.tele, fieldsTele_length]
     rw [interp_apps, interp_apps, List.map_append, List.map_append]
-    show apps (semSig H sig (.ctor k c)) _ ∈ₛ El (apps (semSig H sig (.data k)) _)
+    show apps (semSig H sig (.ctor k i c)) _ ∈ₛ El (apps (semSig H sig (.data k i)) _)
     have htop : ∀ v ∈ ps.map (interp H (semSig H sig) · ρ) ++ fs.map (interp H (semSig H sig) · ρ),
         v ∈ₛ top H := fun v hv => by
       rcases List.mem_append.1 hv with hv | hv
       · exact hps.top v hv
       · exact hfs.top v hv
-    rw [apps_ctor hglob hc htop hpl hfl]
+    rw [apps_ctor hglob hi hc htop hpl hfl]
     have hres : (C.result.map (Tm.substL (ps ++ fs))).map (interp H (semSig H sig) · ρ) =
-        resultOf (ps.map (interp H (semSig H sig) · ρ)) (sCtor H (semSig H (sig.take k)) C)
-          (fs.map (interp H (semSig H sig) · ρ)) := by
-      simp only [List.map_map, resultOf, sCtor, zeroed_sField]
+        C.result.map (interp H (semSig H (sig.take k)) · (envOf ((zeroRec C.fields
+          (fs.map (interp H (semSig H sig) · ρ))).reverse ++ (ps.map (interp H (semSig H sig) · ρ)).reverse))) := by
+      simp only [List.map_map]
       apply List.map_congr_left
       intro y hy
       simp only [Function.comp, interp_substL, List.map_append, List.reverse_append]
       rw [interp_decl hbelow ((DW.inScope.2 C hC).1 y hy)]
       exact interp_unused₀ (DW.unused C hC) (Nat.le_refl _) (by simp [Ctor.termsAt, hy]) hfl _
     rw [hres]
-    have htop' : ∀ v ∈ ps.map (interp H (semSig H sig) · ρ) ++ resultOf (ps.map (interp H (semSig H sig) · ρ))
-        (sCtor H (semSig H (sig.take k)) C) (fs.map (interp H (semSig H sig) · ρ)),
-        v ∈ₛ top H := fun v hv => by
+    have htop' : ∀ v ∈ ps.map (interp H (semSig H sig) · ρ) ++ C.result.map (interp H (semSig H (sig.take k)) ·
+        (envOf ((zeroRec C.fields (fs.map (interp H (semSig H sig) · ρ))).reverse ++
+          (ps.map (interp H (semSig H sig) · ρ)).reverse))), v ∈ₛ top H := fun v hv => by
       rcases List.mem_append.1 hv with hv | hv
       · exact hps.top v hv
       · exact hR.top v hv
-    have hlen : (ps.map (interp H (semSig H sig) · ρ) ++ resultOf (ps.map (interp H (semSig H sig) · ρ))
-        (sCtor H (semSig H (sig.take k)) C) (fs.map (interp H (semSig H sig) · ρ))).length = d.params.length := by
+    have hlen : (ps.map (interp H (semSig H sig) · ρ) ++ C.result.map (interp H (semSig H (sig.take k)) ·
+        (envOf ((zeroRec C.fields (fs.map (interp H (semSig H sig) · ρ))).reverse ++
+          (ps.map (interp H (semSig H sig) · ρ)).reverse)))).length = d.params.length := by
       rw [List.length_append, hpl, hR.length, Decl.indices, List.length_drop]
       have := DW.uniform_le
       omega
-    rw [apps_data hglob htop' hlen, Family.El_dataCode, List.take_left' hpl, List.drop_left' hpl]
-    refine (mem_famSet (bounded DW ((params_congr hbelow DW).1 hps))).2 (Member.intro ?_ hF)
-    simp [semCtors, hc]
-  | @elim Γ ps P ms xs x k m d hk hpl hml _ ihA =>
+    rw [apps_data hglob hi htop' hlen, Family.El_dataCode, List.take_left' hpl, List.drop_left' hpl]
+    refine (mem_famSet (bounded BW hd ((params_congr hbelow DW).1 hps))).2 ?_
+    have := Member.intro (semCtors_at (H := H) (S := semSig H (sig.take k)) hi hc) hF
+    simpa [resultOf, sCtor, zeroed_sField] using this
+  | @elim Γ ps Ps Ms xs x k i ms B d hk hi hpl hPl hMl _ _ ihA =>
     intro ρ hρ
     subst hS
-    obtain ⟨DW, hglob, hbelow⟩ := declAt H hG hk
+    obtain ⟨BW, hglob, hbelow⟩ := declAt H hG hk
     have hA := ihA ρ hρ
     simp only [List.map_nil, List.map_append, List.map_cons] at hA
-    rw [interp_apps, interp_apps]
+    rw [interp_apps, interp_apps, interp_getD]
     simp only [List.map_append, List.map_cons, List.map_nil]
-    exact elim_mem H _ hglob hbelow DW m (by simpa using hpl) (by simpa using hml) hA
-  | @iota Γ ps P ms xs fs k m c d C hk hc hpl hml _ _ ihfs ihA =>
+    exact elim_mem H _ hglob hbelow BW hi ms (by simpa using hpl) (by simpa using hPl) (by simpa using hMl) hA
+  | @iota Γ ps Ps Ms xs fs k i c ms B d C hk hi hc hpl hPl hMl _ _ _ ihfs ihA =>
     intro ρ hρ
     subst hS
-    obtain ⟨DW, hglob, hbelow⟩ := declAt H hG hk
+    obtain ⟨BW, hglob, hbelow⟩ := declAt H hG hk
+    have hd := List.mem_of_getElem? hi
+    have DW := BW.decls d hd
     have hC := List.mem_of_getElem? hc
     have hA := ihA ρ hρ
     simp only [List.map_nil, List.map_append, List.map_cons] at hA
     have hfs := ihfs ρ hρ
-    simp only [Decl.elimTele] at hA
+    simp only [Block.elimTele] at hA
     have hT1 : (d.params.take d.uniform).length = d.uniform := by
       rw [List.length_take]; exact Nat.min_eq_left DW.uniform_le
     have hpl' : (ps.map (interp H (semSig H sig) · ρ)).length = d.uniform := by simpa using hpl
-    have hml' : (ms.map (interp H (semSig H sig) · ρ)).length = d.ctors.length := by simpa using hml
+    have hPl' : (Ps.map (interp H (semSig H sig) · ρ)).length = B.length := by simpa using hPl
+    have hMl' : (Ms.map (interp H (semSig H sig) · ρ)).length = B.ctors.length := by simpa using hMl
     have hxl : (xs.map (interp H (semSig H sig) · ρ)).length = d.indices.length := by
       have := hA.length
-      simp only [List.length_append, List.length_singleton, hT1, List.length_mapIdx, hpl', hml'] at this
+      simp only [List.length_append, List.length_singleton, hT1, List.length_mapIdx, hpl', hPl', hMl'] at this
       omega
     have hA1 : ArgsOk H (semSig H sig) [] (ps.map (interp H (semSig H sig) · ρ))
         (d.params.take d.uniform) := by
       have := (ArgsOk.split H _ d.uniform hA).1
       simp only [List.append_assoc] at this
       rwa [List.take_left' hpl', List.take_left' hT1] at this
-    obtain ⟨hF, -⟩ := ctorFacts hglob hbelow DW hC hA1 hfs
+    obtain ⟨hF, -⟩ := ctorFacts hglob hbelow BW hi hC hA1 hfs
     have hA1' := (params_congr hbelow DW).1 hA1
-    have w := walk DW (C := C) (P := []) (done := []) (R := Member (semCtors H (semSig H (sig.take k)) d) _)
+    have w := walk (fun d' hd' => BW.uniform_eq hd hd') (C := C) (P := []) (done := [])
+      (R := Member (semCtors H (semSig H (sig.take k)) B) _)
       (Rest := []) (DW.fields C hC) (by simp) rfl (by simpa [zeroRec_nil] using envOk_params hA1') hpl'
       (by simpa [sCtor, zeroRec_nil] using hF)
     have hfl : (fs.map (interp H (semSig H sig) · ρ)).length = C.fields.length := by
@@ -1783,49 +1873,57 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
       rcases List.mem_append.1 hv with hv | hv
       · exact hA1.top v hv
       · exact hfs.top v hv
-    have hcv : interp H (semSig H sig) (Tm.apps (.glob (.ctor k c)) (ps ++ fs)) ρ =
-        val c (fs.map (interp H (semSig H sig) · ρ)) := by
+    have hcv : interp H (semSig H sig) (Tm.apps (.glob (.ctor k i c)) (ps ++ fs)) ρ =
+        val (B.offset i + c) (fs.map (interp H (semSig H sig) · ρ)) := by
       rw [interp_apps, List.map_append]
-      exact apps_ctor hglob hc htopc hpl' hfl
+      exact apps_ctor hglob hi hc htopc hpl' hfl
     rw [interp_apps]
     simp only [List.map_append, List.map_cons, List.map_nil] at hA ⊢
     rw [hcv] at hA ⊢
-    show apps (semSig H sig (.elim k m)) _ = interp H (semSig H sig) (Tm.apps (ms.getD c .irr) _) ρ
-    rw [apps_elim H _ hglob m hA.top hpl' hml' hxl, recV_val (by simp [semCtors, hc]) hF,
+    show apps (semSig H sig (.elim k i ms)) _ = interp H (semSig H sig) (Tm.apps (Ms.getD (B.offset i + c) .irr) _) ρ
+    rw [apps_elim H _ hglob hi ms hA.top hpl' hPl' hMl' hxl,
+      recV_val (semCtors_at (H := H) (S := semSig H (sig.take k)) hi hc) (by simpa [sCtor] using hF),
       interp_apps, List.map_append, interp_getD]
     congr 2
-    have := interp_ihArgs H _ hglob hbelow DW hC m (ρ := ρ) (P := P) (ms := ms) hpl hml (by simpa using hfl) hA1'
+    have := interp_ihArgs H _ hglob hbelow BW hd hC ms (ρ := ρ) (Ps := Ps) (Ms := Ms) hpl hPl hMl
+      (by simpa using hfl) hA1'
       (fun v hv => by
-        simp only [List.map_append, List.map_cons, List.map_nil, List.mem_append, List.mem_singleton] at hv
+        simp only [List.map_append, List.mem_append] at hv
         rcases hv with ((hv | hv) | hv) | hv
         · exact hA1.top v hv
         · exact hA.top v (by simp [hv])
         · exact hA.top v (by simp [hv])
         · exact hfs.top v hv)
-      (by simpa [sCtor] using hF) (fun i Δ ys hi bs hbs => by simpa using w.2 i Δ ys hi bs (by simpa using hbs))
+      (by simpa [sCtor] using hF)
+      (fun i' p Δ ys hi' => by
+        obtain ⟨dp, hp, hfit⟩ := w.2 i' p Δ ys hi'
+        exact ⟨dp, hp, fun bs hbs => by simpa using hfit bs (by simpa using hbs)⟩)
       (Fs := C.fields) (Q := []) rfl
     simp only [List.length_nil, List.drop_zero, List.take_zero, zeroRec_nil, List.reverse_nil] at this
+    simp only [sCtor]
     exact this.symm
-  | eqUnivData _ _ _ =>
+  | eqUnivData _ _ _ _ _ =>
     intro ρ _
     show propCode _ = propCode True
     exact propCode_congr ⟨fun _ => trivial, fun _ => rfl⟩
-  | @eqDataNeq Γ as as' k k' l d d' hk hk' hne _ _ ihas ihas' =>
+  | @eqDataNeq Γ as as' k i k' i' l B B' d d' hk hi hk' hi' hne _ _ ihas ihas' =>
     intro ρ hρ
     subst hS
     show propCode (interp H (semSig H sig) (Tm.apps _ as) ρ = interp H (semSig H sig) (Tm.apps _ as') ρ) = propCode False
     have ha := ihas ρ hρ
     have ha' := ihas' ρ hρ
     simp only [List.map_nil] at ha ha'
-    rw [interp_data H hG hk ha, interp_data H hG hk' ha']
-    exact propCode_congr ⟨fun e => hne (nat_inj (pair_inj (pair_inj (pair_inj e).1).2).1), False.elim⟩
-  | @eqDataHead Γ as Y h k l d hk _ hY ihas =>
+    rw [interp_data H hG hk hi ha, interp_data H hG hk' hi' ha']
+    refine propCode_congr ⟨fun e => ?_, False.elim⟩
+    obtain ⟨e1, e2⟩ := pair_inj (pair_inj (pair_inj (pair_inj e).1).2).1
+    exact hne (by rw [nat_inj e1, nat_inj e2])
+  | @eqDataHead Γ as Y h k i l B d hk hi _ hY ihas =>
     intro ρ hρ
     subst hS
     show propCode (interp H (semSig H sig) (Tm.apps _ as) ρ = interp H (semSig H sig) Y ρ) = propCode False
     have ha := ihas ρ hρ
     simp only [List.map_nil] at ha
-    rw [interp_data H hG hk ha]
+    rw [interp_data H hG hk hi ha]
     refine propCode_congr ⟨fun e => ?_, False.elim⟩
     have ht := congrArg tag e
     rw [Family.tag_dataCode] at ht
@@ -1833,13 +1931,13 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
       rw [← hd_interp H (semSig H sig) hY ρ, hd, fst_pair]
     rw [hy] at ht
     cases h <;> simp only [enc, fst_pair] at ht <;> exact absurd (nat_inj ht) (by omega)
-  | @eqHeadData Γ as Y h k l d hk _ hY ihas =>
+  | @eqHeadData Γ as Y h k i l B d hk hi _ hY ihas =>
     intro ρ hρ
     subst hS
     show propCode (interp H (semSig H sig) Y ρ = interp H (semSig H sig) (Tm.apps _ as) ρ) = propCode False
     have ha := ihas ρ hρ
     simp only [List.map_nil] at ha
-    rw [interp_data H hG hk ha]
+    rw [interp_data H hG hk hi ha]
     refine propCode_congr ⟨fun e => ?_, False.elim⟩
     have ht := congrArg tag e.symm
     rw [Family.tag_dataCode] at ht
@@ -1847,7 +1945,7 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
       rw [← hd_interp H (semSig H sig) hY ρ, hd, fst_pair]
     rw [hy] at ht
     cases h <;> simp only [enc, fst_pair] at ht <;> exact absurd (nat_inj ht) (by omega)
-  | @eqCtorNeq Γ ps fs ps' fs' as k c c' d C C' hk hne hc hc' _ _ _ _ ihps ihfs ihps' ihfs' =>
+  | @eqCtorNeq Γ ps fs ps' fs' as k i c c' B d C C' hk hi hne hc hc' _ _ _ _ ihps ihfs ihps' ihfs' =>
     intro ρ hρ
     subst hS
     show propCode (interp H (semSig H sig) (Tm.apps _ (ps ++ fs)) ρ = interp H (semSig H sig) (Tm.apps _ (ps' ++ fs')) ρ) =
@@ -1855,12 +1953,13 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
     have hps := ihps ρ hρ
     have hps' := ihps' ρ hρ
     simp only [List.map_nil] at hps hps'
-    rw [interp_ctorApp H hG hk hc hps (ihfs ρ hρ), interp_ctorApp H hG hk hc' hps' (ihfs' ρ hρ)]
-    exact propCode_congr ⟨fun e => hne (val_inj e).1, False.elim⟩
-  | @castCtor Γ ps fs as as' e k c d C hk hc _ _ _ _ ihps ihfs ihas' _ =>
+    rw [interp_ctorApp H hG hk hi hc hps (ihfs ρ hρ), interp_ctorApp H hG hk hi hc' hps' (ihfs' ρ hρ)]
+    exact propCode_congr ⟨fun e => hne (by have := (val_inj e).1; omega), False.elim⟩
+  | @castCtor Γ ps fs as as' e k i c B d C hk hi hc _ _ _ _ ihps ihfs ihas' _ =>
     intro ρ hρ
     subst hS
-    obtain ⟨DW, -, -⟩ := declAt H hG hk
+    obtain ⟨BW, hglob, _⟩ := declAt H hG hk
+    have DW := BW.decls d (List.mem_of_getElem? hi)
     have hps := ihps ρ hρ
     have ha' := ihas' ρ hρ
     have hfs := ihfs ρ hρ
@@ -1871,15 +1970,14 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
     have ecf := interp_castFields H (semSig H sig) k d ps (as'.take d.uniform) fs ρ C.fields 0 []
       (by omega)
     simp only [List.map_nil, List.nil_append, List.drop_zero, ← hfl, List.take_length] at ecf
-    obtain ⟨_, hglob, _⟩ := declAt H hG hk
-    rw [interp_ctorApp H hG hk hc hps hfs, interp_apps, List.map_append, ecf]
+    rw [interp_ctorApp H hG hk hi hc hps hfs, interp_apps, List.map_append, ecf]
     have ha'u := (ArgsOk.split H _ d.uniform ha').1
-    refine (apps_ctor hglob hc (fun v hv => ?_) ?_ (by simpa using hfl)).symm
+    refine (apps_ctor hglob hi hc (fun v hv => ?_) ?_ (by simpa using hfl)).symm
     · rcases List.mem_append.1 hv with hv | hv
       · rw [List.map_take] at hv; exact ha'u.top v hv
       · exact hfs.top v hv
     · rw [List.map_take, ha'u.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
-  | @eqCtor Γ ps fs ps' fs' as k c d C hk hc _ _ _ _ ihps ihfs ihps' ihfs' =>
+  | @eqCtor Γ ps fs ps' fs' as k i c B d C hk hi hc _ _ _ _ ihps ihfs ihps' ihfs' =>
     intro ρ hρ
     subst hS
     show propCode (interp H (semSig H sig) (Tm.apps _ (ps ++ fs)) ρ =
@@ -1889,7 +1987,7 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
     have hfs := ihfs ρ hρ
     have hfs' := ihfs' ρ hρ
     simp only [List.map_nil] at hps hps'
-    rw [interp_ctorApp H hG hk hc hps hfs, interp_ctorApp H hG hk hc hps' hfs']
+    rw [interp_ctorApp H hG hk hi hc hps hfs, interp_ctorApp H hG hk hi hc hps' hfs']
     have E := eqFields_iff H (semSig H sig) k d ps fs fs' ρ C.fields 0
     rw [interp_andAll H _ ρ _ E.1]
     refine propCode_congr ⟨fun e => E.2.2 fun i hi _ => ?_, fun h => ?_⟩
@@ -1914,10 +2012,12 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
         simp only [Nat.zero_add, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi,
           List.getElem?_eq_getElem hi', Option.getD_some] at this
         simpa using this
-  | @dataProj Γ as as' e bs k c j d C F hk hc hF _ _ _ _ _ ihas ihas' ihe ihbs ihcbs =>
+  | @dataProj Γ as as' e bs k i c j B d C F hk hi hc hF _ _ _ _ _ ihas ihas' ihe ihbs ihcbs =>
     intro ρ hρ
     subst hS
-    obtain ⟨DW, hglob, hbelow⟩ := declAt H hG hk
+    obtain ⟨BW, hglob, hbelow⟩ := declAt H hG hk
+    have hd := List.mem_of_getElem? hi
+    have DW := BW.decls d hd
     have hC := List.mem_of_getElem? hc
     have hj : j < C.fields.length := (List.getElem?_eq_some_iff.1 hF).1
     have ha := ihas ρ hρ
@@ -1939,17 +2039,17 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
     rw [hbt] at ecf
     simp only [List.map_nil, List.nil_append] at ecf
     rw [ecf] at hcbs
-    have heq : interp H (semSig H sig) (Tm.apps (.glob (.data k)) as) ρ =
-        interp H (semSig H sig) (Tm.apps (.glob (.data k)) as') ρ := by
+    have heq : interp H (semSig H sig) (Tm.apps (.glob (.data k i)) as) ρ =
+        interp H (semSig H sig) (Tm.apps (.glob (.data k i)) as') ρ := by
       change _ ∈ₛ El (propCode _) at he
       rw [El_propCode] at he
       exact (mem_ofProp.1 he).1
-    rw [interp_data H hG hk ha, interp_data H hG hk ha'] at heq
+    rw [interp_data H hG hk hi ha, interp_data H hG hk hi ha'] at heq
     have hlabel := dataCode_label heq
-    obtain ⟨hpre, hysa⟩ := prefixFacts hbelow DW hC hj hau hbs
-    obtain ⟨-, hysa'⟩ := prefixFacts hbelow DW hC hj hau' hcbs
-    have hc' : (semCtors H (semSig H (sig.take k)) d)[c]? = some (sCtor H (semSig H (sig.take k)) C) := by
-      simp [semCtors, hc]
+    obtain ⟨hpre, hysa⟩ := prefixFacts hbelow BW hd hC hj i hau hbs
+    obtain ⟨-, hysa'⟩ := prefixFacts hbelow BW hd hC hj i hau' hcbs
+    have hc' : (semCtors H (semSig H (sig.take k)) B)[B.offset i + c]? =
+        some (sCtor H (semSig H (sig.take k)) i C) := semCtors_at hi hc
     have hfc := fieldCode_eq hlabel hc' (by simpa [sCtor] using hj) (by simpa [sCtor] using hpre)
     simp only [sCtor, List.getElem?_map, hF, Option.map_some] at hfc
     show empty ∈ₛ El (propCode _)
@@ -1957,10 +2057,6 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
     refine ⟨?_, rfl⟩
     rw [interp_substL, interp_substL, List.map_append, List.map_append, ecf, List.map_take,
       List.map_take, List.reverse_append, List.reverse_append]
-    have hal : ((as.map (interp H (semSig H sig) · ρ)).take d.uniform).length = d.uniform := by
-      rw [hau.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
-    have hal' : ((as'.map (interp H (semSig H sig) · ρ)).take d.uniform).length = d.uniform := by
-      rw [hau'.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
     have hbl' : (bs.map (interp H (semSig H sig) · ρ)).length = j := by simp [hbl]
     rw [interp_fieldTy_unused (DW.unused C hC) hj hF hbl', interp_fieldTy_unused (DW.unused C hC) hj hF hbl']
     cases F with
@@ -1969,14 +2065,18 @@ theorem sound {sig : Sig} (hS : S = semSig H sig) (hG : Good H sig) {j : Jdg} (d
       simp only [Field.ty]
       rw [interp_decl hbelow hA, interp_decl hbelow hA]
       simpa only [fieldCode, sField] using hfc
-    | recur Δ ys =>
-      have hsc : (∀ p ∈ Δ, p.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
-        (DW.inScope.2 C hC).2 (.recur Δ ys) (List.mem_of_getElem? hF)
+    | recur p Δ ys =>
+      have hsc : (∀ q ∈ Δ, q.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
+        (DW.inScope.2 C hC).2 (.recur p Δ ys) (List.mem_of_getElem? hF)
       simp only [Field.ty]
       simp only [fieldCode, sField] at hfc
-      exact interp_recur_eq hglob DW hsc.2 hbelow (Nat.pos_iff_ne_zero.1 DW.level_pos)
+      obtain ⟨dp, hp, hy1⟩ := hysa p Δ ys hF
+      obtain ⟨dp', hp', hy2⟩ := hysa' p Δ ys hF
+      rw [hp] at hp'
+      cases hp'
+      exact interp_recur_eq hglob BW hd hp hsc.2 hbelow (Nat.pos_iff_ne_zero.1 DW.level_pos)
         ((params_congr hbelow DW).1 hau) ((params_congr hbelow DW).1 hau') hlabel Δ hsc.1 j _ _
-        (by simp [zeroRec_length, hbl]) (by simp [zeroRec_length, hbl]) (hysa Δ ys hF) (hysa' Δ ys hF) hfc
+        (by simp [zeroRec_length, hbl]) (by simp [zeroRec_length, hbl]) hy1 hy2 hfc
 
 /-! ## Consistency -/
 
