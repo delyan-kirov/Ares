@@ -65,6 +65,21 @@ use crate::term::Name;
 // the postulate puts it at `a`'s level, a gap left open (#569).
 // See Rule [Effect-Postulates].
 
+// Note [A clause's own types]
+//
+// An operation with types of its own, `read : &{ a: @Type } -> TVar a -> a`
+// in `Stm`, is performed at whatever `a` each use chooses, so a handler
+// clause for it sees `a` as an opaque type of its own, which the checker
+// makes a rigid constant shown as "`a` of `Stm.read`", one per clause
+// (`Unifier::instantiate_for_handler`). The clause's method takes the
+// operation's own types first, as the handler's postulate states, so each
+// rigid constant is that binder: the checker records the type each clause
+// sees its operation at (`Handled::ops`), the operation's written type
+// walked beside it gives the constant each own field became, and the
+// clause's scope binds the constant's name, which no source name can be,
+// to the binder. `attempt` in ARESxSTM resumes `Stm.read t` with
+// `@stm_read t : a`, at the clause's `a`.
+
 /// Whether a type mismatch, by its message, sets two types apart that
 /// differ only in the order of an effect row's labels.
 pub(super) fn reordered(msg: &str) -> bool {
@@ -919,7 +934,7 @@ impl<'a> Elab<'_, 'a, '_> {
     pub(super) fn handle(&mut self, site: Aol<Expr>, body: Aol<Expr>, handler: &Handler, scope: &Scope) -> Out<Raw> {
         let span = self.expr_span(site);
         let checker = self.comp.units[scope.unit].checker;
-        let Handled { effects, clauses: owners } = checker.handled(site).ok_or("a handler the checker did not record")?;
+        let Handled { effects, clauses: owners, ops: clause_ops } = checker.handled(site).ok_or("a handler the checker did not record")?;
         let row = scope.row.as_deref().cloned().unwrap_or_default();
         let a = self.type_of(body, scope).ok_or("a handled body whose type the checker did not record")?;
         let b = self.type_of(site, scope).ok_or("a handler whose type the checker did not record")?;
@@ -972,26 +987,25 @@ impl<'a> Elab<'_, 'a, '_> {
         term = app(term, ret);
         for (key, args) in &keyed {
             let (_, _, ops) = self.effect_decl(*key).expect("a declared effect");
-            for op in ops.iter().map(|o| o.name).collect::<Vec<_>>() {
-                let own = self.own_fields(ops.iter().find(|o| o.name == op).expect("the operation").ty).len();
-                let mut given = clauses.iter().zip(&owners).filter(|(c, owner)| c.op == op && **owner == key.1);
-                let clause = match (given.next(), given.next()) {
-                    (Some((clause, _)), None) => clause,
+            for decl in ops.to_vec() {
+                let op = decl.name;
+                let own: Vec<StrId> = self.own_fields(decl.ty).iter().map(|f| f.name).collect();
+                let mut given = clauses.iter().zip(&owners).enumerate().filter(|(_, (c, owner))| c.op == op && **owner == key.1);
+                let (at, clause) = match (given.next(), given.next()) {
+                    (Some((at, (clause, _))), None) => (at, clause),
                     (None, _) => {
-                        let method = self.forward(*key, args, op, own, &row, &b, span)?;
+                        let method = self.forward(*key, args, op, own.len(), &row, &b, span)?;
                         term = app(term, method);
                         continue;
                     }
                     (Some(_), Some(_)) => return Err(format!("a handler with two clauses for `{op}`")),
                 };
                 let mut arm = inner.clone();
+                let owns = self.clause_own_types(decl.ty, &own, clause_ops.get(at).copied().flatten(), &mut arm, scope);
                 let x = arm.bind(clause.arg);
                 let k = arm.bind(handler.continuation);
-                let mut method = lam(&x, lam(&k, self.term(clause.body, &arm)?, span), span);
-                for _ in 0..own {
-                    method = lam(&self.fresh(), method, span);
-                }
-                term = app(term, method);
+                let method = lam(&x, lam(&k, self.term(clause.body, &arm)?, span), span);
+                term = app(term, owns.iter().rev().fold(method, |m, n| lam(n, m, span)));
             }
         }
         let handled_ops = |k: Key| self.effect_decl(k).map_or(Vec::new(), |d| d.2.iter().map(|o| o.name).collect::<Vec<_>>());
@@ -1001,6 +1015,27 @@ impl<'a> Elab<'_, 'a, '_> {
         let mut body_scope = scope.clone();
         body_scope.row = Some(Rc::new(body_row));
         Ok(app(term, self.comp(body, &body_scope)?))
+    }
+
+    /// The binders of a handler clause for the own types `own` of the
+    /// operation declared as `ty`, which the clause sees at `seen`: each one
+    /// the checker made a rigid type there is that type in `arm`.
+    /// See Note [A clause's own types].
+    fn clause_own_types(&mut self, ty: Aol<Expr>, own: &[StrId], seen: Option<Type>, arm: &mut Scope, scope: &Scope) -> Vec<Name> {
+        let mut found = Vec::new();
+        if let Some(t) = seen {
+            self.walk_solutions(ty, t, own, scope, &mut found, &mut Vec::new());
+        }
+        let types = self.comp.units[scope.unit].checker.types();
+        own.iter()
+            .map(|f| {
+                let name = self.fresh();
+                if let Some(TypeNode::Con(rigid)) = found.iter().find(|(n, _)| n == f).map(|(_, t)| types.node(*t)) {
+                    arm.locals.push((rigid, name.clone()));
+                }
+                name
+            })
+            .collect()
     }
 
     /// The method of an operation a handler has no clause for: it performs

@@ -2181,19 +2181,44 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
     }
 
-    /// `D.f : (params) -> D params -> F`, by a match, for each field of a
-    /// struct whose type mentions no earlier field.
+    // Note [Dependent projections]
+    //
+    // A struct field may stand in the types of the fields after it (#543):
+    // `Sized a` holds `len: @Nat` and `items: Vec a len`. The projection of
+    // such a field is dependent, as a Sigma type's second projection is,
+    // and as Lean and Coq generate a structure's projections: each earlier
+    // field its type mentions is that field's projection of the same value,
+    //
+    //     Sized.items : (a: @Type) -> (s: Sized a) -> let len = Sized.len a s in Vec a len
+    //
+    // and its body is the match `s |> \ | mk f0 f1 => f1`, whose arm has
+    // `Vec a f0`, which is the type at `s = mk f0 f1` once `Sized.len`
+    // computes. So `s.items : Vec a s.len`, where the frontend gives it a
+    // size nothing names (Frontend-Dependent-Field); a use generic in the
+    // size, `to_list s.items` in DEPENDENT_FIELDS, takes either.
+
+    /// `D.f : (params) -> (s: D params) -> F`, by a match, for each field
+    /// of a struct. A field whose type mentions earlier fields is a
+    /// dependent projection: each earlier field it mentions is that field's
+    /// projection of `s`, `let len = D.len params s in Vec a len`.
+    /// See Note [Dependent projections].
     fn projections(&mut self, p: &Prepared, field_names: &[StrId]) -> Out<()> {
         let (key, span, ty, params) = (p.key, p.span, &p.ty, &p.params);
         let name = Self::kernel_name(key);
         let raws = &p.ctors[0].fields;
         for (j, (f, field_ty)) in raws.iter().enumerate() {
-            if field_names[..j].iter().any(|earlier| self.raw_mentions(field_ty, earlier.as_str())) {
-                continue;
-            }
             let value: Name = "#s".into();
             let applied = params.iter().fold(var(&name, span), |acc, p| app(acc, var(p.as_str(), span)));
-            let proj_ty = Self::replace_result(ty.clone(), raw(RawKind::Pi(value.clone(), Box::new(applied), Box::new(field_ty.clone())), span));
+            let mut field_ty = field_ty.clone();
+            for (k, earlier) in field_names[..j].iter().enumerate().rev() {
+                if !self.raw_mentions(&field_ty, earlier.as_str()) {
+                    continue;
+                }
+                let projected = params.iter().fold(var(&format!("{name}.{}", raws[k].0), span), |acc, p| app(acc, var(p.as_str(), span)));
+                let projected = app(projected, var(&value, span));
+                field_ty = raw(RawKind::Let(earlier.as_str().into(), None, Box::new(projected), Box::new(field_ty)), span);
+            }
+            let proj_ty = Self::replace_result(ty.clone(), raw(RawKind::Pi(value.clone(), Box::new(applied), Box::new(field_ty)), span));
             let binders: Vec<Name> = (0..raws.len()).map(|i| format!("#f{i}").into()).collect();
             let arm = RawArm {
                 pattern: RawPattern::Ctor { data: Some(name.clone()), tag: STRUCT_TAG.into(), fields: binders.iter().map(|b| (None, b.clone())).collect() },
@@ -2565,7 +2590,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         let span = self.expr_span(e);
         let resolved = self.comp.resolved;
         match self.ast().expr(e) {
-            Expr::Int(_) | Expr::Str(_) | Expr::Real(_) if resolved.literal_hooks.contains_key(&e) && !resolved.quotations.contains(&e) => {
+            Expr::Int(_) | Expr::Str(_) | Expr::Real(_) if resolved.literal_hooks.contains_key(&e) => {
                 let f = self.hook(e, scope, span)?.expect("a literal hook");
                 let payload = match self.ast().expr(e) {
                     Expr::Int(n) if *n < 0 => raw(RawKind::Operator("neg".into(), vec![raw(RawKind::Nat(n.unsigned_abs()), span)]), span),
@@ -2580,7 +2605,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     }
                     _ => unreachable!("a literal"),
                 };
-                Ok(self.annotate(e, app(f, payload), scope))
+                let built = self.annotate(e, app(f, payload), scope);
+                self.quotation(e, built, scope, span)
             }
             Expr::Int(n) => match self.machine_literal_type(e, scope) {
                 Some(ty) => {
@@ -2600,11 +2626,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 Ok(var(if *b { "true" } else { "false" }, span))
             }
             Expr::Unit => self.unit_value(span),
-            Expr::Str(s) if !resolved.literal_hooks.contains_key(&e) && !resolved.quotations.contains(&e) => {
+            Expr::Str(s) => {
                 let ty = self.machine_type("@Str", span)?;
                 self.postulate(&format!("@Str {:?}", s.as_str()), ty, span)
             }
-            Expr::Real(x) if !resolved.literal_hooks.contains_key(&e) => {
+            Expr::Real(x) => {
                 let name = self.machine_literal_type(e, scope).unwrap_or("@Float64");
                 let ty = self.machine_type(name, span)?;
                 self.postulate(&format!("{name} {x:?}"), ty, span)
@@ -2816,15 +2842,29 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::Interp { .. } if resolved.interp_quoted.contains(&e) => Err("an interpolated string quoted as code".into()),
             Expr::Interp { default, target, .. } => {
                 let chosen = if resolved.interp_targets.contains(&e) { *target } else { *default };
-                self.expr(chosen, scope)
+                let code = self.expr(chosen, scope)?;
+                self.quotation(e, code, scope, span)
             }
-            Expr::Str(_) | Expr::Real(_) => Err("a literal built through an interface".into()),
             Expr::Handle { body, handler: None } => self.expr(*body, scope),
             Expr::Handle { body, handler: Some(handler) } => self.handle(e, *body, handler, scope),
             Expr::Splice(_) => Err("a splice".into()),
             Expr::Extern { .. } | Expr::Builtin => Err("an extern".into()),
             Expr::CtxArg(_) => Err("a `&{..}` argument outside an application".into()),
         }
+    }
+
+    /// `code`, built for literal or interpolated string `site`, as the
+    /// desugarer builds it: a quotation, a string the checker built as
+    /// `@Code`, is marked as written in this module, `@quote "M" code`.
+    fn quotation(&mut self, site: Aol<Expr>, code: Raw, scope: &Scope, span: Span) -> Out<Raw> {
+        if !self.comp.resolved.quotations.contains(&site) {
+            return Ok(code);
+        }
+        let quote = self.reference((StrId::intern(CORE), StrId::intern("@quote")), scope)?;
+        let module = self.comp.units[scope.unit].checker.module_name();
+        let str_ty = self.machine_type("@Str", span)?;
+        let module = self.postulate(&format!("@Str {:?}", module.as_str()), str_ty, span)?;
+        Ok(app(app(var(&quote, span), module), code))
     }
 
     /// The interface field the checker resolved for literal, range or
@@ -3482,6 +3522,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             TypeNode::Con(name) if name.as_str() == "{}" => self.unit_type(span),
             // The checker's spine for `@Tensor n a`.
             TypeNode::Con(name) if name.as_str() == "@tensor" => self.machine_type("@Tensor", span),
+            // See Note [A clause's own types].
+            TypeNode::Con(name) if name.as_str().starts_with('`') && scope.is_local(name) => Ok(var(scope.local(name).expect("a local"), span)),
             TypeNode::Con(name) => self.type_name(None, name, scope, span),
             TypeNode::Nat(n) => Ok(raw(RawKind::Nat(n), span)),
             TypeNode::NatAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.frontend_type(a, scope)?, self.frontend_type(b, scope)?]), span)),

@@ -43,6 +43,14 @@ use crate::term::Name;
 //   `SeqView.More.{ pi, rest }` pattern on the view of what is left, as the
 //   desugarer unfolds it. A column some row views is `let v = view x`, and
 //   `v` a new column for the rows that view `x` that way.
+// - A string piece of a `++` pattern, `"GET " ++ path`, is the piece of its
+//   bytes through the string's `@ISeqView` (`@ISeqViewBack` behind the
+//   hole), each byte an `@Int` literal, which the checker records as it
+//   records a sequence piece's view. The desugarer strips the prefix in one
+//   runtime step instead; the two agree because the string's view yields
+//   its bytes in order. A whole string tested in a column that string
+//   pieces view, `"quit"` beside `"quit" ++ more`, is the piece of its
+//   bytes with nothing left, so the column is one view.
 //
 // A literal is tested by the prelude's `==` and `<=` on `@Nat` and `@Int`,
 // and by a postulated comparison on another machine type: the kernel learns
@@ -66,9 +74,13 @@ enum Pat {
     /// binds the others to, with the record type of what they leave.
     Record { labels: Vec<StrId>, open: bool, fields: Vec<(usize, Pat)>, rest: Option<(StrId, RecShape)> },
     Test(Test),
+    /// `inner`, with `name` bound to the record of the fields of `shape`
+    /// projected off the value: the `..rest` of a struct pattern.
+    Rest { name: StrId, shape: RecShape, inner: Box<Pat> },
     /// `inner` matched against `f` applied to the value: a step of a
-    /// sequence view. `id` tells views apart.
-    View { id: String, f: Raw, inner: Box<Pat> },
+    /// sequence view, from the `back` for `@ISeqViewBack`. `id` tells
+    /// views apart.
+    View { id: String, f: Raw, back: bool, inner: Box<Pat> },
 }
 
 /// A literal or range test, at the type it is tested at.
@@ -236,10 +248,14 @@ impl<'a> Elab<'_, 'a, '_> {
             Some(_) => return Err("a record pattern whose rest is taken apart".into()),
         };
         if let Some(key) = self.struct_key_of(t, scope) {
-            if rest_name.is_some() {
-                return Err("the rest of a struct bound as a record".into());
+            let pat = self.constructor_pattern(key, StrId::intern(STRUCT_TAG), fields, scope)?;
+            let (Some(name), Some(r)) = (rest_name, rest) else { return Ok(pat) };
+            let rt = checker.literal_pattern_ty(r).ok_or("the rest of a struct pattern the checker did not type")?;
+            let shape = self.record_of(rt, scope).ok_or("the rest of a struct pattern that is not a record")??;
+            if shape.tail.is_some() {
+                return Err("the rest of a struct pattern left open".into());
             }
-            return self.constructor_pattern(key, StrId::intern(STRUCT_TAG), fields, scope);
+            return Ok(Pat::Rest { name, shape, inner: Box::new(pat) });
         }
         let shape = self.record_of(t, scope).ok_or("a record pattern on a value that is not a record")??;
         let labels: Vec<StrId> = shape.fields.iter().map(|(l, _)| *l).collect();
@@ -348,17 +364,31 @@ impl<'a> Elab<'_, 'a, '_> {
     /// Piece `[p1, .., pk]` of a sequence pattern, matched from the front
     /// (or the `back`) by its `@ISeqView` (`@ISeqViewBack`): `k` steps of
     /// the view, each `SeqView.More.{ pi, .. }`, then `rest`, or the
-    /// view's `SeqView.Empty` when nothing may be left.
+    /// view's `SeqView.Empty` when nothing may be left. A string piece is
+    /// the piece of its bytes, each an `@Int` the string's view yields.
     fn sequence_piece(&mut self, piece: Aol<Pattern>, back: bool, rest: Option<Pat>, scope: &Scope) -> Out<Pat> {
-        let Pattern::List(elems) = self.ast().pat(piece) else {
-            return Err("a string piece of a `++` pattern".into());
+        let mut elems = match self.ast().pat(piece) {
+            Pattern::List(elems) => {
+                let elems = self.ast().slice(*elems).to_vec();
+                elems.into_iter().map(|e| self.read_pattern(e, scope)).collect::<Out<Vec<_>>>()?
+            }
+            Pattern::Str(s) => byte_tests(*s),
+            _ => return Err("a piece of a `++` pattern that is neither a sequence nor a string".into()),
         };
-        let elems = self.ast().slice(*elems).to_vec();
         let hook = self.comp.resolved.sequence_pattern_hooks.get(&piece).cloned().ok_or("a sequence pattern with no view resolved")?;
         let span = self.ast().pat_span(piece).unwrap_or(Span::at(0));
         let viewed = self.comp.units[scope.unit].checker.literal_pattern_ty(piece);
         let f = self.hook_field(&hook, viewed, true, scope, span)?;
         let id = format!("{:?}.{}", hook.ctx, hook.field);
+        if back {
+            elems.reverse();
+        }
+        self.view_steps(id, f, back, elems, rest, scope)
+    }
+
+    /// `elems` taken off a sequence one step of the view `f` each, then
+    /// `rest`, or `SeqView.Empty` when nothing may be left.
+    fn view_steps(&mut self, id: String, f: Raw, back: bool, elems: Vec<Pat>, rest: Option<Pat>, scope: &Scope) -> Out<Pat> {
         let key = (StrId::intern(super::CORE), StrId::intern("SeqView"));
         self.reference(key, scope)?;
         let data = self.data.get(&key).ok_or("`SeqView` is not a declared type")?;
@@ -366,11 +396,7 @@ impl<'a> Elab<'_, 'a, '_> {
         let (Some(more_ctx), Some(empty_ctx)) = (ctx_of("More"), ctx_of("Empty")) else {
             return Err("a `SeqView` without `More` and `Empty`".into());
         };
-        let step = |inner: Pat| Pat::View { id: id.clone(), f: f.clone(), inner: Box::new(inner) };
-        let mut elems = elems.into_iter().map(|e| self.read_pattern(e, scope)).collect::<Out<Vec<_>>>()?;
-        if back {
-            elems.reverse();
-        }
+        let step = |inner: Pat| Pat::View { id: id.clone(), f: f.clone(), back, inner: Box::new(inner) };
         let mut acc = match rest {
             Some(r) => r,
             None => step(Pat::Ctor { key, tag: StrId::intern("Empty"), fields: vec![Pat::Any(None); empty_ctx] }),
@@ -381,6 +407,29 @@ impl<'a> Elab<'_, 'a, '_> {
             acc = step(Pat::Ctor { key, tag: StrId::intern("More"), fields });
         }
         Ok(acc)
+    }
+
+    /// A column some rows test against a whole string and others view by a
+    /// string piece: each whole string is read as the piece of its bytes
+    /// with nothing left, through the same view, so the column is one view.
+    fn strings_as_views(&mut self, rows: &mut [Row], scope: &Scope) -> Out<()> {
+        let width = rows.first().map_or(0, |r| r.pats.len());
+        for c in 0..width {
+            let view = rows.iter().find_map(|r| match &r.pats[c] {
+                Pat::View { id, f, back, .. } => Some((id.clone(), f.clone(), *back)),
+                _ => None,
+            });
+            let Some((id, f, back)) = view else { continue };
+            for row in rows.iter_mut() {
+                let Pat::Test(Test { kind: TestKind::Eq(Lit::Str(s)), .. }) = &row.pats[c] else { continue };
+                let mut bytes = byte_tests(*s);
+                if back {
+                    bytes.reverse();
+                }
+                row.pats[c] = self.view_steps(id.clone(), f.clone(), back, bytes, None, scope)?;
+            }
+        }
+        Ok(())
     }
 
     /// The type literal or range pattern `p` is tested at.
@@ -415,6 +464,14 @@ impl<'a> Elab<'_, 'a, '_> {
     fn case_tree(&mut self, mut occs: Vec<Raw>, mut rows: Vec<Row>, scope: &Scope, span: Span) -> Out<Raw> {
         loop {
             for row in rows.iter_mut() {
+                for c in 0..row.pats.len() {
+                    let Pat::Rest { .. } = &row.pats[c] else { continue };
+                    let Pat::Rest { name, shape, inner } = std::mem::replace(&mut row.pats[c], Pat::Any(None)) else { unreachable!("a rest") };
+                    let values = shape.fields.iter().map(|(l, _)| raw(RawKind::Field(Box::new(occs[c].clone()), l.as_str().into()), span)).collect();
+                    let built = self.build_record(&shape, values, None, span)?;
+                    row.binds.push((name, built));
+                    row.pats[c] = *inner;
+                }
                 for (c, p) in row.pats.iter_mut().enumerate() {
                     if let Pat::Any(Some(x)) = p {
                         row.binds.push((*x, occs[c].clone()));
@@ -443,6 +500,7 @@ impl<'a> Elab<'_, 'a, '_> {
             }
             occs.splice(c..=c, parts);
         }
+        self.strings_as_views(&mut rows, scope)?;
         let Some(first) = rows.first() else {
             return Err("a match whose cases the kernel cannot see are covered".into());
         };
@@ -461,7 +519,7 @@ impl<'a> Elab<'_, 'a, '_> {
                     let (id, f) = (id.clone(), f.clone());
                     self.split_view(occs, rows, c, id, f, scope, span)
                 }
-                Pat::Any(_) | Pat::Tuple(_) | Pat::Record { .. } => unreachable!("taken apart above"),
+                Pat::Any(_) | Pat::Tuple(_) | Pat::Record { .. } | Pat::Rest { .. } => unreachable!("taken apart above"),
             },
         }
     }
@@ -665,4 +723,10 @@ impl<'a> Elab<'_, 'a, '_> {
             _ => Err("a literal pattern of another type than its scrutinee".into()),
         }
     }
+}
+
+/// The bytes of string `s` as `@Int` literal tests, one per step of the
+/// string's view.
+fn byte_tests(s: StrId) -> Vec<Pat> {
+    s.as_str().bytes().map(|b| Pat::Test(Test { scalar: Scalar::Int, kind: TestKind::Eq(Lit::Int(i64::from(b))) })).collect()
 }

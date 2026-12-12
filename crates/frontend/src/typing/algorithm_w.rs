@@ -1316,7 +1316,7 @@ impl<'a> Checker<'a> {
         // by every clause and every operation the body performs on it.
         let mut inner = self.ambient;
         let mut instances: HashMap<StrId, Type> = HashMap::new();
-        let mut handled = crate::typing::Handled { effects: Vec::new(), clauses: Vec::new() };
+        let mut handled = crate::typing::Handled { effects: Vec::new(), clauses: Vec::new(), ops: Vec::new() };
         for clause in self.ast.slice(handler.clauses).iter() {
             let effect = clause.effect;
             let op = clause.op;
@@ -1352,9 +1352,13 @@ impl<'a> Checker<'a> {
                 Some(o) => format!("{o}.{op}"),
                 None => op.to_string(),
             };
-            let (arg_ty, res_ty) = match self.resolve_op_ty(effect, op) {
-                Some(scheme) => {
-                    let inst = self.unifier.instantiate_for_handler(scheme, &shown);
+            let scheme = self.resolve_op_ty(effect, op);
+            let inst = scheme.map(|s| self.unifier.instantiate_for_handler(s, &shown));
+            if let Some(h) = self.handlers.get_mut(&site) {
+                h.ops.push(inst);
+            }
+            let (arg_ty, res_ty) = match inst {
+                Some(inst) => {
                     let (a, r, eff) = self.arrow_parts(inst)?;
                     if let (TypeNode::RowExtend(_, op_args, _), Some(args)) =
                         (self.unifier.types.node(eff), owner.and_then(|o| instances.get(&o)))

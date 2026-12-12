@@ -61,11 +61,12 @@ use super::*;
 // inductive or coinductive.
 // See Note [Lazy constructor slots].
 //
-// The kernel reads the same positions syntactically and names, rather than
-// checks, a declaration whose shape it does not recognise yet (a builtin
-// container, a tuple, a nested occurrence under a computation, a nested
-// family with indices); the frontend's rule is the semantic one those shapes
-// approximate. Both count an effect as mentioning what its operations
+// The kernel reads the same positions syntactically, a builtin container, a
+// tuple, a location and a nested occurrence under a computation as plain
+// fields by the same table (Rule Positivity-Former), and names, rather than
+// checks, a declaration whose shape it does not recognise yet (a non-uniform
+// occurrence, a nested family with indices); the frontend's rule is the
+// semantic one those shapes approximate. Both count an effect as mentioning what its operations
 // reach, the kernel by the reach the elaborator records for each label.
 // See Rule [Positivity-Eff].
 

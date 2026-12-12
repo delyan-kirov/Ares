@@ -127,12 +127,21 @@ fn the_kernel_states_literals_built_through_interfaces() {
     // `@ISeqLit` instance (`nums`, `ls`), also inside `::` (`ys`); a range
     // calls its `@IRange` or `@IRangeFrom` instance (`ns`, `odds`); a
     // numeral expected as another type calls `@IIntLit` (`by_call`); an
-    // interpolated string is the reading the checker chose (`ck_interp`).
+    // interpolated string is the reading the checker chose (`ck_interp`). A
+    // string expected as `@Code` is a quotation: its `@IStrLit` instance's
+    // code marked by `@quote` as written in its module (`sum_code`,
+    // `number_type`, `assert`), an interpolated one its `@IInterp`
+    // instance's (`sql`).
     let cases: &[(&str, &[&str])] = &[
         ("examples/LISTS.ares", &["nums", "ys", "ls", "ls2", "ck_lsum"]),
         ("examples/RANGES.ares", &["ns", "odds", "ck_build", "ck_stream"]),
         ("examples/EXPECTED_TYPES.ares", &["by_call", "by_pair", "by_pipe"]),
         ("examples/DERIVE_SHOW.ares", &["ck_interp"]),
+        ("examples/META_E.ares", &["sum_code", "pick_ty", "gen_def"]),
+        ("examples/META_TYPE.ares", &["number_type", "elem_type", "row"]),
+        ("examples/META_TEMPLATE.ares", &["sql"]),
+        ("examples/META_REFLECT.ares", &["needs_struct"]),
+        ("library/CORE.ares", &["assert"]),
     ];
     for (file, names) in cases {
         let (ok, text) = check(&root().join(file));
@@ -149,7 +158,10 @@ fn the_kernel_states_matches_compiled_to_case_trees() {
     // (`classify`, `band`, `greet` on strings), guards (`sgn`), alternatives
     // (`warm`), several arguments (`both_zero`, `quadrant`), tuples
     // (`swap_sum`) and sequence views (`two`, `last`, `ends`) compile to
-    // nested kernel matches and `if`s.
+    // nested kernel matches and `if`s. A string piece of a `++` pattern is
+    // the piece of its bytes through the string's view, from the front
+    // (`route`, `strip2`) or the back (`ext`, `inner`, `greet`), and a whole
+    // string beside such pieces the same view with nothing left (`exactly`).
     let cases: &[(&str, &[&str])] = &[
         ("examples/MATCH.ares", &["depth", "peel", "classify", "unwrap"]),
         ("examples/RANGES.ares", &["band", "grade"]),
@@ -157,7 +169,8 @@ fn the_kernel_states_matches_compiled_to_case_trees() {
         ("examples/WHEN_GUARDS.ares", &["sgn", "cmp"]),
         ("examples/OR_PATTERNS.ares", &["warm", "small"]),
         ("examples/MULTI_ARM_LAMBDA.ares", &["both_zero", "quadrant", "swap_sum"]),
-        ("examples/SEQ_SPLIT.ares", &["two", "last", "ends"]),
+        ("examples/SEQ_SPLIT.ares", &["two", "last", "ends", "ext", "inner", "greet"]),
+        ("examples/STR_PREFIX.ares", &["route", "ck_empty_prefix", "ck_too_long", "exactly", "strip2"]),
     ];
     assert_checked(cases);
 }
@@ -170,19 +183,29 @@ fn the_kernel_states_records() {
     // uses at another field order (`area`, `ck_anon`), updates and
     // extensions (`shift`, `tag`), structs passed where a record is
     // expected (`ck_point`, `ck_gen`), record patterns (`diag`) and
-    // destructuring binders (`sum`, `x_twice`). A field read off a parameter
-    // without an annotation is the struct's field once the parameter meets
-    // it (`ages`, `tally`, `split_applied`).
+    // destructuring binders (`sum`, `x_twice`), and the `..rest` of a struct
+    // pattern, the record of the struct's other fields (`peel`). A field
+    // read off a parameter without an annotation is the struct's field once
+    // the parameter meets it (`ages`, `tally`, `split_applied`).
     // See Note [Fields of a type not yet known].
     let cases: &[(&str, &[&str])] = &[
         ("examples/RECORD_PARAMS.ares", &["add", "chk_add", "inc", "chk_inc", "pick"]),
         ("examples/FIELD_PARAMS.ares", &["ages", "tally", "oldest"]),
         ("library/ARESxDERIVE.ares", &["split_applied"]),
-        ("examples/ROW_RECORDS.ares", &["area", "shift", "tag", "ck_point", "ck_anon", "ck_update", "ck_stack", "diag", "ck_gen"]),
+        ("examples/ROW_RECORDS.ares", &["area", "shift", "tag", "ck_point", "ck_anon", "ck_update", "ck_stack", "diag", "ck_gen", "peel"]),
         ("examples/FIELD_SCOPE.ares", &["sum", "x_twice"]),
         ("examples/RECORD_UPDATE.ares", &["renamed", "shifted"]),
     ];
     assert_checked(cases);
+}
+
+#[test]
+fn the_kernel_states_dependent_projections() {
+    // `s.items`, of a field whose type mentions the earlier `len`, is
+    // `Sized.items a s : Vec a (Sized.len a s)` (`test`); literals, patterns
+    // and updates of such a struct (`pair`, `smap`, `push`, `clear`).
+    // See Note [Dependent projections].
+    assert_checked(&[("examples/DEPENDENT_FIELDS.ares", &["Sized", "pair", "smap", "push", "clear", "test"])]);
 }
 
 #[test]
@@ -236,6 +259,22 @@ fn the_kernel_states_types_that_recurse_through_a_computation() {
     for name in ["schedule", "serve", "wake"] {
         assert!(text.lines().any(|l| l == assumed(name)), "`{name}` is not checked:\n{text}");
     }
+}
+
+#[test]
+fn the_kernel_states_a_clause_s_own_types() {
+    // `attempt`'s clause for `Stm.read`, whose type `a` each use chooses,
+    // resumes with an `a` of the clause's own: the method's own binder.
+    // See Note [A clause's own types].
+    assert_checked(&[("library/ARESxSTM.ares", &["attempt"])]);
+}
+
+#[test]
+fn the_kernel_states_builtin_formers_and_pairs_as_strictly_positive() {
+    // `Json` holds itself in a `@Vec` and in a pair nested in a `List`,
+    // `Tree` in a pair beside an `Opt`, and `Node` under a `@TVar`: each a
+    // plain field. See Note [Builtin formers and pairs are strictly positive].
+    assert_checked(&[("examples/POSITIVITY.ares", &["Json", "Tree", "Node", "Rose", "Step", "Ticks"])]);
 }
 
 #[test]

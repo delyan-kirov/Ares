@@ -159,7 +159,11 @@ decided:
   is kept only when the kernel checks it.
 - A union is an inductive type, its constructors' `&` fields leading their
   fields; a struct is a one-constructor inductive with a projection `D.f` per
-  field, so `e.f` is `D.f ps e`. A match is the kernel's match, lowered to the
+  field, so `e.f` is `D.f ps e`. A field whose type mentions earlier
+  fields has a dependent projection, each earlier field in its type that
+  field's projection of the same value: `s.items : Vec a s.len` for
+  `Sized a` with `len: @Nat, items: Vec a len` (Note [Dependent
+  projections]). A match is the kernel's match, lowered to the
   recursor, so the frontend's index refinement (Frontend-Index-Refinement) is
   checked by the recursor's typing rule in each instance: `map` and `eval` in
   `examples/INDEXED_FAMILIES.ares` go through it.
@@ -167,6 +171,14 @@ decided:
   are one mutual block, found while elaborating as Tarjan's algorithm finds
   strongly connected components (Note [Types that recurse through each
   other]).
+- A type that holds itself in a tuple (`{ @Int, Opt Tree }`), in a builtin
+  container (`@Vec Json`), under a location (`@TVar (Opt Node)`), or nested
+  under a computation (`A -> <r> List D`) holds it in a plain field,
+  without an induction hypothesis, when the field is strictly positive
+  read compositionally, by the frontend's table of the builtin formers:
+  `@Vec`, `@Future` and `@Tensor` hold their elements, `@TVar` and `@Chan`
+  hold nothing (Rule Positivity-Former, Note [Builtin formers and pairs are
+  strictly positive]).
 - A match the kernel's match does not take in one step, with nested
   patterns, literals and ranges, tuples, sequence pieces, guards,
   alternatives or several arguments, is compiled to a case tree of kernel
@@ -176,7 +188,10 @@ decided:
   `@Nat` and `@Int` and by a postulated comparison on another machine
   type, and a sequence piece `[p1, .., pk]` is `k` steps of its
   `@ISeqView`, each a `SeqView.More` pattern on the view of what is left.
-  The empty match, `@absurd` on a union with no constructors, is the
+  A string piece of a `++` pattern, `"GET " ++ path`, is the piece of its
+  bytes through the string's view, which the checker records as it does
+  a sequence piece's, so no prefix test is trusted; a whole string beside
+  such pieces in one column is its bytes with nothing left. The empty match, `@absurd` on a union with no constructors, is the
   kernel's match with no arms: the recursor with no methods.
 - `@Nat`, `@Int`, `Bool` and CORE's `+`, `*`, `==` and `<` on `@Nat` are the
   prelude's, so sizes compute, and so are the operators the checker folds in
@@ -214,7 +229,10 @@ decided:
   method per operation, each resuming with `k : Res -> @Comp r b`, to a
   map from computations in `<E1 .. En | r>` to ones in `r`. An operation a
   handler names no clause for is performed again in the handler's row, as
-  an outer handler of the same effect serves it. A row that names an
+  an outer handler of the same effect serves it. A method takes the
+  operation's own types first, and the opaque type a clause sees for each,
+  "`a` of `Stm.read`", is that binder: the checker records the type each
+  clause sees its operation at. A row that names an
   effect without its arguments, `<Async>`, has the ones the checker
   inferred: the definition's type is the checker's, and each argument it
   generalises is one more field after the `&` ones, a type or a row, which
@@ -234,7 +252,9 @@ decided:
   as another type its `@IIntLit`, `@IStrLit` or `@IRealLit`. The
   instance's own type fields are read off the type the literal builds,
   its interface's last parameter. An interpolated string is the reading
-  the checker chose for it.
+  the checker chose for it. A string the checker built as `@Code`, a
+  quotation, is what its instance builds marked as written in its module,
+  `@quote "M" code`, as the desugarer marks it; `@quote` is an extern.
 - A record is the nested pairs its row computes to. A record row is data,
   `@Fields.Empty` or `@Fields.Extend.{ l, t, r }` with each field name a
   postulated `@Field`, and `@Rec (Extend l t r)` is `{@Slot l t, @Rec r}`,
@@ -245,7 +265,9 @@ decided:
   ones it leaves. Instantiating a row variable puts its fields after the
   written ones, so such a use is eta-expanded with the permutation to the
   sorted order; a struct passed where a record is expected is the record of
-  its projections; and an argument the checker promoted (`f {1, 2}`) the
+  its projections, and so is the `..rest` of a record pattern on a struct,
+  of the fields the pattern leaves, at the record type the checker gave
+  it; and an argument the checker promoted (`f {1, 2}`) the
   record of its components. A binder that takes its value apart, a
   signature's record parameter included, is a case tree of one row.
 - A sized tensor `@Tensor n a` is a postulated machine type, and a literal
@@ -285,9 +307,9 @@ decided:
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (tensor
-builtins, patterns and slices; string pieces of `++` patterns; literals
-built through an interface at compile time; proofs of `&` propositions,
-#540). A definition whose body is the problem is
+builtins, patterns and slices; proofs of `&` propositions, #540; a match
+on a value whose indices are not variables, `tail` in INDEXED_FAMILIES).
+A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
 (`n + n` is `2 * n`), and the kernel's conversion only computes, so a
@@ -302,11 +324,11 @@ re-check over the library and every example.
 
 Over the examples, the library and every application module the kernel
 checks about 4500 definitions, about 470 of them assuming their recursion
-terminates, takes about 800 externs as axioms, and names about 50. The
+terminates, takes about 800 externs as axioms, and names about 25. The
 re-check has found two frontend gaps so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
 index of a family at a bare `@Type` that took a type at any level, which
-the frontend now refuses. Next: the named categories that need no
-decision, the kernel in `ares build`, then retiring `check.checker` and the
-scripts (#634).
+the frontend now refuses. Next: a match on a non-variable index, the
+kernel in `ares build`, then retiring `check.checker` and the scripts
+(#634).
 

@@ -181,8 +181,10 @@ impl<'a> Checker<'a> {
         }
         // `..name` binds the leftover fields as a record over the row tail (which
         // unification has bound to the remaining fields); `.._` is a discard.
+        // The kernel's re-check reads that record type off the rest.
         if let Some(r) = rest {
             let rec = self.unifier.types.record(tail);
+            self.literal_pattern_tys.insert(r, rec);
             self.type_pattern(r, rec)?;
         }
         Ok(())
@@ -345,11 +347,16 @@ impl<'a> Checker<'a> {
     /// One fixed piece of a `++` pattern, matched from the front (`view` is
     /// `@ISeqView`) or the back (`@ISeqViewBack`). A string literal strips a
     /// literal prefix or suffix of a `@Str`; a closed `[..]` steps the view.
+    /// A string piece records the view too: the kernel reads it as the
+    /// `[..]` of its bytes.
+    /// See Note [Matches compiled to case trees].
     pub(super) fn type_concat_piece(&mut self, piece: Aol<Pattern>, expected: Type, view: StrId) -> Result<()> {
         let r = match self.pnode(piece) {
             Pattern::Str(_) => {
                 let str_ty = self.unifier.types.con(ty::STR);
-                self.unifier.unify(expected, str_ty, "in a string `++` pattern")
+                self.unifier
+                    .unify(expected, str_ty, "in a string `++` pattern")
+                    .and_then(|()| self.sequence_pattern_hook_check(piece, expected, view).map(drop))
             }
             Pattern::List(elems) => {
                 let elems = self.ast.slice(*elems);
