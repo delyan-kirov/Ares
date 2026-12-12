@@ -478,6 +478,22 @@ pub struct ConstructorVal {
     pub fields: Vec<Val>,
 }
 
+// See Note [Successor chains are walked, not recursed].
+impl Drop for ConstructorVal {
+    /// Frees the constructors among the fields in a loop, so a long chain of
+    /// them, such as `n + 5000`, does not recurse once per constructor.
+    fn drop(&mut self) {
+        let mut owned = std::mem::take(&mut self.fields);
+        while let Some(v) = owned.pop() {
+            if let Val::Constructor(c) = v {
+                if let Ok(mut c) = Rc::try_unwrap(c) {
+                    owned.append(&mut c.fields);
+                }
+            }
+        }
+    }
+}
+
 /// The recursor's arguments before the major premise: the parameters, the
 /// motives and the methods, then the indices. The recursor is member
 /// `position`'s of the block of declaration `data`.
@@ -603,6 +619,19 @@ pub fn numeral_value(sig: &Signature, v: &Val) -> Option<u64> {
             Val::Constructor(c) if sig.data(c.data).constructors[c.index].global == builtins.zero => return Some(succs),
             _ => return None,
         }
+    }
+}
+
+// Rule [Nat-Literal]
+/// The field of `v` when `v`, in weak head normal form, is a successor of
+/// the prelude's `@Nat`: `@Nat.Succ.{ p }` or a numeral other than `0`.
+/// See Note [Successor chains are walked, not recursed].
+pub fn predecessor(sig: &Signature, v: &Val) -> Option<Val> {
+    let builtins = sig.builtins()?;
+    match v {
+        Val::Nat(n) => n.checked_sub(1).map(Val::Nat),
+        Val::Constructor(c) if sig.data(c.data).constructors[c.index].global == builtins.succ => Some(c.fields[0].clone()),
+        _ => None,
     }
 }
 

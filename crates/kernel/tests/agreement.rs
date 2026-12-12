@@ -127,9 +127,24 @@ fn an_if_in_a_type_is_the_kernels() {
     assert!(kernel(&wrong).is_some_and(|e| e.contains("expected `@Bottom`")), "{:?}", kernel(&wrong));
 }
 
+// The kernel computes on `@Int` in a type; the frontend's propositions do not
+// state an integer yet, as a value or compared with a size.
+#[test]
+fn an_integer_in_a_type_is_the_kernels() {
+    let value = module("$ a : -3 + 5 ~ 2 = @refl 2\n");
+    assert!(frontend(&value).is_some_and(|e| e.contains("UNSUPPORTED")), "{:?}", frontend(&value));
+    assert_eq!(kernel(&value), None);
+    let bound = module("$ s : (x: @Int) -> x < 10 -> @Int = \\p => x\n$ k : @Int = s (-3) (@refl true)\n");
+    assert!(frontend(&bound).is_some_and(|e| e.contains("UNSUPPORTED")), "{:?}", frontend(&bound));
+    assert_eq!(kernel(&bound), None);
+    let wrong = module("$ s : (x: @Int) -> x < 10 -> @Int = \\p => x\n$ k : @Int = s 12 (@refl true)\n");
+    assert!(kernel(&wrong).is_some_and(|e| e.contains("expected `@Bottom`")), "{:?}", kernel(&wrong));
+}
+
 #[test]
 fn transport_moves_a_comparison() {
     both_accept(
         "$ moved : (n: @Nat) -> (m: @Nat) -> n ~ m -> n < 10 -> m < 10 = \\e p => @transp n (\\k => k < 10) p m e\n",
     );
 }
+

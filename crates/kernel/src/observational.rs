@@ -35,7 +35,7 @@
 
 use std::rc::Rc;
 
-use crate::inductive::{expand_numeral, field_type, ConstructorVal};
+use crate::inductive::{expand_numeral, field_type, predecessor, ConstructorVal};
 use crate::level::Level;
 use crate::nbe::{apply, fst, snd, BindingVal, Closure, Neutral, Val};
 use crate::signature::Signature;
@@ -144,6 +144,17 @@ pub fn eq(sig: &Signature, level: Level, ty: Val, a: Val, b: Val) -> Val {
             }
         }
         // Rule [Eq-Ctor]
+        // See Note [Successor chains are walked, not recursed].
+        Val::Data(_) if both_successors(sig, &a_head, &b_head) => {
+            let (mut a, mut b, mut a_head, mut b_head) = (a, b, a_head, b_head);
+            while both_successors(sig, &a_head, &b_head) {
+                let (x, y) = (predecessor(sig, &a_head).expect("a successor"), predecessor(sig, &b_head).expect("a successor"));
+                (a_head, b_head) = (x.force(sig).clone(), y.force(sig).clone());
+                (a, b) = (x, y);
+            }
+            eq(sig, level, ty, a, b)
+        }
+        // Rule [Eq-Ctor]
         Val::Data(_) => match (&expand_numeral(sig, a_head.clone()), &expand_numeral(sig, b_head.clone())) {
             (Val::Constructor(x), Val::Constructor(y)) if x.index != y.index => Val::Bottom,
             (Val::Constructor(x), Val::Constructor(y)) => eq_fields(sig, x, y),
@@ -162,6 +173,11 @@ pub fn eq(sig: &Signature, level: Level, ty: Val, a: Val, b: Val) -> Val {
         }
         Val::Unfold(_) => unreachable!("forced"),
     }
+}
+
+/// Both sides are successors of the prelude's `@Nat`, and not both numerals.
+fn both_successors(sig: &Signature, a: &Val, b: &Val) -> bool {
+    !matches!((a, b), (Val::Nat(_), Val::Nat(_))) && predecessor(sig, a).is_some() && predecessor(sig, b).is_some()
 }
 
 /// The fields of two values of one constructor are equal, each later field
@@ -328,10 +344,30 @@ pub fn cast(sig: &Signature, a: Val, b: Val, e: Val, t: Val) -> Val {
             if let Val::Nat(_) = t_head {
                 return t;
             }
+            // Rule [Nat-Literal]
+            // See Note [Successor chains are walked, not recursed].
+            if predecessor(sig, &t_head).is_some() {
+                let mut chain = Vec::new();
+                let mut base = t_head.clone();
+                while let (Some(p), Val::Constructor(c)) = (predecessor(sig, &base), &base) {
+                    chain.push(c.clone());
+                    base = p.force(sig).clone();
+                }
+                let base = cast(sig, a.clone(), b.clone(), Val::Irrelevant, base);
+                return chain.iter().rev().fold(base, |field, c| {
+                    Val::Constructor(Rc::new(ConstructorVal {
+                        data: c.data,
+                        index: c.index,
+                        levels: y.levels.clone(),
+                        params: y.params.clone(),
+                        fields: vec![field],
+                    }))
+                });
+            }
             let Val::Constructor(c) = &t_head else {
                 return stuck_cast(a, b, e, t);
             };
-            let target = ConstructorVal {
+            let mut target = ConstructorVal {
                 data: c.data,
                 index: c.index,
                 levels: y.levels.clone(),
@@ -344,7 +380,8 @@ pub fn cast(sig: &Signature, a: Val, b: Val, e: Val, t: Val) -> Val {
                 let to = field_type(sig, &target, j, &fields);
                 fields.push(cast(sig, from, to, Val::Irrelevant, old.clone()));
             }
-            Val::Constructor(Rc::new(ConstructorVal { fields, ..target }))
+            target.fields = fields;
+            Val::Constructor(Rc::new(target))
         }
         // Rule [Cast-Quot]
         (Val::Quot(x), Val::Quot(y)) => match &t_head {

@@ -127,7 +127,7 @@ redistributed, or that is not fetched yet, has `-` for its path and hash.
 | PLT25 Decidability | PLT25 | Theorem 5.6 | CIC^obs restricted to Π, N and universes, with Cast-Refl in conversion | Agda |
 | PLT25 Consistency | PLT25 | Theorem 6.5 | CIC^obs with its scheme of parameterised inductive types (Section 4.1) | paper |
 | Puj22 Cast-Refl decidability | Puj22 | Theorem 5.1.2, Section 5.1.4 | CC^obs with Cast-Refl decided during conversion | Agda |
-| Lean Consistency | - | `consistency-proof/Proofs/Consistency.lean`, `consistent₁` to `consistent₄` and `consistent_poly` | every rule below that names it, at once, as `Deriv` in `consistency-proof/Proofs/Typing.lean` (Bool-Reflection as a rule derived from it, in `consistency-proof/Proofs/Booleans.lean`), over any signature of inductive declarations (`SigOk`), for each bound on the universes with a model (four are built); levels are numbers, and a level-polymorphic derivation is its instances; the differences from the kernel are listed in `consistency-proof/Proofs/Syntax.lean` | Lean |
+| Lean Consistency | - | `consistency-proof/Proofs/Consistency.lean`, `consistent₁` to `consistent₄` and `consistent_poly` | every rule below that names it, at once, as `Deriv` in `consistency-proof/Proofs/Typing.lean` (Bool-Reflection as a rule derived from it, in `consistency-proof/Proofs/Booleans.lean`, and Nat-Literal as equations derived from it, in `consistency-proof/Proofs/Numerals.lean`), over any signature of inductive declarations (`SigOk`), for each bound on the universes with a model (four are built); levels are numbers, and a level-polymorphic derivation is its instances; the differences from the kernel are listed in `consistency-proof/Proofs/Syntax.lean` | Lean |
 | Lean Level comparison soundness | - | `consistency-proof/Proofs/Levels.lean`, `Lvl.leq_sound` | Algorithm [Level comparison by case split], with fuel bounding its depth: a yes holds under every assignment | Lean |
 | AC20 Non-normalisation | AC20 | Introduction and Section 2 | an impredicative Prop, proof-irrelevant equality, and a cast that reduces when its two types are definitionally equal: normalisation fails for open terms | paper |
 
@@ -226,7 +226,7 @@ the Lean model does not state it.
 | Cast-Refl | PLT25 | Fig. 3, Cast-Refl, a conversion rule | published | PLT25 Decidability, Puj22 Cast-Refl decidability, Lean Consistency | - | yes |
 | Proof-Witness | PT22, AC20 | PT22 Fig. 2, the proof terms of Refl, Transport-Ω and every other proof, which the kernel keeps but never evaluates; AC20 Section 2, the loops that evaluating them would cause | deviation | Lean Consistency | - | yes |
 | Bool-Reflection | GM10 | not checked: not vendored; `is_true`, the coercion from `bool` to `Prop`, `b = true`. A value of the prelude's `Bool` where a type is expected is `b ~ true`, written out as Eq-Form at `Bool`, so the re-check and the computation rules never see it; in Lean the derived rule `Deriv.boolReflect` | published | Lean Consistency | - | yes |
-| Nat-Literal | Lean4-type-checker, Lean4-inductive | type_checker.cpp:596-690, `reduce_nat`: `Nat` literals, with `Nat.succ`, `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.beq` and `Nat.ble` of two literals computed on their numbers; inductive.cpp:1347-1354, `nat_lit_to_constructor`, a literal seen as `Nat.zero` or `Nat.succ` of a literal; the kernel computes the prelude's `+`, `-`, `*`, `<`, `==`, `@Nat.pred` and `@Nat.is_zero` so | published-uncovered | - | #617 | yes |
+| Nat-Literal | Lean4-type-checker, Lean4-inductive | type_checker.cpp:596-690, `reduce_nat`: `Nat` literals, with `Nat.succ`, `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.beq` and `Nat.ble` of two literals computed on their numbers; inductive.cpp:1347-1354, `nat_lit_to_constructor`, a literal seen as `Nat.zero` or `Nat.succ` of a literal; the kernel computes the prelude's `+`, `-`, `*`, `<`, `==`, `@Nat.pred` and `@Nat.is_zero` so | published | Lean Consistency | - | yes |
 | Data-Form | Dyb94, PLT25 | PLT25 Section 4.1, inductive definitions without indices, outside Ω (with indices, see Data-Ford); Dyb94 not checked | published | PLT25 Consistency, Lean Consistency | - | yes |
 | Data-Ford | PLT25 | Section 4.2, Fordism: indices as parameters with one equality field per index, and a cast in each branch of a match; index types restricted to depend on the parameters only | published | PLT25 Consistency, Lean Consistency | - | yes |
 | Data-Ctor | Dyb94, PLT25 | PLT25 Section 4.1; Dyb94 not checked | published | PLT25 Consistency, Lean Consistency | - | yes |
@@ -429,13 +429,27 @@ Nat-Literal (#609) keeps a numeral as a number, as Lean's kernel keeps its
 conversion and Eq-Ctor see one constructor at a time, and the prelude's
 arithmetic on two numerals gives the value its definition computes by
 Data-Iota, by machine arithmetic. So it adds no equation to the theory, only
-a faster way to the same normal form; the Lean model does not state it,
-since there a numeral is its chain and the definitions compute it. That the
-machine arithmetic agrees with each definition is checked, not proved (#617):
+a faster way to the same normal form, and Lean Consistency covers it as
+equations derived from the other rules (#617):
+`consistency-proof/Proofs/Numerals.lean` writes the numeral `n` as its chain,
+`num k n`, and each of the seven definitions as the prelude writes it, with
+the globals it calls written out, and derives by Beta, Data-Iota and
+Cast-Refl that each applied to two numerals is convertible to the numeral or
+boolean the machine gives (`add_num`, `sub_num`, `mul_num`, `lt_num`,
+`eq_num`, `pred_num`, `isZero_num`). It also derives the other two shortcuts:
+the equality of two numerals is `@Top` or `@Bottom` by their numbers
+(`eqProp_num`, by Eq-Ctor), and a cast of a numeral is the numeral
+(`cast_num`). The derivations need universes up to `@Type 2`, which the
+recursors' motives over the prelude's `@Type 1` types use.
 `arithmetic_on_numerals_agrees_with_the_definitions` in
-`crates/kernel/src/check/tests.rs` compares the two on small numerals, where
-the definitions can still be unfolded. A result past 2^64 is left to the
-definition.
+`crates/kernel/src/check/tests.rs` still compares the Rust on small numerals,
+where the definitions can be unfolded: that the code computes what the
+theorem states is tested, as for every rule. A result past 2^64 is left to
+the definition. Arithmetic with one side a variable, `n + 5000`, still builds
+the chain of successors around `n`; conversion, Eq-Ctor and Cast-Ctor walk
+such a chain in a loop that takes the steps their recursion took, so no
+rule is added and the stack no longer bounds the chain (#617, Note
+[Successor chains are walked, not recursed] in `crates/kernel/src/nbe.rs`).
 
 Positivity-Branching admits a recursive field `(a: A) -> D params ys`, whose
 induction hypothesis is `(a: A) -> P ys (f a)`. PLT25's model covers it, but
