@@ -200,6 +200,15 @@ fn the_kernel_states_records() {
 }
 
 #[test]
+fn the_kernel_states_dependent_projections() {
+    // `s.items`, of a field whose type mentions the earlier `len`, is
+    // `Sized.items a s : Vec a (Sized.len a s)` (`test`); literals, patterns
+    // and updates of such a struct (`pair`, `smap`, `push`, `clear`).
+    // See Note [Dependent projections].
+    assert_checked(&[("examples/DEPENDENT_FIELDS.ares", &["Sized", "pair", "smap", "push", "clear", "test"])]);
+}
+
+#[test]
 fn the_kernel_states_integer_casts() {
     // A cast checked against its target is a postulate from its operand's
     // type to the target: CORE's narrow instances, `count`.

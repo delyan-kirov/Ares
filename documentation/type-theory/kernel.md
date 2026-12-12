@@ -159,7 +159,11 @@ decided:
   is kept only when the kernel checks it.
 - A union is an inductive type, its constructors' `&` fields leading their
   fields; a struct is a one-constructor inductive with a projection `D.f` per
-  field, so `e.f` is `D.f ps e`. A match is the kernel's match, lowered to the
+  field, so `e.f` is `D.f ps e`. A field whose type mentions earlier
+  fields has a dependent projection, each earlier field in its type that
+  field's projection of the same value: `s.items : Vec a s.len` for
+  `Sized a` with `len: @Nat, items: Vec a len` (Note [Dependent
+  projections]). A match is the kernel's match, lowered to the
   recursor, so the frontend's index refinement (Frontend-Index-Refinement) is
   checked by the recursor's typing rule in each instance: `map` and `eval` in
   `examples/INDEXED_FAMILIES.ares` go through it.

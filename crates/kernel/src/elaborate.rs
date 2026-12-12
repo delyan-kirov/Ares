@@ -2181,19 +2181,44 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         }
     }
 
-    /// `D.f : (params) -> D params -> F`, by a match, for each field of a
-    /// struct whose type mentions no earlier field.
+    // Note [Dependent projections]
+    //
+    // A struct field may stand in the types of the fields after it (#543):
+    // `Sized a` holds `len: @Nat` and `items: Vec a len`. The projection of
+    // such a field is dependent, as a Sigma type's second projection is,
+    // and as Lean and Coq generate a structure's projections: each earlier
+    // field its type mentions is that field's projection of the same value,
+    //
+    //     Sized.items : (a: @Type) -> (s: Sized a) -> let len = Sized.len a s in Vec a len
+    //
+    // and its body is the match `s |> \ | mk f0 f1 => f1`, whose arm has
+    // `Vec a f0`, which is the type at `s = mk f0 f1` once `Sized.len`
+    // computes. So `s.items : Vec a s.len`, where the frontend gives it a
+    // size nothing names (Frontend-Dependent-Field); a use generic in the
+    // size, `to_list s.items` in DEPENDENT_FIELDS, takes either.
+
+    /// `D.f : (params) -> (s: D params) -> F`, by a match, for each field
+    /// of a struct. A field whose type mentions earlier fields is a
+    /// dependent projection: each earlier field it mentions is that field's
+    /// projection of `s`, `let len = D.len params s in Vec a len`.
+    /// See Note [Dependent projections].
     fn projections(&mut self, p: &Prepared, field_names: &[StrId]) -> Out<()> {
         let (key, span, ty, params) = (p.key, p.span, &p.ty, &p.params);
         let name = Self::kernel_name(key);
         let raws = &p.ctors[0].fields;
         for (j, (f, field_ty)) in raws.iter().enumerate() {
-            if field_names[..j].iter().any(|earlier| self.raw_mentions(field_ty, earlier.as_str())) {
-                continue;
-            }
             let value: Name = "#s".into();
             let applied = params.iter().fold(var(&name, span), |acc, p| app(acc, var(p.as_str(), span)));
-            let proj_ty = Self::replace_result(ty.clone(), raw(RawKind::Pi(value.clone(), Box::new(applied), Box::new(field_ty.clone())), span));
+            let mut field_ty = field_ty.clone();
+            for (k, earlier) in field_names[..j].iter().enumerate().rev() {
+                if !self.raw_mentions(&field_ty, earlier.as_str()) {
+                    continue;
+                }
+                let projected = params.iter().fold(var(&format!("{name}.{}", raws[k].0), span), |acc, p| app(acc, var(p.as_str(), span)));
+                let projected = app(projected, var(&value, span));
+                field_ty = raw(RawKind::Let(earlier.as_str().into(), None, Box::new(projected), Box::new(field_ty)), span);
+            }
+            let proj_ty = Self::replace_result(ty.clone(), raw(RawKind::Pi(value.clone(), Box::new(applied), Box::new(field_ty)), span));
             let binders: Vec<Name> = (0..raws.len()).map(|i| format!("#f{i}").into()).collect();
             let arm = RawArm {
                 pattern: RawPattern::Ctor { data: Some(name.clone()), tag: STRUCT_TAG.into(), fields: binders.iter().map(|b| (None, b.clone())).collect() },
