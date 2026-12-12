@@ -26,7 +26,7 @@ The test reads the tables below and checks:
 - every tag and every `See` resolves to an entry;
 - every rule and algorithm marked `yes` in its Code column is tagged somewhere,
   and every one marked `planned` is tagged nowhere;
-- a `published` rule names a theorem that covers it; a `deviation` names an
+- a `published` rule or algorithm names a theorem that covers it; a `deviation` names an
   issue or a theorem that covers it; a `conjecture` names an issue, and so
   does every assumption;
 - every rule covered by a theorem proved in Lean is tagged `-- Rule [Name]`
@@ -128,22 +128,22 @@ redistributed, or that is not fetched yet, has `-` for its path and hash.
 | PLT25 Consistency | PLT25 | Theorem 6.5 | CIC^obs with its scheme of parameterised inductive types (Section 4.1) | paper |
 | Puj22 Cast-Refl decidability | Puj22 | Theorem 5.1.2, Section 5.1.4 | CC^obs with Cast-Refl decided during conversion | Agda |
 | Lean Consistency | - | `consistency-proof/Proofs/Consistency.lean`, `consistent₁` to `consistent₄` and `consistent_poly` | every rule below that names it, at once, as `Deriv` in `consistency-proof/Proofs/Typing.lean` (Bool-Reflection as a rule derived from it, in `consistency-proof/Proofs/Booleans.lean`, and Nat-Literal as equations derived from it, in `consistency-proof/Proofs/Numerals.lean`), over any signature of inductive declarations (`SigOk`), for each bound on the universes with a model (four are built); levels are numbers, and a level-polymorphic derivation is its instances; the differences from the kernel are listed in `consistency-proof/Proofs/Syntax.lean` | Lean |
-| Lean Level comparison soundness | - | `consistency-proof/Proofs/Levels.lean`, `Lvl.leq_sound` | Algorithm [Level comparison by case split], with fuel bounding its depth: a yes holds under every assignment | Lean |
+| Lean Level comparison | - | `consistency-proof/Proofs/Levels.lean`, `Lvl.leq_sound`, `Lvl.leq_complete`, `Lvl.leq_fuel` and `Lvl.leq_iff` | Algorithm [Level comparison by case split], transcribed with fuel: a yes holds under every assignment, every inequality that holds under every assignment gets a yes, and the splits are at most `Lvl.measure` deep, so the kernel's recursion ends | Lean |
 | AC20 Non-normalisation | AC20 | Introduction and Section 2 | an impredicative Prop, proof-irrelevant equality, and a cast that reduces when its two types are definitionally equal: normalisation fails for open terms | paper |
 
 ## Algorithms
 
-| Algorithm | Source | Where in source | Status | Issue | Code |
-|---|---|---|---|---|---|
-| Normalisation by evaluation | BS91, Coq96 | not checked: not vendored | published-uncovered | - | yes |
-| Bidirectional checking | PTu00, DK21 | not checked: not vendored | published-uncovered | - | yes |
-| Typed conversion | AC05, PLT25 | PLT25 Fig. 7, algorithmic conversion; AC05 not checked: not vendored | published-uncovered | - | yes |
-| Glued evaluation | smalltt | README.md, Glued evaluation and Approximate conversion checking: top-level definitions unfold lazily, and one head on both sides compares spines first, unfolding when they differ | published-uncovered | - | yes |
-| Level comparison by case split | nanoda-level | level.rs:158-173, leq_imax_by_cases, the same split on a parameter being zero or not; soundness is Lean Level comparison soundness | published-uncovered | #479 | yes |
-| Recursor generation | Dyb94 | not checked: not vendored | published-uncovered | - | yes |
-| Transitive axioms | Lean4-CollectAxioms | CollectAxioms.lean:37-72, `collect`: an axiom, the globals in a constant's type and value, and an inductive type's constructors (line 66); the kernel adds a type's projections and recursor to its constructors | published-uncovered | - | yes |
-| Level entailment | Flo62 | not checked: not vendored; longest paths over difference constraints between levels, for the frontend's `if` | published-uncovered | - | yes |
-| Local argument synthesis | PTu00 | not checked: not vendored | published-uncovered | - | yes |
+| Algorithm | Source | Where in source | Status | Covered by | Issue | Code |
+|---|---|---|---|---|---|---|
+| Normalisation by evaluation | BS91, Coq96 | not checked: not vendored | published-uncovered | - | - | yes |
+| Bidirectional checking | PTu00, DK21 | not checked: not vendored | published-uncovered | - | - | yes |
+| Typed conversion | AC05, PLT25 | PLT25 Fig. 7, algorithmic conversion; AC05 not checked: not vendored | published-uncovered | - | - | yes |
+| Glued evaluation | smalltt | README.md, Glued evaluation and Approximate conversion checking: top-level definitions unfold lazily, and one head on both sides compares spines first, unfolding when they differ | published-uncovered | - | - | yes |
+| Level comparison by case split | nanoda-level | level.rs:158-173, leq_imax_by_cases, the same split on a parameter being zero or not | published | Lean Level comparison | - | yes |
+| Recursor generation | Dyb94 | not checked: not vendored | published-uncovered | - | - | yes |
+| Transitive axioms | Lean4-CollectAxioms | CollectAxioms.lean:37-72, `collect`: an axiom, the globals in a constant's type and value, and an inductive type's constructors (line 66); the kernel adds a type's projections and recursor to its constructors | published-uncovered | - | - | yes |
+| Level entailment | Flo62 | not checked: not vendored; longest paths over difference constraints between levels, for the frontend's `if` | published-uncovered | - | - | yes |
+| Local argument synthesis | PTu00 | not checked: not vendored | published-uncovered | - | - | yes |
 
 Glued evaluation changes no rule. Unfolding a definition is its definitional
 equation, done later than before, and two applications of one definition to
@@ -156,8 +156,12 @@ The level comparison was attributed to Lean 4 in the code, but Lean's C++
 kernel does not split cases: `is_geq_core` (Lean4, `level.cpp:483`) is a
 syntactic check, sound but incomplete. nanoda_lib, an independent Lean kernel
 in Rust, does split (`nanoda/level.rs:158-173`), which is the kernel's
-algorithm; neither has a proof. Its soundness is proved in Lean
-(`consistency-proof/Proofs/Levels.lean`); completeness is open (#479).
+algorithm; neither has a proof. The Lean model proves it sound and complete
+for levels read as numbers (`consistency-proof/Proofs/Levels.lean`, #479):
+the max-plus comparison is exact, a split keeps an inequality that holds on
+both branches, and each split lowers a measure, the undecided `imax` nodes
+plus the parameter occurrences. Sending `p` to `0` removes `p`, and sending
+it to `p + 1` decides the `imax` it was chosen for.
 Local argument synthesis fills in an argument written `_` and a level left
 out of a kernel script (#470) by first-order matching against the expected
 type and the types of the other arguments, as Pierce and Turner synthesise
@@ -460,5 +464,4 @@ only finitely branching values (#467).
 
 | Assumption | Why it is believed | What would discharge it | Issue |
 |---|---|---|---|
-| Level comparison is complete | it decides `<=` on max-plus normal forms and splits every undecided `imax` on both values of a parameter, as nanoda_lib does | a proof | #479 |
 | Proofs need not be kept | every proof the evaluator drops was type-checked, and the published systems contain the proof terms the rules would build | keeping proof terms | #465 |

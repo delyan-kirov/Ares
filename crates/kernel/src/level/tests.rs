@@ -53,6 +53,18 @@ fn nested_imax_distributes() {
 }
 
 #[test]
+fn splits_continue_until_every_imax_is_decided() {
+    let w = Level::Param(2);
+    let uv = Level::max(&u(), &v());
+    // Sending `u` to `0` leaves `imax u v` undecided on `v`.
+    assert!(Level::imax(&u(), &uv).equal(&uv));
+    let lhs = Level::max(&Level::imax(&w, &uv), &Level::imax(&u(), &w));
+    let rhs = Level::max(&Level::imax(&w, &uv), &Level::imax(&u(), &w).succ());
+    assert!(lhs.leq(&rhs));
+    assert!(!rhs.leq(&lhs));
+}
+
+#[test]
 fn display_folds_successors() {
     let names: Vec<Rc<str>> = vec!["u".into()];
     let shown = LevelDisplay { level: &u().succ().succ(), names: &names }.to_string();

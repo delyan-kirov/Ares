@@ -13,8 +13,10 @@
 //! `p := p + 1`. Without undecided `imax`, a level is a maximum of `p + k` and
 //! one constant (its max-plus normal form), where `<=` is read off directly.
 //! Lean 4's kernel does not do this: its `is_geq` is a syntactic check, sound
-//! but incomplete. The split has no source yet (the theory ledger,
-//! `documentation/type-theory/LEDGER.md`, lists it as a conjecture).
+//! but incomplete. nanoda_lib splits the same way, and the Lean model
+//! (`documentation/type-theory/consistency-proof/Proofs/Levels.lean`) proves
+//! the split sound, complete and terminating: each split removes an
+//! occurrence of `p` or decides the `imax` it was chosen for.
 //! See Algorithm [Level comparison by case split].
 //!
 //! Kernel parameters range over every level, `0` included. The surface default

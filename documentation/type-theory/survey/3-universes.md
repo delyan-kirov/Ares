@@ -43,6 +43,10 @@ check is the fallback if no proof is found.
 Open: level polymorphism over an observational theory has no published
 proof. It is part of Assume [Composition] (#478).
 
+Update (2026-12-12): the case-split comparison is proved complete and
+terminating too (#479, ledger: Lean Level comparison), so the kernel keeps it
+and Lean's incomplete check is not needed.
+
 Update (2026-11-14): the kernel's rules are proved consistent in Lean
 (`../consistency-proof/`, ledger: Lean Consistency), with a level-polymorphic derivation
 read as its instances, one per assignment of numbers to its parameters. The
