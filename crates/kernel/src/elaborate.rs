@@ -153,8 +153,11 @@ fn rests_on_assuming(sig: &Signature, id: GlobalId) -> (BTreeSet<GlobalId>, Vec<
 
 /// Elaborate the definitions of the module checked as `units[root]`, with
 /// whatever of the other modules they use, and check them with the kernel.
-/// `src` is that module's source.
-pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
+/// `src` is that module's source. With `cut`, every global a definition
+/// holds with is checked again in the signature cut down to the globals it
+/// rests on, so the axioms reported for it are checked to be all it needs; a
+/// failure is a rejection. See Note [The axiom report is complete].
+pub fn recheck_module(comp: &Compilation, root: usize, src: &str, cut: bool) -> Report {
     let module = comp.units[root].checker.module_name();
     let mut elab = Elab::new(comp, src, root);
     let items = comp.ast.slice(comp.units[root].program.items);
@@ -181,9 +184,21 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
         }
     }
     let sig = elab.items.signature();
-    for (_, name, global) in held {
+    let mut rechecked: HashMap<GlobalId, Option<String>> = HashMap::new();
+    for (key, name, global) in held {
         let Some(id) = sig.lookup(&global) else { continue };
         let (all, assumed) = rests_on_assuming(sig, id);
+        if cut {
+            let failed = all.iter().find_map(|&g| {
+                rechecked.entry(g).or_insert_with(|| crate::recheck::recheck_global(sig, g).err().map(|e| e.to_string())).clone()
+            });
+            if let Some(why) = failed {
+                let at = elab.index[&key].2;
+                let d = Diagnostic::error(Code::TypeMismatch, at, 0, format!("the kernel's re-check of `{name}` in the globals it rests on fails: {why}"));
+                elab.rejected.insert(key, d);
+                continue;
+            }
+        }
         let shown = |g: &GlobalId| sig.global(*g).name.to_string();
         let axioms = all.iter().filter(|g| matches!(sig.global(**g).kind, GlobalKind::Axiom) && !assumed.contains(g)).map(shown).collect();
         let assumed = assumed.iter().map(shown).collect();

@@ -564,7 +564,9 @@ impl Signature {
 // re-check to read, by id, by name or by any route a future change adds;
 // a term that named a global left out would name no global at all and fail.
 // So every script the tests re-check, and every one `ares check` hands to
-// the kernel, shows the claim for each of its globals directly.
+// the kernel, shows the claim for each of its globals directly. For a
+// module the frontend checks, `ares check --axioms` re-checks each global a
+// reported definition holds with in its cut (`elaborate::recheck_module`).
 //
 // The cut is closed: every global in it rests only on globals in it, and a
 // kept constructor, projection or recursor keeps its type former, since it

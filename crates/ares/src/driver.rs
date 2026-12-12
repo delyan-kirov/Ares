@@ -2320,7 +2320,7 @@ pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
     };
 
     let root = loaded.index[&loaded.root_name];
-    let report = match kernel_recheck(&run, &loaded, root) {
+    let report = match kernel_recheck(&run, &loaded, root, print.axioms) {
         Ok(report) => report,
         Err(rendered) => {
             utilities::progress::end();
@@ -2382,15 +2382,17 @@ fn holds_with(held: &kernel::elaborate::RestsOn, own: &str) -> String {
 }
 
 /// Check the definitions of module `root` again with the kernel (#634): the
-/// frontend accepted them, so a rejection is a compiler bug, rendered.
-fn kernel_recheck(run: &ModuleRun, loaded: &Loaded, root: usize) -> Result<kernel::elaborate::Report, String> {
+/// frontend accepted them, so a rejection is a compiler bug, rendered. With
+/// `cut` (`--axioms`), each global they hold with is also checked in the
+/// signature cut down to what it rests on.
+fn kernel_recheck(run: &ModuleRun, loaded: &Loaded, root: usize, cut: bool) -> Result<kernel::elaborate::Report, String> {
     let resolved = frontend::collect_resolved(run.checkers());
     let units = (0..run.programs.len())
         .map(|i| kernel::elaborate::Unit { program: &run.programs[i], checker: run.checker(i) })
         .collect();
     let comp = kernel::elaborate::Compilation { ast: run.ast(), units, resolved: &resolved };
     let (_, src_path, src) = &loaded.sources[root];
-    let mut report = kernel::elaborate::recheck_module(&comp, root, src);
+    let mut report = kernel::elaborate::recheck_module(&comp, root, src, cut);
     if report.rejected.is_empty() {
         return Ok(report);
     }
