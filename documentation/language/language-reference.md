@@ -2379,6 +2379,7 @@ ares run                       # run ./MAIN.ares
 ares run app.ares a b           # run app.ares with args `a b`
 ares check examples/FIB.ares    # a library module: type-check and run its checks
 ares check --kernel examples/FIB.ares   # also: what the kernel re-checked
+ares check --axioms examples/FIB.ares   # also: the axioms each definition rests on
 ares expand app.ares APP        # the source as the checker saw it, one module
 ares build app.ares
 ares --target=wasm32-wasi build app.ares
@@ -2428,7 +2429,9 @@ what the checker decided made explicit, and checked again. A definition the
 kernel rejects is a compiler bug, reported as an error. `ares check --kernel`
 prints which definitions the kernel checked, and why it did not check the
 others (effects, general recursion, and the other forms it does not read
-yet).
+yet). `ares check --axioms` prints the axioms each definition rests on, as
+`summed holds with only: CORE.@iadd` (Lean's `#print axioms`); a definition
+whose recursion is assumed to terminate rests on itself, `fib holds with only: fib`.
 
 ```ares-fragment
 $ @mod NAT

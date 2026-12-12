@@ -112,6 +112,10 @@ pub struct Report {
     /// The definitions the kernel rejected. The frontend accepted each, so
     /// each is a compiler bug.
     pub rejected: Vec<(String, Diagnostic)>,
+    /// Each definition in the kernel's signature, with the axioms it rests
+    /// on (Lean's `#print axioms`), by their kernel names.
+    /// See Note [The axiom report is complete].
+    pub rests_on: Vec<(String, Vec<String>)>,
 }
 
 /// Elaborate the definitions of the module checked as `units[root]`, with
@@ -126,7 +130,14 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
         let key = (module, name);
         let shown = name.to_string();
         match elab.require(key) {
-            Ok(_) => {
+            Ok(global) => {
+                if !elab.rejected.contains_key(&key) {
+                    let sig = elab.items.signature();
+                    if let Some(id) = sig.lookup(&global) {
+                        let axioms = sig.axioms(id).into_iter().map(|a| sig.global(a).name.to_string()).collect();
+                        elab.report.rests_on.push((shown.clone(), axioms));
+                    }
+                }
                 if let Some(reason) = elab.axioms.get(&key) {
                     elab.report.opaque.push((shown, reason.clone()));
                 } else if elab.assumed.get(&key) == Some(&true) || elab.lifted.contains(&key) {

@@ -101,6 +101,13 @@ signature cut down to the globals it rests on, which holds no other
 axiom (#582). `RATIONALS.ares` rests on none: the
 ring laws it needs are proved through unary naturals (#463).
 
+For a module the frontend checks, `ares check --axioms` prints the same
+report for each definition the kernel re-checked: `g holds with only: a, b`,
+or `g holds with no axioms`. The axioms there are the postulated machine
+types and operations (`@Str`, `CORE.@iadd`), externs, definitions taken as
+axioms at their types, and each definition whose recursion is assumed to
+terminate, which rests on itself (#546).
+
 ## 6. Next steps
 
 Plan step 2 is done: `documentation/syntax/ares.y` has one grammar for types and

@@ -2289,7 +2289,16 @@ fn cmd_check_kernel(path: &str) -> ExitCode {
     }
 }
 
-pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
+/// What `ares check` prints beside the types.
+#[derive(Clone, Copy, Default)]
+pub struct CheckReport {
+    /// What the kernel's re-check made of each definition.
+    pub kernel: bool,
+    /// The axioms each definition rests on.
+    pub axioms: bool,
+}
+
+pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
     if kernel_checked(Path::new(path)) {
         return cmd_check_kernel(path);
     }
@@ -2324,7 +2333,7 @@ pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
     for (name, ty) in &run.results[root] {
         println!("{name} : {}", checker.show_decl(*name, *ty));
     }
-    if kernel_report {
+    if print.kernel {
         println!();
         for name in &report.checked {
             println!("kernel: checked {name}");
@@ -2334,6 +2343,17 @@ pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
         }
         for (name, why) in &report.opaque {
             println!("kernel: not checked {name}: {why}");
+        }
+    }
+    if print.axioms {
+        println!();
+        let own = format!("{}.", loaded.root_name);
+        for (name, axioms) in &report.rests_on {
+            let shown: Vec<&str> = axioms.iter().map(|a| a.strip_prefix(own.as_str()).unwrap_or(a)).collect();
+            match shown.as_slice() {
+                [] => println!("{name} holds with no axioms"),
+                _ => println!("{name} holds with only: {}", shown.join(", ")),
+            }
         }
     }
     ExitCode::SUCCESS
