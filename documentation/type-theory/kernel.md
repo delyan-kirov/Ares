@@ -176,7 +176,10 @@ decided:
   `@Nat` and `@Int` and by a postulated comparison on another machine
   type, and a sequence piece `[p1, .., pk]` is `k` steps of its
   `@ISeqView`, each a `SeqView.More` pattern on the view of what is left.
-  The empty match, `@absurd` on a union with no constructors, is the
+  A string piece of a `++` pattern, `"GET " ++ path`, is the piece of its
+  bytes through the string's view, which the checker records as it does
+  a sequence piece's, so no prefix test is trusted; a whole string beside
+  such pieces in one column is its bytes with nothing left. The empty match, `@absurd` on a union with no constructors, is the
   kernel's match with no arms: the recursor with no methods.
 - `@Nat`, `@Int`, `Bool` and CORE's `+`, `*`, `==` and `<` on `@Nat` are the
   prelude's, so sizes compute, and so are the operators the checker folds in
@@ -285,7 +288,7 @@ decided:
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
 prints each definition as `checked`, or `not checked` with why (tensor
-builtins, patterns and slices; string pieces of `++` patterns; literals
+builtins, patterns and slices; literals
 built through an interface at compile time; proofs of `&` propositions,
 #540). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is

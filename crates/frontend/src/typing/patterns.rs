@@ -345,11 +345,16 @@ impl<'a> Checker<'a> {
     /// One fixed piece of a `++` pattern, matched from the front (`view` is
     /// `@ISeqView`) or the back (`@ISeqViewBack`). A string literal strips a
     /// literal prefix or suffix of a `@Str`; a closed `[..]` steps the view.
+    /// A string piece records the view too: the kernel reads it as the
+    /// `[..]` of its bytes.
+    /// See Note [Matches compiled to case trees].
     pub(super) fn type_concat_piece(&mut self, piece: Aol<Pattern>, expected: Type, view: StrId) -> Result<()> {
         let r = match self.pnode(piece) {
             Pattern::Str(_) => {
                 let str_ty = self.unifier.types.con(ty::STR);
-                self.unifier.unify(expected, str_ty, "in a string `++` pattern")
+                self.unifier
+                    .unify(expected, str_ty, "in a string `++` pattern")
+                    .and_then(|()| self.sequence_pattern_hook_check(piece, expected, view).map(drop))
             }
             Pattern::List(elems) => {
                 let elems = self.ast.slice(*elems);

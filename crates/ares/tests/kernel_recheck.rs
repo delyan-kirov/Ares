@@ -149,7 +149,10 @@ fn the_kernel_states_matches_compiled_to_case_trees() {
     // (`classify`, `band`, `greet` on strings), guards (`sgn`), alternatives
     // (`warm`), several arguments (`both_zero`, `quadrant`), tuples
     // (`swap_sum`) and sequence views (`two`, `last`, `ends`) compile to
-    // nested kernel matches and `if`s.
+    // nested kernel matches and `if`s. A string piece of a `++` pattern is
+    // the piece of its bytes through the string's view, from the front
+    // (`route`, `strip2`) or the back (`ext`, `inner`, `greet`), and a whole
+    // string beside such pieces the same view with nothing left (`exactly`).
     let cases: &[(&str, &[&str])] = &[
         ("examples/MATCH.ares", &["depth", "peel", "classify", "unwrap"]),
         ("examples/RANGES.ares", &["band", "grade"]),
@@ -157,7 +160,8 @@ fn the_kernel_states_matches_compiled_to_case_trees() {
         ("examples/WHEN_GUARDS.ares", &["sgn", "cmp"]),
         ("examples/OR_PATTERNS.ares", &["warm", "small"]),
         ("examples/MULTI_ARM_LAMBDA.ares", &["both_zero", "quadrant", "swap_sum"]),
-        ("examples/SEQ_SPLIT.ares", &["two", "last", "ends"]),
+        ("examples/SEQ_SPLIT.ares", &["two", "last", "ends", "ext", "inner", "greet"]),
+        ("examples/STR_PREFIX.ares", &["route", "ck_empty_prefix", "ck_too_long", "exactly", "strip2"]),
     ];
     assert_checked(cases);
 }
