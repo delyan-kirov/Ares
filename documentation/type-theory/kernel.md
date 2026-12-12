@@ -284,9 +284,10 @@ decided:
   by level parameters, so such a definition is named.
 
 What the kernel cannot state yet is named, not hidden: `ares check --kernel`
-prints each definition as `checked`, or `not checked` with why (types
-that recurse through each other, #546; tensor patterns and slices,
-string pieces of `++` patterns). A definition whose body is the problem is
+prints each definition as `checked`, or `not checked` with why (tensor
+builtins, patterns and slices; string pieces of `++` patterns; literals
+built through an interface at compile time; proofs of `&` propositions,
+#540). A definition whose body is the problem is
 an axiom at its type, so what uses it is still checked. One departure is
 named rather than reported: the frontend equates sizes by their normal form
 (`n + n` is `2 * n`), and the kernel's conversion only computes, so a
@@ -299,12 +300,13 @@ annotation now waits for the parameter's type, so the parameter is the
 struct it meets, not a record bridged to it. `crates/ares/tests/kernel_recheck.rs` runs the
 re-check over the library and every example.
 
-Over the examples and the library the kernel checks about 2650 definitions
-in full, about 155 of them assuming their recursion terminates, and names
-about 290. The re-check has found two frontend gaps so
+Over the examples, the library and every application module the kernel
+checks about 4500 definitions, about 470 of them assuming their recursion
+terminates, takes about 800 externs as axioms, and names about 50. The
+re-check has found two frontend gaps so
 far: a `&{e: @Type}` field passed where a declaration takes a `@Row`, and an
 index of a family at a bare `@Type` that took a type at any level, which
-the frontend now refuses. Next: the constraints between levels, the other
-opaque categories by size, then retiring `check.checker` and the scripts
-(#634).
+the frontend now refuses. Next: the named categories that need no
+decision, the kernel in `ares build`, then retiring `check.checker` and the
+scripts (#634).
 
