@@ -186,12 +186,15 @@ type VariantPayload = Vec<(Option<StrId>, Type)>;
 
 /// The effects one handler handles, in the order its clauses first name
 /// them, each with the instance of its parameters the handler fixes (a
-/// [`TypeNode::Tuple`] of them, or [`TypeNode::RowEmpty`] for none), and the
-/// effect each clause handles.
+/// [`TypeNode::Tuple`] of them, or [`TypeNode::RowEmpty`] for none), the
+/// effect each clause handles, and the type each clause sees its operation
+/// at, by clause: the operation's own types are rigid there, one per clause
+/// (see `Unifier::instantiate_for_handler`).
 #[derive(Clone, Debug)]
 pub struct Handled {
     pub effects: Vec<(StrId, Type)>,
     pub clauses: Vec<StrId>,
+    pub ops: Vec<Option<Type>>,
 }
 
 pub struct Checker<'a> {
@@ -1720,7 +1723,8 @@ impl<'a> Checker<'a> {
     pub fn handled(&self, e: Aol<Expr>) -> Option<Handled> {
         let h = self.handlers.get(&e)?;
         let effects = h.effects.iter().map(|(n, args)| (*n, self.unifier.zonk(*args))).collect();
-        Some(Handled { effects, clauses: h.clauses.clone() })
+        let ops = h.ops.iter().map(|t| t.map(|t| self.unifier.zonk(t))).collect();
+        Some(Handled { effects, clauses: h.clauses.clone(), ops })
     }
 
     pub fn expr_type(&self, e: Aol<Expr>) -> Option<String> {

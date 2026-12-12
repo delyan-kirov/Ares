@@ -225,7 +225,10 @@ decided:
   method per operation, each resuming with `k : Res -> @Comp r b`, to a
   map from computations in `<E1 .. En | r>` to ones in `r`. An operation a
   handler names no clause for is performed again in the handler's row, as
-  an outer handler of the same effect serves it. A row that names an
+  an outer handler of the same effect serves it. A method takes the
+  operation's own types first, and the opaque type a clause sees for each,
+  "`a` of `Stm.read`", is that binder: the checker records the type each
+  clause sees its operation at. A row that names an
   effect without its arguments, `<Async>`, has the ones the checker
   inferred: the definition's type is the checker's, and each argument it
   generalises is one more field after the `&` ones, a type or a row, which

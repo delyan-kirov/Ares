@@ -3497,6 +3497,8 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             TypeNode::Con(name) if name.as_str() == "{}" => self.unit_type(span),
             // The checker's spine for `@Tensor n a`.
             TypeNode::Con(name) if name.as_str() == "@tensor" => self.machine_type("@Tensor", span),
+            // See Note [A clause's own types].
+            TypeNode::Con(name) if name.as_str().starts_with('`') && scope.is_local(name) => Ok(var(scope.local(name).expect("a local"), span)),
             TypeNode::Con(name) => self.type_name(None, name, scope, span),
             TypeNode::Nat(n) => Ok(raw(RawKind::Nat(n), span)),
             TypeNode::NatAdd(a, b) => Ok(raw(RawKind::Operator("+".into(), vec![self.frontend_type(a, scope)?, self.frontend_type(b, scope)?]), span)),

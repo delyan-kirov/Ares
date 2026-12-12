@@ -253,6 +253,14 @@ fn the_kernel_states_types_that_recurse_through_a_computation() {
 }
 
 #[test]
+fn the_kernel_states_a_clause_s_own_types() {
+    // `attempt`'s clause for `Stm.read`, whose type `a` each use chooses,
+    // resumes with an `a` of the clause's own: the method's own binder.
+    // See Note [A clause's own types].
+    assert_checked(&[("library/ARESxSTM.ares", &["attempt"])]);
+}
+
+#[test]
 fn the_kernel_states_builtin_formers_and_pairs_as_strictly_positive() {
     // `Json` holds itself in a `@Vec` and in a pair nested in a `List`,
     // `Tree` in a pair beside an `Opt`, and `Node` under a `@TVar`: each a
