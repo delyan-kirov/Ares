@@ -17,6 +17,12 @@ universe from a `Hierarchy` of them. A hierarchy of `N` universes lives in
 `ZFSet.{N}` (see the construction), so the model covers the kernel's levels up
 to a bound `N` fixed in advance: a theory cannot model its own universes all at
 once.
+
+A universe is closed under well-founded trees with shapes and positions in
+it (`IsUniverse.w_mem`), which bounds an infinitely branching inductive type.
+The hierarchy's universes get it from Lean's own inductive types
+(`Proofs/Hierarchy.lean`), as Aczel's universes get it from the type
+theory they are built in.
 -/
 
 universe u
@@ -74,6 +80,16 @@ structure IsUniverse (G : ZFSet.{u}) : Prop where
   union_mem : ∀ (I : ZFSet.{u}) (F : ZFSet.{u} → ZFSet.{u}),
     I ∈ₛ G → (∀ i, i ∈ₛ I → F i ∈ₛ G) → sUnion (image F I) ∈ₛ G
   omega_mem : omegaSet ∈ₛ G
+  /-- Well-founded trees: given shapes `A`, the positions `B a` of a node of
+  shape `a`, and `sup` building a node from its shape and its children (read
+  only at the positions, and in `G` when they are), some set of `G` holds every
+  node whose children it holds. An infinitely branching inductive type is
+  bounded by such a set (Rule [Positivity-Branching]). -/
+  w_mem : ∀ (A : ZFSet.{u}) (B : ZFSet.{u} → ZFSet.{u}) (sup : ZFSet.{u} → (ZFSet.{u} → ZFSet.{u}) → ZFSet.{u}),
+    A ∈ₛ G → (∀ a, a ∈ₛ A → B a ∈ₛ G) →
+    (∀ a F F', a ∈ₛ A → (∀ b, b ∈ₛ B a → F b = F' b) → sup a F = sup a F') →
+    (∀ a F, a ∈ₛ A → (∀ b, b ∈ₛ B a → F b ∈ₛ G) → sup a F ∈ₛ G) →
+    ∃ X, X ∈ₛ G ∧ ∀ a F, a ∈ₛ A → (∀ b, b ∈ₛ B a → F b ∈ₛ X) → sup a F ∈ₛ X
 
 namespace IsUniverse
 

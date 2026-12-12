@@ -574,7 +574,10 @@ impl Signature {
 // extends it with globals no term of `g`'s derivation names, which the
 // derivation cannot meet: `g` holds there too, and is not checked again.
 // The tests check this weakening for every signature between the cut and
-// the whole one.
+// the whole one, and the Lean model proves it: a derivation over the cut is
+// one over any signature that holds the cut's declarations renumbered in
+// order (`Deriv.mapG` in
+// `documentation/type-theory/consistency-proof/Proofs/Weakening.lean`).
 //
 // One check stays on the whole signature: a declaration's record of its
 // globals must run without a gap, and a global between them that the

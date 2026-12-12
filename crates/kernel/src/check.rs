@@ -933,8 +933,9 @@ fn uniform_params(params: &[Param], ctors: &[RawConstructor]) -> usize {
 // `@` and the elaborator puts every global of a module under its module's
 // name. Interaction trees, the coinductive form of the same model, keep
 // `X` strictly positive too, so the rule stands once computations may
-// diverge, as `@Di` ones will (#546, #572). The Lean model has no branching fields yet (#467),
-// so the rule is a deviation. See Rule [Positivity-Eff].
+// diverge, as `@Di` ones will (#546, #572). The Lean model has branching
+// fields but no effects (#467), so the rule is a deviation. See Rule
+// [Positivity-Eff].
 
 // ## Bidirectional checking
 

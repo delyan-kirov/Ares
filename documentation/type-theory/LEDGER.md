@@ -50,7 +50,7 @@ The design questions behind the rules, compared across systems, are the
 | `conjecture` | no source; names an issue |
 
 Each published theorem covers its own fragment. Lean Consistency covers every
-rule that names it at once (all but Positivity-Branching): it is the kernel's rules together, proved consistent in Lean
+rule that names it at once: it is the kernel's rules together, proved consistent in Lean
 (#481). It proves consistency only; normalisation and decidability of the
 whole kernel are not proved, and the published theorems that give them each
 cover a fragment.
@@ -182,8 +182,13 @@ reported for it (#582, Note [The axiom report is complete] in
 `ares check` hands to the kernel, shows it for each of its globals. That a
 global checked in its cut holds in the whole signature too is weakening,
 argued in that Note and tested for every signature between the two
-(`a_global_holds_in_every_signature_between_its_cut_and_the_whole`, #630);
-the Lean model does not state it.
+(`a_global_holds_in_every_signature_between_its_cut_and_the_whole`, #630).
+The Lean model proves it for its rules (#467,
+`consistency-proof/Proofs/Weakening.lean`): a derivation over a signature
+is one over any signature that holds its declarations renumbered in order,
+its globals renumbered (`Deriv.mapG`), and so is a declaration's
+well-formedness (`DeclWith.mapG`). That the edges are complete stays shown
+per script, so the row stays published-uncovered.
 
 ## Rules
 
@@ -239,7 +244,7 @@ the Lean model does not state it.
 | Data-Mutual | Lean4-inductive | inductive.cpp:229-283, the types of a mutual declaration share their parameters and universe; inductive.cpp:619-700, one motive per type and the minor premises of every type's constructors in each recursor; here each motive has its own level | deviation | - | #634 | yes |
 | Data-Nested | Lean4-inductive | inductive.cpp:973-1166, `elim_nested_inductive_fn`: a nested occurrence `I Ds` whose parameters mention the new types and no local variable becomes an auxiliary member of the mutual declaration, its constructors `I`'s at `Ds`; inductive.cpp:915, `restore_nested`, maps the recursors back to `I Ds`. Here the occurrence is a member as written, without the round trip, and the nested type has no indices | deviation | - | #467 | yes |
 | Positivity-Restricted | Dyb94 | not checked: not vendored; a nested occurrence is a member of the block (Data-Nested), so every recursive field is still `D params ys` of a member | deviation | Lean Consistency | #467 | yes |
-| Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency | #467 | yes |
+| Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency, Lean Consistency | - | yes |
 | Positivity-Eff | AAG05, XZHH20, PLT25 | AAG05 and XZHH20 not checked: not vendored; the free monad over a container, and its coinductive form the interaction trees, hold their result type strictly positively; PLT25 Section 4.1, recursive calls in strictly positive positions. A field `(a: A) -> @Comp r (D params ys)` or `@Eff r (D params ys)`, with `A` and `r` free of the block, is a plain field, without induction hypothesis | deviation | - | #467 | yes |
 | Effect-Postulates | PP09, AAG05 | not checked: not vendored; PP09, a handler as the homomorphism out of the free model of an effect's operations; AAG05, that free model as a container. The elaborator postulates `@Label`, `@Eff r B` at `B`'s level, the operations and the handlers, with each effect label's reach (the declared types its operations mention, through the module's declarations), and defines `@Row`, `@Member`, `@Sub`, `@Comp` and `@pure`, `@bind`, `@lift` by a match on the row over the postulates `@Eff.pure`, `@Eff.bind` and `@Eff.lift`; none computes on an effectful computation. The machine types `@TVar a` and `@Chan a` are postulated locations, whose parameter types the store an effect reads and writes, so in the model they hold no `a` | deviation | - | #569 | yes |
 | Quot-Form | PT22 | Section 4.1, A/(R, Rr, Rs, Rt) | published | PT22 Quotients, Lean Consistency | - | yes |
@@ -311,8 +316,8 @@ How the deviations differ from their sources:
   is the one a plain field gives. Interaction trees (XZHH20), the model
   once computations may diverge (`@Di`, #546, #572), hold `X` strictly
   positively too. PLT25's model admits such fields once `@Eff` is that
-  inductive type; the Lean model has no branching fields yet (#467), and
-  no effects (Note [Computations are strictly positive] in
+  inductive type; the Lean model has branching fields but no effects
+  (Note [Computations are strictly positive] in
   `crates/kernel/src/check.rs`).
 - **Effect-Postulates.** The sources define the free monad and its
   handlers, which compute; the kernel postulates them, so an effectful
@@ -456,9 +461,17 @@ rule is added and the stack no longer bounds the chain (#617, Note
 [Successor chains are walked, not recursed] in `crates/kernel/src/nbe.rs`).
 
 Positivity-Branching admits a recursive field `(a: A) -> D params ys`, whose
-induction hypothesis is `(a: A) -> P ys (f a)`. PLT25's model covers it, but
-the Lean model does not yet: its family is built in `ω` stages, which reach
-only finitely branching values (#467).
+induction hypothesis is `(a: A) -> P ys (f a)`, with any number of binders.
+PLT25's model covers it, and so does the Lean model (#467): its family is the
+least relation closed under the constructors, which `ω` stages would not
+reach, and a set because every universe of the model is closed under
+well-founded trees (`IsUniverse.w_mem` in
+`consistency-proof/Proofs/Universes.lean`, which the hierarchy's universes
+get from Lean's own inductive types). The recursor is the least relation
+closed under the methods, a function on the family. Where the kernel's
+Data-Iota passes `\a => D.elim ... (f a)` as the induction hypothesis into a
+proposition, the model's passes `irr`; the two are convertible by
+Proof-Irrelevance.
 
 ## Assumptions
 
