@@ -29,7 +29,7 @@
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use crate::inductive::{canonical, constructor_value, data_value, numeral_value, recursor_value, ConstructorVal, DataVal, RecursorArgs};
+use crate::inductive::{canonical, constructor_value, data_value, numeral_value, predecessor, recursor_value, ConstructorVal, DataVal, RecursorArgs};
 use crate::level::Level;
 use crate::observational::{cast, eq};
 use crate::signature::{Computed, GlobalId, GlobalKind, Signature};
@@ -427,6 +427,21 @@ fn read_back(sig: &Signature, mode: Unfolding, depth: Lvl, v: &Val) -> Term {
             let head = Term::Global(sig.data(d.data).global, d.levels.clone());
             quote_spine(sig, depth, head, &d.params)
         }
+        // Rule [Nat-Literal]
+        // See Note [Successor chains are walked, not recursed].
+        Val::Constructor(_) if predecessor(sig, v).is_some() => {
+            let succ = Term::Global(sig.builtins().expect("a successor of the prelude's `@Nat`").succ, Rc::new([]));
+            let mut count = 0usize;
+            let mut base = v.clone();
+            while let (Val::Constructor(_), Some(p)) = (&base, predecessor(sig, &base)) {
+                count += 1;
+                base = match mode {
+                    Unfolding::Folded => p,
+                    Unfolding::Unfolded => p.force(sig).clone(),
+                };
+            }
+            (0..count).fold(quote(sig, depth, &base), |t, _| Term::app(succ.clone(), t))
+        }
         Val::Constructor(c) => {
             // The constructor as written: the uniform parameters and its
             // fields, at the indices it states, cast to the value's own
@@ -550,6 +565,28 @@ fn quote_neutral(sig: &Signature, mode: Unfolding, depth: Lvl, n: &Neutral) -> T
 //
 // What still walks the chain: a recursor on a numeral, and arithmetic with
 // one side a variable, such as `n + 500`, which builds 500 constructors
-// around `n`; comparing two such values recurses once per constructor, so
-// that depth is bounded by the stack, as any deep term is.
+// around `n`. Both are loops, and so is every rule that looks through such a
+// chain (See Note [Successor chains are walked, not recursed]).
+// See Rule [Nat-Literal].
+
+// Note [Successor chains are walked, not recursed]
+//
+// `n + 5000` for a variable `n` is `@Nat.Succ` 5000 times around `n`, and
+// so is `(n + 4999) + 1`. Conversion (`conv_by_structure`), Eq-Ctor (`eq`)
+// and Cast-Ctor (`cast`) on two such values each take the same step 5000
+// times: two successors are equal when their fields are, `@Nat.Succ.{ x } ~
+// @Nat.Succ.{ y }` is `x ~ y`, and a cast of `@Nat.Succ.{ x }` is the
+// successor of `x` cast. Each walks the chain in a loop, a numeral `k > 0`
+// counting as the successor of `k - 1` (`inductive::predecessor`), until one
+// side is not a successor; the rule for constructors then decides that last
+// pair as it always did. The loop takes exactly the steps the recursion
+// took, so the relation and the values are unchanged, and no rule is added:
+// only the stack depth no longer grows with the chain. Lean's kernel takes
+// the same step, `is_nat_succ` and `is_def_eq_offset`
+// (Lean4-type-checker, type_checker.cpp:1037-1059), though by recursion.
+//
+// Reading a chain back (`read_back`) and freeing one (`ConstructorVal`'s
+// `Drop`) are loops too. The term read back is still a chain of
+// applications, which the printer shows as `n + 5000` without recursing,
+// but which is freed by recursion, as any deep term is.
 // See Rule [Nat-Literal].

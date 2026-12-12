@@ -435,7 +435,11 @@ machine arithmetic agrees with each definition is checked, not proved (#617):
 `arithmetic_on_numerals_agrees_with_the_definitions` in
 `crates/kernel/src/check/tests.rs` compares the two on small numerals, where
 the definitions can still be unfolded. A result past 2^64 is left to the
-definition.
+definition. Arithmetic with one side a variable, `n + 5000`, still builds
+the chain of successors around `n`; conversion, Eq-Ctor and Cast-Ctor walk
+such a chain in a loop that takes the steps their recursion took, so no
+rule is added and the stack no longer bounds the chain (#617, Note
+[Successor chains are walked, not recursed] in `crates/kernel/src/nbe.rs`).
 
 Positivity-Branching admits a recursive field `(a: A) -> D params ys`, whose
 induction hypothesis is `(a: A) -> P ys (f a)`. PLT25's model covers it, but

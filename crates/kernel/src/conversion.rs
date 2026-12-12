@@ -20,7 +20,7 @@
 
 use std::rc::Rc;
 
-use crate::inductive::{data_level, expand_numeral, field_type, param_type};
+use crate::inductive::{data_level, expand_numeral, field_type, param_type, predecessor};
 use crate::level::Level;
 use crate::nbe::{apply, fst, global_type, snd, Lvl, Neutral, Val};
 use crate::observational::{native_pi, relation_type};
@@ -174,6 +174,17 @@ impl ConversionChecker<'_> {
     /// Values of a type with no extensionality rule: canonical values by
     /// constructor, neutrals by head and spine.
     fn conv_by_structure(&mut self, a: &Val, b: &Val) -> bool {
+        // Rule [Nat-Literal]
+        // See Note [Successor chains are walked, not recursed].
+        let (mut a, mut b) = (a.clone(), b.clone());
+        while !matches!((&a, &b), (Val::Nat(_), Val::Nat(_))) {
+            let (Some(x), Some(y)) = (predecessor(self.sig, &a), predecessor(self.sig, &b)) else { break };
+            if self.same_application(&x, &y) {
+                return true;
+            }
+            (a, b) = (self.strip_casts(&x), self.strip_casts(&y));
+        }
+        let (a, b) = (&a, &b);
         match (a, b) {
             // Only a proposition has the witness as a value, whatever its sort
             // looked like.

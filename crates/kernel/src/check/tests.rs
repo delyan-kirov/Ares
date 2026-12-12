@@ -532,6 +532,23 @@ fn arithmetic_on_numerals_agrees_with_the_definitions() {
     }
 }
 
+// `n + 20000` for a variable `n` is a chain of 20000 successors around `n`:
+// conversion, Eq-Ctor and Cast-Ctor walk it in a loop, and so do reading it
+// back and freeing it. See Note [Successor chains are walked, not recursed].
+#[test]
+fn long_successor_chains_do_not_recurse() {
+    let sig = accept(
+        r"
+$ s : (n: @Nat) -> n + 20000 ~ (n + 19999) + 1 = @refl (n + 20000)
+$ e : (n: @Nat) -> (n + 20000 ~ 19999) -> @Bottom = \p => p
+$ c : (n: @Nat) -> @cast @Nat @Nat @tt (n + 20000) ~ n + 20000 = @refl (n + 20000)
+$ v : @Nat -> @Nat = \n => n + 5000
+",
+    );
+    assert_eq!(normal_form(&sig, "v").unwrap(), "\\n => n + 5000");
+    reject("$ s : (n: @Nat) -> n + 20000 ~ n + 19999 = @refl (n + 20000)\n", "expected `(n + 1) ~ n`, found `n ~ n`");
+}
+
 // ## Matches (#543)
 
 const NAT_VEC: &str = r"
