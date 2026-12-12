@@ -188,7 +188,8 @@ decided:
   the declaration of `T` that module `M` sees, its own or one it imports:
   `O.Opt` under `$ @import O = ARESxOPT` is CORE's `Opt`. `M.T.{ .. }`
   with `M` a module or an alias is a literal or a pattern of `M`'s struct
-  `T` (#449).
+  `T` (#449). A bare constructor `.Tag`, whose union the expected type
+  gives, is a constructor of the union the checker found its type to be.
 - Effects stay outside the kernel (#569): it types them and never runs
   them. A row is data over postulated labels, one per effect applied to its
   arguments, in the order the row is written or the checker has it, which

@@ -1891,6 +1891,23 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         Some((module, name))
     }
 
+    /// The union constructor `e`, `M.T.Tag` or `.Tag`, belongs to: the one
+    /// it names, or the one the checker found its type to be.
+    fn variant_key(&self, e: Aol<Expr>, module: Option<StrId>, ty: Option<StrId>, scope: &Scope) -> Out<Key> {
+        let Some(ty) = ty else {
+            let checker = self.comp.units[scope.unit].checker;
+            let t = checker.expr_ty(e).ok_or("a constructor whose type the checker did not record")?;
+            let types = checker.types();
+            let mut head = t;
+            while let TypeNode::App(f, _) = types.node(head) {
+                head = f;
+            }
+            let TypeNode::Con(name) = types.node(head) else { return Err("a constructor whose type the checker left open".into()) };
+            return self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"));
+        };
+        self.type_key(module, ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))
+    }
+
     // ## Declared types
 
     /// A declared type's signature, with a universe to be set by
@@ -2698,12 +2715,11 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                 self.reference(key, scope)?;
                 self.construct(e, key, StrId::intern(STRUCT_TAG), self.ast().slice(*fields), scope, span)
             }
-            Expr::Variant { module, ty: Some(ty), tag, fields } => {
-                let key = self.type_key(*module, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
+            Expr::Variant { module, ty, tag, fields } => {
+                let key = self.variant_key(e, *module, *ty, scope)?;
                 self.reference(key, scope)?;
                 self.construct(e, key, *tag, self.ast().slice(*fields), scope, span)
             }
-            Expr::Variant { ty: None, .. } => Err("a constructor whose type is left to the context".into()),
             Expr::StructLit { ty, fields, spread: None } => {
                 let name = ty.or_else(|| resolved.struct_lit_names.get(&e).copied()).ok_or("a struct literal of no named type")?;
                 let key = self.type_key(None, name, scope).ok_or_else(|| format!("the type `{name}`, which no module in scope declares"))?;

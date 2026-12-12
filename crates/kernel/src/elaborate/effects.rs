@@ -497,8 +497,8 @@ impl<'a> Elab<'_, 'a, '_> {
                 let name = self.comp.resolved.struct_lit_names[&e];
                 self.struct_step(e, Some(*m), name, *fields, scope, span, bound)
             }
-            Expr::Variant { module, ty: Some(ty), tag, fields } => {
-                let key = self.type_key(*module, *ty, scope).ok_or_else(|| format!("the type `{ty}`, which no module in scope declares"))?;
+            Expr::Variant { module, ty, tag, fields } => {
+                let key = self.variant_key(e, *module, *ty, scope)?;
                 self.reference(key, scope)?;
                 let fields = self.ast().slice(*fields).to_vec();
                 let built = self.construct_bare(key, *tag, &fields, scope, span, Some(bound))?;

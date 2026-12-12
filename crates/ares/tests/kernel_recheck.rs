@@ -270,6 +270,18 @@ fn the_kernel_states_names_qualified_by_a_module() {
     assert_checked(cases);
 }
 
+#[test]
+fn the_kernel_states_constructors_typed_by_their_context() {
+    // A bare `.Tag` belongs to the union the checker found its type to be:
+    // `.None` as a `Maybe @Int`, `.Susp.{ k }` in a handler clause.
+    let cases: &[(&str, &[&str])] = &[
+        ("examples/AGTxSUM.ares", &["none_i", "some_i", "boxed"]),
+        ("examples/STRINGS.ares", &["items"]),
+        ("examples/FINALE.ares", &["spawn"]),
+    ];
+    assert_checked(cases);
+}
+
 /// Each `(file, names)`: the file checks, and the kernel checks each name.
 fn assert_checked(cases: &[(&str, &[&str])]) {
     for (file, names) in cases {
