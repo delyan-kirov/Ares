@@ -450,19 +450,21 @@ impl Signature {
     /// The signature of the globals in `keep` alone, in their order and
     /// numbered from 0, with the declarations whose type formers are kept.
     /// A term that names a global left out names `GlobalId::MAX`, which is
-    /// no global, and a builtin left out is `GlobalId::MAX` too.
+    /// no global, and a builtin left out is `GlobalId::MAX` too. Its cost is
+    /// in the size of the cut, not of the whole signature, so cutting it
+    /// once per global is not quadratic in the signature.
     pub(crate) fn restrict(&self, keep: &BTreeSet<GlobalId>) -> Signature {
-        let mut ids = vec![GlobalId::MAX; self.globals.len()];
-        for (new, old) in keep.iter().enumerate() {
-            ids[*old as usize] = new as GlobalId;
-        }
-        let mut data_ids = vec![DataId::MAX; self.datas.len()];
-        let mut kept_datas = Vec::new();
-        for (old, decl) in self.datas.iter().enumerate().filter(|(_, d)| keep.contains(&d.global)) {
-            data_ids[old] = kept_datas.len() as DataId;
-            kept_datas.push(decl);
-        }
-        let global = |g: GlobalId| ids.get(g as usize).copied().unwrap_or(GlobalId::MAX);
+        let kept: Vec<GlobalId> = keep.iter().copied().collect();
+        let mut old_datas: Vec<DataId> = kept
+            .iter()
+            .filter_map(|&g| match self.globals[g as usize].kind {
+                GlobalKind::Data(d) if self.datas[d as usize].global == g => Some(d),
+                _ => None,
+            })
+            .collect();
+        old_datas.sort_unstable();
+        let kept_datas = old_datas.iter().map(|&d| &self.datas[d as usize]);
+        let global = |g: GlobalId| kept.binary_search(&g).map_or(GlobalId::MAX, |new| new as GlobalId);
         let term = |t: &Rc<Term>| Rc::new(renumber(t, &global));
         let param = |p: &Param| Param {
             name: p.name.clone(),
@@ -470,9 +472,8 @@ impl Signature {
             level: p.level.clone(),
         };
         let data = |d: DataId| {
-            let new = data_ids[d as usize];
-            assert!(new != DataId::MAX, "a global is kept without its declaration's type former");
-            new
+            let new = old_datas.binary_search(&d).expect("a global is kept without its declaration's type former");
+            new as DataId
         };
         let mut out = Signature {
             prelude: keep.range(..self.prelude).count() as GlobalId,
@@ -563,7 +564,9 @@ impl Signature {
 // re-check to read, by id, by name or by any route a future change adds;
 // a term that named a global left out would name no global at all and fail.
 // So every script the tests re-check, and every one `ares check` hands to
-// the kernel, shows the claim for each of its globals directly.
+// the kernel, shows the claim for each of its globals directly. For a
+// module the frontend checks, `ares check --axioms` re-checks each global a
+// reported definition holds with in its cut (`elaborate::recheck_module`).
 //
 // The cut is closed: every global in it rests only on globals in it, and a
 // kept constructor, projection or recursor keeps its type former, since it

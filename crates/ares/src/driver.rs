@@ -2289,7 +2289,16 @@ fn cmd_check_kernel(path: &str) -> ExitCode {
     }
 }
 
-pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
+/// What `ares check` prints beside the types.
+#[derive(Clone, Copy, Default)]
+pub struct CheckReport {
+    /// What the kernel's re-check made of each definition.
+    pub kernel: bool,
+    /// The axioms each definition rests on.
+    pub axioms: bool,
+}
+
+pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
     if kernel_checked(Path::new(path)) {
         return cmd_check_kernel(path);
     }
@@ -2311,7 +2320,7 @@ pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
     };
 
     let root = loaded.index[&loaded.root_name];
-    let report = match kernel_recheck(&run, &loaded, root) {
+    let report = match kernel_recheck(&run, &loaded, root, print.axioms) {
         Ok(report) => report,
         Err(rendered) => {
             utilities::progress::end();
@@ -2324,7 +2333,7 @@ pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
     for (name, ty) in &run.results[root] {
         println!("{name} : {}", checker.show_decl(*name, *ty));
     }
-    if kernel_report {
+    if print.kernel {
         println!();
         for name in &report.checked {
             println!("kernel: checked {name}");
@@ -2336,19 +2345,54 @@ pub fn cmd_check(path: &str, kernel_report: bool) -> ExitCode {
             println!("kernel: not checked {name}: {why}");
         }
     }
+    if print.axioms {
+        println!();
+        let own = format!("{}.", loaded.root_name);
+        for held in &report.rests_on {
+            println!("{}", holds_with(held, &own));
+        }
+    }
     ExitCode::SUCCESS
 }
 
+/// What `ares check --axioms` says definition `held.name` holds with, the
+/// names of module `own` (written `M.`) shown bare. A constant whose recursion
+/// is assumed is named by the definition it belongs to, a lifted recursive
+/// `let` by its owner.
+fn holds_with(held: &kernel::elaborate::RestsOn, own: &str) -> String {
+    let bare = |n: &str| n.strip_prefix(own).unwrap_or(n).to_string();
+    let axioms: Vec<String> = held.axioms.iter().map(|a| bare(a)).collect();
+    let mut assumed: Vec<String> = Vec::new();
+    for a in &held.assumed {
+        let owner = bare(a.split("#let.").next().unwrap_or(a));
+        if !assumed.contains(&owner) {
+            assumed.push(owner);
+        }
+    }
+    let mut line = match axioms.as_slice() {
+        [] => format!("{} holds with no axioms", held.name),
+        _ => format!("{} holds with only: {}", held.name, axioms.join(", ")),
+    };
+    match assumed.as_slice() {
+        [] => {}
+        [one] if *one == held.name => line.push_str(" (assuming its recursion terminates)"),
+        _ => line.push_str(&format!(" (assuming the recursion of {} terminates)", assumed.join(", "))),
+    }
+    line
+}
+
 /// Check the definitions of module `root` again with the kernel (#634): the
-/// frontend accepted them, so a rejection is a compiler bug, rendered.
-fn kernel_recheck(run: &ModuleRun, loaded: &Loaded, root: usize) -> Result<kernel::elaborate::Report, String> {
+/// frontend accepted them, so a rejection is a compiler bug, rendered. With
+/// `cut` (`--axioms`), each global they hold with is also checked in the
+/// signature cut down to what it rests on.
+fn kernel_recheck(run: &ModuleRun, loaded: &Loaded, root: usize, cut: bool) -> Result<kernel::elaborate::Report, String> {
     let resolved = frontend::collect_resolved(run.checkers());
     let units = (0..run.programs.len())
         .map(|i| kernel::elaborate::Unit { program: &run.programs[i], checker: run.checker(i) })
         .collect();
     let comp = kernel::elaborate::Compilation { ast: run.ast(), units, resolved: &resolved };
     let (_, src_path, src) = &loaded.sources[root];
-    let mut report = kernel::elaborate::recheck_module(&comp, root, src);
+    let mut report = kernel::elaborate::recheck_module(&comp, root, src, cut);
     if report.rejected.is_empty() {
         return Ok(report);
     }

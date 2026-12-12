@@ -101,6 +101,21 @@ signature cut down to the globals it rests on, which holds no other
 axiom (#582). `RATIONALS.ares` rests on none: the
 ring laws it needs are proved through unary naturals (#463).
 
+For a module the frontend checks, `ares check --axioms` prints the same
+report for each definition the kernel re-checked: `g holds with only: a, b`,
+or `g holds with no axioms`. The axioms there are the postulated machine
+types and operations (`@Str`, `CORE.@iadd`), externs, definitions taken as
+axioms at their types. A definition whose recursion is assumed to
+terminate (#546) is a constant with its body checked beside it, so it holds
+with what that body rests on, and the line says what it assumes:
+`fib holds with only: CORE.@ieq, CORE.@iadd, CORE.@isub (assuming its
+recursion terminates)`, and `(assuming the recursion of fib terminates)` for
+a definition that uses `fib`. Under `--axioms` the claim is checked, not
+argued: every global a definition holds with is checked again in the
+signature cut down to what it rests on, as `kernel::recheck` does for a
+script, and a failure is reported as a compiler bug (#634). A plain
+`ares check` skips that work.
+
 ## 6. Next steps
 
 Plan step 2 is done: `documentation/syntax/ares.y` has one grammar for types and

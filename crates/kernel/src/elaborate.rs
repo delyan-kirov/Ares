@@ -62,7 +62,7 @@
 //!
 //! Entry point: [`recheck_module`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 mod effects;
 mod patterns;
@@ -81,6 +81,7 @@ use frontend::{
 use utilities::{Aol, Code, Diagnostic, Span, StrId};
 
 use crate::check::Items;
+use crate::signature::{GlobalId, GlobalKind, Signature};
 use crate::syntax::{Item, ItemBody, LevelArg, Primitive, Raw, RawArm, RawConstructor, RawKind, RawLevel, RawPattern, walk_raw};
 use crate::term::Name;
 
@@ -112,21 +113,64 @@ pub struct Report {
     /// The definitions the kernel rejected. The frontend accepted each, so
     /// each is a compiler bug.
     pub rejected: Vec<(String, Diagnostic)>,
+    /// What each definition in the kernel's signature holds with.
+    pub rests_on: Vec<RestsOn>,
+}
+
+/// What a definition holds with (Lean's `#print axioms`): the axioms it
+/// rests on and the constants whose recursion it assumes terminates, by
+/// their kernel names. The body of such a constant is checked beside it, so
+/// what that body rests on counts as well.
+/// See Note [The axiom report is complete].
+/// See Note [Recursion assumed to terminate].
+pub struct RestsOn {
+    pub name: String,
+    pub axioms: Vec<String>,
+    pub assumed: Vec<String>,
+}
+
+/// The globals `id` rests on, with the bodies of the constants among them
+/// whose recursion is assumed to terminate and what those rest on, and the
+/// constants themselves, in declaration order.
+/// See Note [Recursion assumed to terminate].
+fn rests_on_assuming(sig: &Signature, id: GlobalId) -> (BTreeSet<GlobalId>, Vec<GlobalId>) {
+    let (mut all, mut assumed) = (BTreeSet::new(), Vec::new());
+    let mut stack = vec![id];
+    while let Some(g) = stack.pop() {
+        for r in sig.rests_on(g) {
+            if !all.insert(r) || !matches!(sig.global(r).kind, GlobalKind::Axiom) {
+                continue;
+            }
+            if let Some(body) = sig.lookup(&format!("{}#body", sig.global(r).name)) {
+                assumed.push(r);
+                stack.push(body);
+            }
+        }
+    }
+    assumed.sort_unstable();
+    (all, assumed)
 }
 
 /// Elaborate the definitions of the module checked as `units[root]`, with
 /// whatever of the other modules they use, and check them with the kernel.
-/// `src` is that module's source.
-pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
+/// `src` is that module's source. With `cut`, every global a definition
+/// holds with is checked again in the signature cut down to the globals it
+/// rests on, so the axioms reported for it are checked to be all it needs; a
+/// failure is a rejection. See Note [The axiom report is complete].
+pub fn recheck_module(comp: &Compilation, root: usize, src: &str, cut: bool) -> Report {
     let module = comp.units[root].checker.module_name();
     let mut elab = Elab::new(comp, src, root);
     let items = comp.ast.slice(comp.units[root].program.items);
+    let mut held = Vec::new();
     for item in items {
         let Some(name) = item_name(item) else { continue };
         let key = (module, name);
         let shown = name.to_string();
         match elab.require(key) {
-            Ok(_) => {
+            Ok(global) => {
+                if !elab.rejected.contains_key(&key) {
+                    held.push((key, shown.clone(), global));
+                }
                 if let Some(reason) = elab.axioms.get(&key) {
                     elab.report.opaque.push((shown, reason.clone()));
                 } else if elab.assumed.get(&key) == Some(&true) || elab.lifted.contains(&key) {
@@ -138,6 +182,27 @@ pub fn recheck_module(comp: &Compilation, root: usize, src: &str) -> Report {
             Err(reason) if !elab.rejected.contains_key(&key) => elab.report.opaque.push((shown, reason)),
             Err(_) => {}
         }
+    }
+    let sig = elab.items.signature();
+    let mut rechecked: HashMap<GlobalId, Option<String>> = HashMap::new();
+    for (key, name, global) in held {
+        let Some(id) = sig.lookup(&global) else { continue };
+        let (all, assumed) = rests_on_assuming(sig, id);
+        if cut {
+            let failed = all.iter().find_map(|&g| {
+                rechecked.entry(g).or_insert_with(|| crate::recheck::recheck_global(sig, g).err().map(|e| e.to_string())).clone()
+            });
+            if let Some(why) = failed {
+                let at = elab.index[&key].2;
+                let d = Diagnostic::error(Code::TypeMismatch, at, 0, format!("the kernel's re-check of `{name}` in the globals it rests on fails: {why}"));
+                elab.rejected.insert(key, d);
+                continue;
+            }
+        }
+        let shown = |g: &GlobalId| sig.global(*g).name.to_string();
+        let axioms = all.iter().filter(|g| matches!(sig.global(**g).kind, GlobalKind::Axiom) && !assumed.contains(g)).map(shown).collect();
+        let assumed = assumed.iter().map(shown).collect();
+        elab.report.rests_on.push(RestsOn { name, axioms, assumed });
     }
     let mut rejected: Vec<_> = elab.rejected.drain().collect();
     rejected.sort_by_key(|((_, n), _)| n.as_str());

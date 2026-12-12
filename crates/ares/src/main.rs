@@ -75,10 +75,15 @@ fn main() -> ExitCode {
         Some("parse") => with_root(root_arg(&rest[1..]), driver::cmd_parse),
         Some("check") => {
             // `check --kernel [file]` also says what the kernel re-check made
-            // of each definition (#634).
-            let kernel = rest.get(1).is_some_and(|a| a == "--kernel");
-            let args = &rest[1 + usize::from(kernel)..];
-            with_root(root_arg(args), |path| driver::cmd_check(path, kernel))
+            // of each definition (#634), and `check --axioms [file]` which
+            // axioms each one rests on (#630).
+            let flags = rest[1..].iter().take_while(|a| matches!(a.as_str(), "--kernel" | "--axioms")).count();
+            let report = driver::CheckReport {
+                kernel: rest[1..1 + flags].iter().any(|a| a == "--kernel"),
+                axioms: rest[1..1 + flags].iter().any(|a| a == "--axioms"),
+            };
+            let args = &rest[1 + flags..];
+            with_root(root_arg(args), |path| driver::cmd_check(path, report))
         }
         Some("expand") => {
             // `expand [file] [MODULE]`: the positional after the root narrows to
@@ -128,7 +133,8 @@ Commands:
   build    Compile a program to a native executable next to the source.
   check    Type-check a module, run its compile-time checks, print its types.
            The kernel checks its definitions again; `check --kernel` prints
-           which it checked and why it did not check the others.
+           which it checked and why it did not check the others, and
+           `check --axioms` the axioms each definition rests on.
   expand   Print the source after metaprogram expansion (`!` splices, `@build`).
   fix      Apply every fix the compiler is sure of, in place.
   fmt      Format files in place (`fmt --check FILE...` only reports).

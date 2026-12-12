@@ -13,6 +13,7 @@
 
 use super::*;
 use super::unify::levels::ParamLevel;
+use super::propositions::Sorted;
 
 // ## Binding type variables
 
@@ -35,15 +36,25 @@ pub(super) struct Unbound {
 
 // ## Written types
 
-/// A name a type-level `let` or an applied lambda binds, while its body is
-/// elaborated. `value` is what it stands for, written where `scope` is in
-/// scope; `None` is an arrow's parameter shadowing an outer binding. `outer`
-/// is the binding in scope where this one is made.
+/// A name a type-level `let`, an applied lambda or a `@transp` motive binds,
+/// while its body is elaborated. `outer` is the binding in scope where this
+/// one is made.
 #[derive(Clone, Copy)]
 pub(super) struct TypeBinding {
     name: StrId,
-    value: Option<(Aol<Expr>, TypeScope)>,
+    value: Bound,
     outer: TypeScope,
+}
+
+/// What a name in [`Checker::type_env`] stands for.
+#[derive(Clone, Copy)]
+pub(super) enum Bound {
+    /// An expression, written where the scope is in scope.
+    Written(Aol<Expr>, TypeScope),
+    /// A value already elaborated: a motive's variable at one side of `~`.
+    Value(Sorted),
+    /// Nothing: an arrow's parameter shadowing an outer binding.
+    Shadowed,
 }
 
 /// The bindings in scope at a place in a type: the innermost one, by its
@@ -152,18 +163,34 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// What `name` stands for, when a type-level `let` or an applied lambda
-    /// being elaborated binds it: the value and the scope it was written in.
-    fn type_bound(&self, name: StrId) -> Option<(Aol<Expr>, TypeScope)> {
+    /// What `name` stands for, when a binding being elaborated binds it.
+    pub(super) fn type_binding(&self, name: StrId) -> Option<Bound> {
         let mut at = self.type_scope;
         while let Some(i) = at {
             let b = self.type_env[i];
             if b.name == name {
-                return b.value;
+                return Some(b.value);
             }
             at = b.outer;
         }
         None
+    }
+
+    /// What `name` stands for, when a type-level `let` or an applied lambda
+    /// being elaborated binds it: the value and the scope it was written in.
+    fn type_bound(&self, name: StrId) -> Option<(Aol<Expr>, TypeScope)> {
+        match self.type_binding(name)? {
+            Bound::Written(value, scope) => Some((value, scope)),
+            Bound::Value(_) | Bound::Shadowed => None,
+        }
+    }
+
+    /// The value `name` stands for, when a `@transp` motive binds it.
+    fn type_value(&self, name: StrId) -> Option<Sorted> {
+        match self.type_binding(name)? {
+            Bound::Value(v) => Some(v),
+            Bound::Written(..) | Bound::Shadowed => None,
+        }
     }
 
     /// Run `f` in `scope`, as where a bound value, or another definition's
@@ -177,7 +204,7 @@ impl<'a> Checker<'a> {
 
     /// Run `f` with `bound` in scope, each value written in the scope it
     /// carries.
-    fn type_env_with<T>(&mut self, bound: &[(StrId, Option<Arg>)], f: impl FnOnce(&mut Self) -> T) -> T {
+    pub(super) fn type_env_with<T>(&mut self, bound: &[(StrId, Bound)], f: impl FnOnce(&mut Self) -> T) -> T {
         let (len, saved) = (self.type_env.len(), self.type_scope);
         for &(name, value) in bound {
             self.type_env.push(TypeBinding { name, value, outer: self.type_scope });
@@ -230,7 +257,7 @@ impl<'a> Checker<'a> {
             }
             Expr::Let { binding, body } if self.type_binder(binding.pat).is_some() => {
                 let name = self.type_binder(binding.pat).expect("a plain binder");
-                let value = Some((binding.value, self.type_scope));
+                let value = Bound::Written(binding.value, self.type_scope);
                 self.type_env_with(&[(name, value)], |c| c.elaborate_applied(at, body, args, tvars))
             }
             Expr::Lambda { .. } if self.beta_params(head).is_some() => {
@@ -241,7 +268,7 @@ impl<'a> Checker<'a> {
                     return self.unifier.fresh();
                 }
                 let rest = args.split_off(params.len());
-                let bound: Vec<(StrId, Option<Arg>)> = params.into_iter().zip(args).map(|(p, a)| (p, Some(a))).collect();
+                let bound: Vec<(StrId, Bound)> = params.into_iter().zip(args).map(|(p, (a, scope))| (p, Bound::Written(a, scope))).collect();
                 self.type_env_with(&bound, |c| c.elaborate_applied(at, body, rest, tvars))
             }
             _ => self.apply_written(at, head, args, tvars),
@@ -380,7 +407,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The variable `name` stands for: the one `tvars` binds, else a fresh one
-    /// of `kind`, recorded as unbound when reporting.
+    /// of `kind`, recorded as unbound when reporting. A name that is a
+    /// value global is that global, as in a term, so reporting says it is a
+    /// value: a type, a size or a boolean global is read before this.
     fn free_name(&mut self, name: StrId, span: Option<Span>, tvars: &mut HashMap<StrId, Type>, kind: ParamKind) -> Type {
         if let Some(&t) = tvars.get(&name) {
             if let Some(u) = self.unbound.iter_mut().find(|u| u.name == name) {
@@ -396,7 +425,8 @@ impl<'a> Checker<'a> {
             _ => self.unifier.fresh(),
         };
         tvars.insert(name, t);
-        if self.free_names == FreeNames::Report && self.checking_def.is_some() && self.scopes[0].contains_key(&name) {
+        let global = self.local_defs.contains(&name) || self.scopes[0].contains_key(&name);
+        if self.free_names == FreeNames::Report && global {
             let what = match kind {
                 ParamKind::Type => "a type",
                 ParamKind::Nat => "a size",
@@ -407,7 +437,12 @@ impl<'a> Checker<'a> {
             if kind == ParamKind::Type {
                 d = d.with_note("a type is a type name, a type-level function applied to its arguments, or a size");
             }
-            self.defer_type_error(d);
+            // A signature read before any body is checked reports it beside
+            // the names found unbound; inside a body it is the annotation's error.
+            match self.checking_def {
+                Some(_) => self.defer_type_error(d),
+                None => self.errors.push(d),
+            }
         } else if self.free_names == FreeNames::Report {
             self.unbound.push(Unbound { name, span, ty: t, row: kind == ParamKind::Row });
         }
@@ -1214,6 +1249,15 @@ impl<'a> Checker<'a> {
             if let Some((value, scope)) = self.type_bound(name) {
                 return self.type_env_at(scope, |c| c.size_ty_of_ast(value, tvars));
             }
+            if let Some(v) = self.type_value(name) {
+                return match self.sized(v, span) {
+                    Ok(t) => t,
+                    Err(d) => {
+                        self.defer_type_error(d);
+                        self.unifier.fresh_nat()
+                    }
+                };
+            }
         }
         if !self.unfolding.is_empty() {
             return self.const_size_of_ast(ty, span, tvars);
@@ -1221,7 +1265,7 @@ impl<'a> Checker<'a> {
         match self.shape(ty) {
             Shape::Nat(n) => self.unifier.types.add(TypeNode::Nat(n)),
             // Rule [Frontend-Let-Transparent]
-            Shape::Var(name) if matches!(self.let_bound(name, tvars), Some(propositions::Static::Size(_))) => {
+            Shape::Var(name) if matches!(self.let_bound(name, tvars), Some(Sorted::Size(_))) => {
                 self.let_bound(name, tvars).expect("guarded").ty()
             }
             Shape::Var(name) if !tvars.contains_key(&name) && self.nat_consts.contains_key(&name) => {
@@ -1479,15 +1523,11 @@ impl<'a> Checker<'a> {
                 return self.type_env_at(scope, |c| c.elaborate(value, tvars));
             }
         }
-        let (head, args) = self.ast.spine(ty);
-        if !args.is_empty() && self.reduces_applied(head) {
-            let here = self.type_scope;
-            return self.elaborate_applied(ty, head, args.into_iter().map(|a| (a, here)).collect(), tvars);
-        }
-        // A local `let` of a type, or of a boolean, is what it binds.
+        // A local `let` of a type, or of a boolean, is what it binds, and a
+        // motive's variable is the side of `~` it stands for.
         // Rule [Frontend-Let-Transparent]
         if let Shape::Var(name) = self.shape(ty) {
-            if let Some(s) = self.let_bound(name, tvars) {
+            if let Some(s) = self.type_value(name).or_else(|| self.let_bound(name, tvars)) {
                 return match self.as_proposition(s, span) {
                     Ok(t) => t,
                     Err(d) => {
@@ -1496,6 +1536,11 @@ impl<'a> Checker<'a> {
                     }
                 };
             }
+        }
+        let (head, args) = self.ast.spine(ty);
+        if !args.is_empty() && self.reduces_applied(head) {
+            let here = self.type_scope;
+            return self.elaborate_applied(ty, head, args.into_iter().map(|a| (a, here)).collect(), tvars);
         }
         // An alias at the head of an application spine expands first, so `MapInt Bool`
         // substitutes into `Map Int Bool` rather than forming `App(alias, Bool)`.
@@ -1648,13 +1693,13 @@ impl<'a> Checker<'a> {
                     None => self.elaborate(from, tvars),
                 };
                 let t = match binder {
-                    Some(b) if self.type_bound(b).is_some() => self.type_env_with(&[(b, None)], |c| c.elaborate(to, tvars)),
+                    Some(b) if self.type_binding(b).is_some() => self.type_env_with(&[(b, Bound::Shadowed)], |c| c.elaborate(to, tvars)),
                     _ => self.elaborate(to, tvars),
                 };
                 self.unifier.types.arrow_eff(f, t, eff)
             }
             Shape::Let { name, value, body } => {
-                let value = Some((value, self.type_scope));
+                let value = Bound::Written(value, self.type_scope);
                 self.type_env_with(&[(name, value)], |c| c.elaborate(body, tvars))
             }
             Shape::Beta { .. } => {

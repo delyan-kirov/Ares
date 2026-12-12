@@ -458,14 +458,14 @@ pub struct Checker<'a> {
     proof_casts: HashMap<Aol<Expr>, Aol<Expr>>,
     /// The value a `let` binds, as the checker evaluates it, by the local's
     /// type: a `let` stays transparent in a proposition. See Note [Propositions].
-    let_statics: HashMap<Type, propositions::Static>,
+    let_statics: HashMap<Type, propositions::Sorted>,
     /// The facts the branches enclosing the expression being checked
     /// establish (`c ~ true` in an `if`'s then-branch), innermost last.
     /// See Note [Proving propositions].
     hypotheses: Vec<Type>,
     /// The value a match lambda applied on the spot (`s |> \ | ...`) is
     /// matching, by its `Match` node, when the checker evaluates it.
-    match_scruts: HashMap<Aol<Expr>, propositions::Static>,
+    match_scruts: HashMap<Aol<Expr>, propositions::Sorted>,
     /// The hypotheses at the use being resolved, for its proposition fields,
     /// and the definition it stands in.
     proving: (Option<StrId>, Vec<Type>),

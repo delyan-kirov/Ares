@@ -16,8 +16,13 @@ fn root() -> PathBuf {
 /// `ares check --kernel` on `path`, run from its directory: the exit status
 /// and everything it printed.
 fn check(path: &Path) -> (bool, String) {
+    check_printing(path, "--kernel")
+}
+
+/// `ares check` with the report `flag` asks for.
+fn check_printing(path: &Path, flag: &str) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_ares"))
-        .args(["check", "--kernel"])
+        .args(["check", flag])
         .arg(path.file_name().expect("a file"))
         .current_dir(path.parent().expect("a directory"))
         .output()
@@ -361,4 +366,25 @@ fn the_kernel_checks_recursive_lets_lifted() {
             assert!(text.lines().any(|l| l == assumed(name)), "{file}: `{name}` is not checked:\n{text}");
         }
     }
+}
+
+/// `ares check --axioms` says which axioms each definition rests on (#630).
+/// A definition whose recursion is assumed to terminate rests on what its
+/// body rests on too, and says so, as does each definition that uses it.
+/// See Note [The axiom report is complete].
+#[test]
+fn check_prints_the_axioms_each_definition_rests_on() {
+    let (ok, text) = check_printing(&root().join("examples/FIB.ares"), "--axioms");
+    assert!(ok, "{text}");
+    for line in ["Point holds with no axioms", "summed holds with only: CORE.@iadd"] {
+        assert!(text.lines().any(|l| l == line), "no `{line}`:\n{text}");
+    }
+    let line = |name: &str| {
+        let start = format!("{name} holds with only: ");
+        text.lines().find(|l| l.starts_with(&start)).unwrap_or_else(|| panic!("no line for `{name}`:\n{text}")).to_string()
+    };
+    let fib = line("fib");
+    assert!(fib.contains("CORE.@iadd") && fib.ends_with(" (assuming its recursion terminates)"), "{fib}");
+    let fib5 = line("fib5");
+    assert!(fib5.contains("CORE.@iadd") && fib5.ends_with(" (assuming the recursion of fib terminates)"), "{fib5}");
 }

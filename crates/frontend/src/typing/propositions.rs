@@ -3,7 +3,10 @@
 //!
 //! A proposition compares two values the checker evaluates while it checks
 //! a type: sizes, types, and booleans built from comparisons of sizes. Such a
-//! value is a [`Static`], read off an expression by [`Checker::static_of`].
+//! value is a [`Sorted`], what [`Checker::elaborate_sorted`] gives: the
+//! elaborator read where no sort is expected, so the expression says which
+//! one it has. Its types are [`Checker::elaborate`]'s and its sizes
+//! [`Checker::size_ty_of_ast`]'s; it adds only the booleans and `~`.
 //! See Note [Propositions]. A `Bool` where a type is expected
 //! is the proposition `b ~ true`, so `(n: @Nat) -> n < 4 -> T` takes a proof
 //! that `n < 4` computes to `true`. A `let` stays transparent: after
@@ -18,29 +21,29 @@
 
 use super::*;
 
-/// A value a proposition compares, evaluated: a size, a boolean, a type, or
-/// a `_` not known yet.
+/// An elaborated value with its sort: a size, a boolean, a type, or a `_`
+/// not known yet.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Static {
+pub(super) enum Sorted {
     Size(Type),
     Bool(Type),
     Type(Type),
     Unknown(Type),
 }
 
-impl Static {
+impl Sorted {
     pub(super) fn ty(self) -> Type {
         match self {
-            Static::Size(t) | Static::Bool(t) | Static::Type(t) | Static::Unknown(t) => t,
+            Sorted::Size(t) | Sorted::Bool(t) | Sorted::Type(t) | Sorted::Unknown(t) => t,
         }
     }
 
     fn sort(self) -> &'static str {
         match self {
-            Static::Size(_) => "a size",
-            Static::Bool(_) => "a boolean",
-            Static::Type(_) => "a type",
-            Static::Unknown(_) => "unknown",
+            Sorted::Size(_) => "a size",
+            Sorted::Bool(_) => "a boolean",
+            Sorted::Type(_) => "a type",
+            Sorted::Unknown(_) => "unknown",
         }
     }
 }
@@ -109,51 +112,84 @@ impl<'a> Checker<'a> {
     /// The type a proposition written in a type stands for: `a ~ b` itself,
     /// and a boolean `b` as `b ~ true`.
     pub(super) fn proposition_of(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Result<Type> {
-        let s = self.static_of(e, tvars, &[])?;
+        let s = self.elaborate_sorted(e, tvars)?;
         self.as_proposition(s, self.ast.expr_span(e))
+    }
+
+    /// A proposition written in a body, where a name nothing binds is
+    /// reported as in an annotation there.
+    pub(super) fn proposition_in_body(&mut self, e: Aol<Expr>) -> Result<Type> {
+        let s = self.sorted_in_body(e)?;
+        self.as_proposition(s, self.ast.expr_span(e))
+    }
+
+    /// [`Checker::elaborate_sorted`] in a body, under the variables of the
+    /// enclosing signature.
+    pub(super) fn sorted_in_body(&mut self, e: Aol<Expr>) -> Result<Sorted> {
+        let tvars = self.scoped_tvars.clone();
+        let saved = std::mem::replace(&mut self.free_names, FreeNames::Report);
+        let s = self.elaborate_sorted(e, &tvars);
+        self.free_names = saved;
+        self.report_unbound(None);
+        s
     }
 
     /// A value standing where a type is expected: a type as itself, and a
     /// boolean `b` as `b ~ true`.
-    pub(super) fn as_proposition(&mut self, s: Static, span: Option<Span>) -> Result<Type> {
+    pub(super) fn as_proposition(&mut self, s: Sorted, span: Option<Span>) -> Result<Type> {
         match s {
             // Rule [Frontend-Bool-Reflection]
-            Static::Bool(b) => {
+            Sorted::Bool(b) => {
                 let t = self.unifier.types.bool_lit(true);
                 Ok(self.unifier.types.prop_eq(b, t))
             }
-            Static::Type(t) | Static::Unknown(t) => Ok(t),
-            Static::Size(_) => Err(diag!(
+            Sorted::Type(t) | Sorted::Unknown(t) => Ok(t),
+            Sorted::Size(_) => Err(diag!(
                 Code::TypeMismatch, span.unwrap_or(Span::at(0)), 0,
                 "a size stands where a type is expected"
             )),
         }
     }
 
-    /// Evaluate `e` as a value a proposition compares. `tvars` are the type
-    /// and size variables in scope, `env` the binders of a `@transp` motive.
-    pub(super) fn static_of(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>, env: &[(StrId, Static)]) -> Result<Static> {
+    /// A value standing where a size is expected.
+    pub(super) fn sized(&mut self, s: Sorted, span: Option<Span>) -> Result<Type> {
+        match s {
+            Sorted::Size(t) => Ok(t),
+            Sorted::Unknown(t) => {
+                self.unifier.mark_size(t);
+                Ok(t)
+            }
+            s => Err(diag!(
+                Code::TypeMismatch, span.unwrap_or(Span::at(0)), 0,
+                "expected a size in a type, found {}", s.sort()
+            )),
+        }
+    }
+
+    /// Elaborate `e` where no sort is expected: its form gives the sort.
+    /// `tvars` are the type and size variables in scope.
+    pub(super) fn elaborate_sorted(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Result<Sorted> {
         let span = self.ast.expr_span(e);
         let at = span.unwrap_or(Span::at(0));
         match *self.node(e) {
             Expr::BinOp { op, lhs, rhs } if op.as_str() == "~" => {
-                let (a, b) = (self.static_of(lhs, tvars, env)?, self.static_of(rhs, tvars, env)?);
+                let (a, b) = (self.elaborate_sorted(lhs, tvars)?, self.elaborate_sorted(rhs, tvars)?);
                 self.same_sort(a, b, at)?;
                 // Rule [Frontend-Eq-Form]
-                Ok(Static::Type(self.unifier.types.prop_eq(a.ty(), b.ty())))
+                Ok(Sorted::Type(self.unifier.types.prop_eq(a.ty(), b.ty())))
             }
             Expr::BinOp { op, lhs, rhs } if comparison(op.as_str()).is_some() => {
                 let (bop, swap, negate) = comparison(op.as_str()).expect("guarded");
-                let (a, b) = (self.static_of(lhs, tvars, env)?, self.static_of(rhs, tvars, env)?);
+                let (a, b) = (self.elaborate_sorted(lhs, tvars)?, self.elaborate_sorted(rhs, tvars)?);
                 let (a, b) = if swap { (b, a) } else { (a, b) };
                 let cmp = match (a, b) {
-                    (Static::Size(_) | Static::Unknown(_), Static::Size(_) | Static::Unknown(_)) => {
+                    (Sorted::Size(_) | Sorted::Unknown(_), Sorted::Size(_) | Sorted::Unknown(_)) => {
                         for s in [a, b] {
                             self.unifier.mark_size(s.ty());
                         }
                         self.unifier.types.bool_op(bop, &[a.ty(), b.ty()])
                     }
-                    (Static::Bool(x), Static::Bool(y)) if bop == BoolOp::Eq => self.bool_eq(x, y),
+                    (Sorted::Bool(x), Sorted::Bool(y)) if bop == BoolOp::Eq => self.bool_eq(x, y),
                     _ => {
                         return Err(dependent_only(
                             span,
@@ -162,57 +198,55 @@ impl<'a> Checker<'a> {
                         .with_note("a type compares sizes, and booleans with `==` and `!=`"))
                     }
                 };
-                Ok(Static::Bool(if negate { self.unifier.types.bool_op(BoolOp::Not, &[cmp]) } else { cmp }))
+                Ok(Sorted::Bool(if negate { self.unifier.types.bool_op(BoolOp::Not, &[cmp]) } else { cmp }))
             }
             Expr::BinOp { op, lhs, rhs } if matches!(op.as_str(), "+" | "*") => {
-                let (a, b) = (self.static_size(lhs, tvars, env)?, self.static_size(rhs, tvars, env)?);
+                let (a, b) = (self.sorted_size(lhs, tvars)?, self.sorted_size(rhs, tvars)?);
                 let node = if op.as_str() == "+" { TypeNode::NatAdd(a, b) } else { TypeNode::NatMul(a, b) };
-                Ok(Static::Size(self.unifier.types.add(node)))
+                Ok(Sorted::Size(self.unifier.types.add(node)))
             }
-            Expr::Int(n) if n >= 0 => Ok(Static::Size(self.unifier.types.nat(n as u64))),
-            Expr::Bool(b) => Ok(Static::Bool(self.unifier.types.bool_lit(b))),
+            Expr::Int(n) if n >= 0 => Ok(Sorted::Size(self.unifier.types.nat(n as u64))),
+            Expr::Bool(b) => Ok(Sorted::Bool(self.unifier.types.bool_lit(b))),
             Expr::App(f, x) if matches!(self.node(f), Expr::Var { module: None, name } if name.as_str() == "not") => {
-                let x = self.static_bool(x, tvars, env)?;
-                Ok(Static::Bool(self.unifier.types.bool_op(BoolOp::Not, &[x])))
+                let x = self.sorted_bool(x, tvars)?;
+                Ok(Sorted::Bool(self.unifier.types.bool_op(BoolOp::Not, &[x])))
             }
             Expr::If { cond, then, alt } if matches!(self.node(alt), Expr::Bool(false)) => {
-                let (a, b) = (self.static_bool(cond, tvars, env)?, self.static_bool(then, tvars, env)?);
-                Ok(Static::Bool(self.unifier.types.bool_op(BoolOp::And, &[a, b])))
+                let (a, b) = (self.sorted_bool(cond, tvars)?, self.sorted_bool(then, tvars)?);
+                Ok(Sorted::Bool(self.unifier.types.bool_op(BoolOp::And, &[a, b])))
             }
             Expr::If { cond, then, alt } if matches!(self.node(then), Expr::Bool(true)) => {
-                let (a, b) = (self.static_bool(cond, tvars, env)?, self.static_bool(alt, tvars, env)?);
-                Ok(Static::Bool(self.unifier.types.bool_op(BoolOp::Or, &[a, b])))
+                let (a, b) = (self.sorted_bool(cond, tvars)?, self.sorted_bool(alt, tvars)?);
+                Ok(Sorted::Bool(self.unifier.types.bool_op(BoolOp::Or, &[a, b])))
             }
-            Expr::Var { module: None, name } => self.static_name(name, e, tvars, env),
+            Expr::Var { module: None, name } => self.sorted_name(name, e, tvars),
             // Rule [Frontend-Let-Transparent]
             Expr::Let { binding, body } => {
                 let Pattern::Var(x) = *self.pnode(binding.pat) else { return Err(not_evaluated(span)) };
-                let value = self.static_of(binding.value, tvars, env)?;
-                let mut inner = env.to_vec();
-                inner.push((x, value));
+                let value = signatures::Bound::Written(binding.value, self.type_scope);
                 let mut tvars = tvars.clone();
                 tvars.remove(&x);
-                self.static_of(body, &tvars, &inner)
+                self.type_env_with(&[(x, value)], |c| c.elaborate_sorted(body, &tvars))
             }
-            Expr::Arrow { .. } | Expr::RecordType { .. } => {
-                let mut tvars = tvars.clone();
-                Ok(Static::Type(self.ty_reporting(e, &mut tvars, None)))
-            }
-            Expr::App(..) => self.static_type_app(e, tvars, env),
+            Expr::Arrow { .. } | Expr::RecordType { .. } | Expr::App(..) => self.sorted_type(e, tvars),
             _ => Err(not_evaluated(span)),
         }
     }
 
-    /// A name in a proposition: a binder of the motive, a variable of the
-    /// signature, a local whose value the checker knows, a `@Nat` constant,
-    /// a boolean constant or a type.
-    fn static_name(&mut self, name: StrId, e: Aol<Expr>, tvars: &HashMap<StrId, Type>, env: &[(StrId, Static)]) -> Result<Static> {
+    /// A name where no sort is expected: one a type-level `let` or a motive
+    /// binds, a variable of the signature, a local whose value the checker
+    /// knows, a `@Nat` constant, a boolean constant or a type.
+    fn sorted_name(&mut self, name: StrId, e: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Result<Sorted> {
         let span = self.ast.expr_span(e);
-        if let Some((_, s)) = env.iter().rev().find(|(n, _)| *n == name) {
-            return Ok(*s);
+        match self.type_binding(name) {
+            Some(signatures::Bound::Written(value, scope)) => {
+                return self.type_env_at(scope, |c| c.elaborate_sorted(value, tvars));
+            }
+            Some(signatures::Bound::Value(v)) => return Ok(v),
+            Some(signatures::Bound::Shadowed) | None => {}
         }
         if name.as_str() == "_" {
-            return Ok(Static::Unknown(self.unifier.fresh()));
+            return Ok(Sorted::Unknown(self.unifier.fresh()));
         }
         if let Some(s) = self.let_bound(name, tvars) {
             return Ok(s);
@@ -225,13 +259,13 @@ impl<'a> Checker<'a> {
                 ));
             }
             return Ok(match self.unifier.is_size(t) {
-                true => Static::Size(t),
-                false => Static::Type(t),
+                true => Sorted::Size(t),
+                false => Sorted::Type(t),
             });
         }
         if let Some(t) = self.lookup_local(name) {
             if let Some(size) = self.size_of_req(t) {
-                return Ok(Static::Size(size));
+                return Ok(Sorted::Size(size));
             }
             if let Some(&s) = self.let_statics.get(&t) {
                 return Ok(s);
@@ -240,86 +274,37 @@ impl<'a> Checker<'a> {
                 .with_note(format!("the checker evaluates what a type compares, and `{name}` is known only at run time")));
         }
         if self.nat_consts.contains_key(&name) {
-            return Ok(Static::Size(self.nat_const(name, span)?));
+            return Ok(Sorted::Size(self.nat_const(name, span)?));
         }
         match name.as_str() {
-            ty::TRUE => return Ok(Static::Bool(self.unifier.types.bool_lit(true))),
-            ty::FALSE => return Ok(Static::Bool(self.unifier.types.bool_lit(false))),
+            ty::TRUE => return Ok(Sorted::Bool(self.unifier.types.bool_lit(true))),
+            ty::FALSE => return Ok(Sorted::Bool(self.unifier.types.bool_lit(false))),
             _ => {}
         }
-        if name.as_str() == ty::UNIVERSE || name.as_str() == "@Tensor" || self.is_known_type(name) {
-            return self.static_type_app(e, tvars, env);
+        if name.as_str() == ty::UNIVERSE || self.is_known_type(name) {
+            return self.sorted_type(e, tvars);
         }
         Err(not_evaluated(span))
     }
 
-    /// A type written as a term in a proposition: a type name, `@Type n`, or
-    /// a type or type-level function applied to types and sizes.
-    fn static_type_app(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>, env: &[(StrId, Static)]) -> Result<Static> {
-        let span = self.ast.expr_span(e);
-        let mut args = Vec::new();
-        let mut head = e;
-        while let Expr::App(f, x) = *self.node(head) {
-            args.push(x);
-            head = f;
-        }
-        args.reverse();
-        let Expr::Var { module: None, name } = *self.node(head) else { return Err(not_evaluated(span)) };
-        if name.as_str() == ty::UNIVERSE {
-            return match args.as_slice() {
-                [] => Ok(Static::Type(self.unifier.fresh_universe())),
-                [n] => match *self.node(*n) {
-                    Expr::Int(n) if (0..=u32::MAX as i64).contains(&n) => {
-                        let level = self.unifier.types.add(TypeNode::Level(n as u32));
-                        Ok(Static::Type(self.unifier.types.universe(level)))
-                    }
-                    _ => Err(dependent_only(span, "a level other than a number in a proposition")),
-                },
-                _ => Err(not_evaluated(span)),
-            };
-        }
-        if name.as_str() == "@Tensor" {
-            let [size, elem] = args.as_slice() else { return Err(not_evaluated(span)) };
-            let size = self.static_size(*size, tvars, env)?;
-            let elem = self.static_of(*elem, tvars, env)?.ty();
-            return Ok(Static::Type(tensor_type(&self.unifier.types, size, elem)));
-        }
-        if !self.is_known_type(name) {
-            return Err(not_evaluated(span));
-        }
-        let mut values = Vec::with_capacity(args.len());
-        for a in &args {
-            values.push(self.static_of(*a, tvars, env)?.ty());
-        }
-        if let Some((params, body)) = self.aliases.get(&name).cloned() {
-            if params.len() == values.len() {
-                let mut sub: HashMap<StrId, Type> = params.iter().copied().zip(values.iter().copied()).collect();
-                let expanded = self.elaborate(body, &mut sub);
-                return Ok(Static::Type(self.unifier.types.alias(name, values, expanded)));
-            }
-            return Err(dependent_only(span, "a type-level function applied to too few arguments in a proposition"));
-        }
-        let applied = values.into_iter().fold(self.unifier.types.con(name), |f, x| self.unifier.types.app(f, x));
-        Ok(Static::Type(applied))
-    }
-
-    fn static_size(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>, env: &[(StrId, Static)]) -> Result<Type> {
-        match self.static_of(e, tvars, env)? {
-            Static::Size(t) => Ok(t),
-            Static::Unknown(t) => {
-                self.unifier.mark_size(t);
-                Ok(t)
-            }
-            s => Err(diag!(
-                Code::TypeMismatch, self.ast.expr_span(e).unwrap_or(Span::at(0)), 0,
-                "expected a size in a type, found {}", s.sort()
-            )),
+    /// A type: what [`Checker::elaborate`] gives, its first error the result.
+    fn sorted_type(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Result<Sorted> {
+        let outer = self.unknown_type.take();
+        let t = self.elaborate(e, &mut tvars.clone());
+        match std::mem::replace(&mut self.unknown_type, outer) {
+            Some(d) => Err(d),
+            None => Ok(Sorted::Type(t)),
         }
     }
 
-    fn static_bool(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>, env: &[(StrId, Static)]) -> Result<Type> {
-        match self.static_of(e, tvars, env)? {
-            Static::Bool(t) | Static::Unknown(t) => Ok(t),
+    fn sorted_size(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Result<Type> {
+        let s = self.elaborate_sorted(e, tvars)?;
+        self.sized(s, self.ast.expr_span(e))
+    }
+
+    fn sorted_bool(&mut self, e: Aol<Expr>, tvars: &HashMap<StrId, Type>) -> Result<Type> {
+        match self.elaborate_sorted(e, tvars)? {
+            Sorted::Bool(t) | Sorted::Unknown(t) => Ok(t),
             s => Err(diag!(
                 Code::TypeMismatch, self.ast.expr_span(e).unwrap_or(Span::at(0)), 0,
                 "expected a boolean in a type, found {}", s.sort()
@@ -338,11 +323,11 @@ impl<'a> Checker<'a> {
 
     /// The two sides of `a ~ b` compare values of one kind; two types also
     /// share a universe.
-    fn same_sort(&mut self, a: Static, b: Static, at: Span) -> Result<()> {
+    fn same_sort(&mut self, a: Sorted, b: Sorted, at: Span) -> Result<()> {
         match (a, b) {
-            (Static::Unknown(_), _) | (_, Static::Unknown(_)) => Ok(()),
-            (Static::Size(_), Static::Size(_)) | (Static::Bool(_), Static::Bool(_)) => Ok(()),
-            (Static::Type(x), Static::Type(y)) => {
+            (Sorted::Unknown(_), _) | (_, Sorted::Unknown(_)) => Ok(()),
+            (Sorted::Size(_), Sorted::Size(_)) | (Sorted::Bool(_), Sorted::Bool(_)) => Ok(()),
+            (Sorted::Type(x), Sorted::Type(y)) => {
                 let (lx, ly) = (self.unifier.level_of(x), self.unifier.level_of(y));
                 self.unifier.unify(lx, ly, "between the sides of `~`").map_err(|d| d.fill_span(at))
             }
@@ -363,7 +348,7 @@ impl<'a> Checker<'a> {
     /// the checker knows it and the type itself binds no `name` of its own
     /// (`tvars` beyond the enclosing signature's).
     // Rule [Frontend-Let-Transparent]
-    pub(super) fn let_bound(&self, name: StrId, tvars: &HashMap<StrId, Type>) -> Option<Static> {
+    pub(super) fn let_bound(&self, name: StrId, tvars: &HashMap<StrId, Type>) -> Option<Sorted> {
         if tvars.get(&name).is_some_and(|t| self.scoped_tvars.get(&name) != Some(t)) {
             return None;
         }
@@ -380,8 +365,8 @@ impl<'a> Checker<'a> {
         }
         let tvars = self.scoped_tvars.clone();
         let save = self.unifier.save();
-        match self.static_of(value, &tvars, &[]) {
-            Ok(s @ (Static::Size(_) | Static::Bool(_) | Static::Type(_))) => {
+        match self.elaborate_sorted(value, &tvars) {
+            Ok(s @ (Sorted::Size(_) | Sorted::Bool(_) | Sorted::Type(_))) => {
                 self.let_statics.insert(local, s);
             }
             _ => self.unifier.restore(save),
@@ -478,7 +463,7 @@ impl<'a> Checker<'a> {
         let result = match form {
             // Rule [Frontend-Refl]
             ProofForm::Refl => {
-                let a = self.static_of(args[0], &tvars, &[])?.ty();
+                let a = self.sorted_in_body(args[0])?.ty();
                 self.type_terms.insert(e);
                 let proved = self.unifier.types.prop_eq(a, a);
                 if let Some(expected) = expected {
@@ -489,7 +474,7 @@ impl<'a> Checker<'a> {
             // Rule [Frontend-Transport]
             ProofForm::Transp => {
                 let (t, motive, u, t2, eq) = (args[0], args[1], args[2], args[3], args[4]);
-                let (from, to) = (self.static_of(t, &tvars, &[])?, self.static_of(t2, &tvars, &[])?);
+                let (from, to) = (self.sorted_in_body(t)?, self.sorted_in_body(t2)?);
                 self.same_sort(from, to, at)?;
                 let along = self.unifier.types.prop_eq(from.ty(), to.ty());
                 self.check(eq, along)?;
@@ -502,9 +487,9 @@ impl<'a> Checker<'a> {
             // Rule [Frontend-Cast]
             ProofForm::Cast => {
                 let (a, b, eq, x) = (args[0], args[1], args[2], args[3]);
-                let (from, to) = (self.static_of(a, &tvars, &[])?, self.static_of(b, &tvars, &[])?);
+                let (from, to) = (self.sorted_in_body(a)?, self.sorted_in_body(b)?);
                 for (s, side) in [(from, a), (to, b)] {
-                    if !matches!(s, Static::Type(_) | Static::Unknown(_)) {
+                    if !matches!(s, Sorted::Type(_) | Sorted::Unknown(_)) {
                         return Err(diag!(
                             Code::TypeMismatch, self.ast.expr_span(side).unwrap_or(at), 0,
                             "`@cast` moves a value between types, but this is {}", s.sort()
@@ -526,7 +511,7 @@ impl<'a> Checker<'a> {
     /// is a proposition, the body with `z` standing for `v`; or a type-level
     /// function returning a proposition, applied to all its arguments but the
     /// last, and then to `v`.
-    fn motive_at(&mut self, motive: Aol<Expr>, v: Static, tvars: &HashMap<StrId, Type>) -> Result<Type> {
+    fn motive_at(&mut self, motive: Aol<Expr>, v: Sorted, tvars: &HashMap<StrId, Type>) -> Result<Type> {
         let at = self.ast.expr_span(motive).unwrap_or(Span::at(0));
         let shown = match *self.node(motive) {
             Expr::Lambda { params, body } => {
@@ -538,20 +523,18 @@ impl<'a> Checker<'a> {
                     return Err(diag!(Code::TypeMismatch, at, 0, "a `@transp` motive binds one variable, `\\z => ...`"));
                 };
                 let mut tvars = tvars.clone();
-                if let Static::Type(t) | Static::Size(t) = v {
-                    tvars.insert(z, t);
-                }
-                self.static_of(body, &tvars, &[(z, v)])?
+                tvars.remove(&z);
+                self.type_env_with(&[(z, signatures::Bound::Value(v))], |c| c.elaborate_sorted(body, &tvars))?
             }
             _ => self.named_motive_at(motive, v, tvars)?,
         };
         let prop = match shown {
-            Static::Bool(b) => {
+            Sorted::Bool(b) => {
                 let t = self.unifier.types.bool_lit(true);
                 self.unifier.types.prop_eq(b, t)
             }
-            Static::Type(t) | Static::Unknown(t) => t,
-            Static::Size(_) => return Err(diag!(Code::TypeMismatch, at, 0, "a `@transp` motive returns a proposition, not a size")),
+            Sorted::Type(t) | Sorted::Unknown(t) => t,
+            Sorted::Size(_) => return Err(diag!(Code::TypeMismatch, at, 0, "a `@transp` motive returns a proposition, not a size")),
         };
         let level = self.unifier.level_of(prop);
         if self.unifier.normalize_level(level).ground() != Some(0) {
@@ -566,7 +549,7 @@ impl<'a> Checker<'a> {
 
     /// `F a.. v` for a motive `F a..` naming a type-level function (`Pos`,
     /// `Lt 0`, `M.Pos`) that takes one argument more than it is given.
-    fn named_motive_at(&mut self, motive: Aol<Expr>, v: Static, tvars: &HashMap<StrId, Type>) -> Result<Static> {
+    fn named_motive_at(&mut self, motive: Aol<Expr>, v: Sorted, tvars: &HashMap<StrId, Type>) -> Result<Sorted> {
         let span = self.ast.expr_span(motive);
         let at = span.unwrap_or(Span::at(0));
         let mut args = Vec::new();
@@ -600,12 +583,12 @@ impl<'a> Checker<'a> {
         }
         let mut values = Vec::with_capacity(params.len());
         for a in &args {
-            values.push(self.static_of(*a, tvars, &[])?.ty());
+            values.push(self.elaborate_sorted(*a, tvars)?.ty());
         }
         values.push(v.ty());
         let mut sub: HashMap<StrId, Type> = params.iter().copied().zip(values.iter().copied()).collect();
         let expanded = self.elaborate(body, &mut sub);
-        Ok(Static::Type(self.unifier.types.alias(name, values, expanded)))
+        Ok(Sorted::Type(self.unifier.types.alias(name, values, expanded)))
     }
 
     /// Whether `m.name` names the type or type-level function `name`: `m` is

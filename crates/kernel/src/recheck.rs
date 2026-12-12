@@ -55,19 +55,23 @@ type Result<T> = std::result::Result<T, String>;
 /// between them.
 /// See Note [The axiom report is complete].
 pub fn recheck(sig: &Signature) -> std::result::Result<(), RecheckError> {
-    for id in 0..sig.len() as GlobalId {
-        let (cut, at) = sig.rests_on_signature(id);
-        let checked = Rechecker { sig: &cut, current: at }.global(at);
-        let recorded = || match sig.global(id).kind {
-            GlobalKind::Data(data) => Rechecker { sig, current: id }.declared_with(id, data),
-            _ => Ok(()),
-        };
-        checked.and_then(|()| recorded()).map_err(|message| RecheckError {
-            global: sig.global(id).name.to_string(),
-            message,
-        })?;
-    }
-    Ok(())
+    (0..sig.len() as GlobalId).try_for_each(|id| recheck_global(sig, id))
+}
+
+/// Re-check global `id` of `sig` in the signature cut down to the globals
+/// it rests on, and a declaration's record of its globals in `sig`.
+/// See Note [The axiom report is complete].
+pub fn recheck_global(sig: &Signature, id: GlobalId) -> std::result::Result<(), RecheckError> {
+    let (cut, at) = sig.rests_on_signature(id);
+    let checked = Rechecker { sig: &cut, current: at }.global(at);
+    let recorded = || match sig.global(id).kind {
+        GlobalKind::Data(data) => Rechecker { sig, current: id }.declared_with(id, data),
+        _ => Ok(()),
+    };
+    checked.and_then(|()| recorded()).map_err(|message| RecheckError {
+        global: sig.global(id).name.to_string(),
+        message,
+    })
 }
 
 /// Re-check global `id` alone, in `sig` cut down to the globals `keep`,

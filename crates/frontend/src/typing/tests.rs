@@ -2036,6 +2036,17 @@ fn cast_moves_a_value_along_an_equality_of_types() {
     applies("$ big : @Int64 = 300\n$ small : @Int32 = @cast big\n");
 }
 
+/// A proposition's sides are read by the one elaborator: a motive's variable
+/// stands in a type it applies, through a type-level `let` and an alias, and
+/// a name nothing binds is reported as in an annotation.
+#[test]
+fn the_sides_of_a_proposition_are_elaborated_like_types() {
+    let (applies, blocked) = proposition_cases("$ Grid : (n: @Nat) -> @Type = @Tensor n @Int\n");
+    applies("$ t : (n: @Nat) -> (m: @Nat) -> n ~ m -> Grid n ~ Grid m = \\e => @transp n (\\k => Grid n ~ (let g = Grid k in g)) (@refl (Grid n)) m e\n");
+    applies("$ t : (n: @Nat) -> (m: @Nat) -> n ~ m -> (@Int -> Grid n) ~ (@Int -> Grid m) = \\e => @transp n (\\k => (@Int -> Grid n) ~ (@Int -> Grid k)) (@refl (@Int -> Grid n)) m e\n");
+    blocked("$ t : @Int = let p = @refl (Grid q) in 0\n", "`q` is not bound");
+}
+
 // Test [Frontend-Bool-Reflection]
 #[test]
 fn a_boolean_where_a_type_is_expected_is_true() {

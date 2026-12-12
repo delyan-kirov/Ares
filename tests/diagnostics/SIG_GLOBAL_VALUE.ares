@@ -1,0 +1,14 @@
+$ @mod SIG_GLOBAL_VALUE
+
+# A lowercase name in a signature that is a value global is that global, as
+# in a term, so it is a value and not a type variable (#630).
+$ same : &{t: @Type} -> t -> t = \x => x
+$ count : @Int = 3
+$ f : same -> @Int = \_ => 0  #~ error[TYPE_MISMATCH]: `same` is a value, not a type
+$ g : @Tensor count @Int -> @Int = \_ => 0  #~ error[TYPE_MISMATCH]: `count` is a value, not a size
+$ h : to_string -> @Int = \_ => 0  #~ error[TYPE_MISMATCH]: `to_string` is a value, not a type
+
+# A global of type `@Type` or `@Nat` is read as what it holds.
+$ whole : @Type = @Int
+$ three : @Nat = 3
+$ k : @Tensor three whole -> whole = \_ => 0
