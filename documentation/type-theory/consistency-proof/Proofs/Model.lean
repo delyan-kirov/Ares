@@ -290,4 +290,23 @@ theorem interp_globs {k : Nat} {S' : Glob → ZFSet.{u}} (hS : ∀ g, g.decl < k
   | qin A R a ihA ihR iha => simp only [interp, ihA ht.1, ihR ht.2.1, iha ht.2.2]
   | qelim m P f q _ ihf ihq => simp only [interp, ihf ht.2.1, ihq ht.2.2]
 
+/-! ## Pi types -/
+
+theorem interp_pi_zero (l : Nat) (A B : Tm) (ρ : Nat → ZFSet.{u}) :
+    interp H S (.pi l 0 A B) ρ =
+      propCode (∀ x, x ∈ₛ El (interp H S A ρ) → holds (interp H S B (cons x ρ))) := by
+  simp only [interp, ↓reduceIte]
+
+theorem interp_pi {l l' : Nat} (hl' : l' ≠ 0) (A B : Tm) (ρ : Nat → ZFSet.{u}) :
+    interp H S (.pi l l' A B) ρ =
+      piCode l l' (interp H S A ρ) (lam (El (interp H S A ρ)) fun x => interp H S B (cons x ρ)) := by
+  simp only [interp, hl', ↓reduceIte]
+
+/-- The elements of a Pi type with a relevant codomain. -/
+theorem El_pi {l l' : Nat} (hl' : l' ≠ 0) (A B : Tm) (ρ : Nat → ZFSet.{u}) :
+    El (interp H S (.pi l l' A B) ρ) =
+      piSet (El (interp H S A ρ)) fun x => El (interp H S B (cons x ρ)) := by
+  rw [interp_pi H S hl', El_piCode]
+  exact piSet_congr fun x hx => by rw [app_lam hx]
+
 end Model

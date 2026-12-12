@@ -355,9 +355,9 @@ inductive Deriv (N : Nat) (sig : Sig) : Jdg → Prop where
         (d.castFields k (as.take d.uniform) (as'.take d.uniform) bs (C.fields.take j) 0 [])
         ((C.tele k d).take j)) →
       Deriv N sig (ty Γ irr (eq (F.level d.level + 1) (sort (F.level d.level))
-        (substL (as.take d.uniform ++ bs) (F.ty k d.uniform j))
+        (substL (as.take d.uniform ++ bs) (F.ty k d.uniform d.level j))
         (substL (as'.take d.uniform ++ d.castFields k (as.take d.uniform) (as'.take d.uniform) bs
-          (C.fields.take j) 0 []) (F.ty k d.uniform j))))
+          (C.fields.take j) 0 []) (F.ty k d.uniform d.level j))))
   -- Rule [Quot-Beta]
   | quotBeta {Γ A R P f a} {l m : Nat} : Deriv N sig (ty Γ A (sort l)) →
       Deriv N sig (ty Γ R (Quot.relTy l A)) → Deriv N sig (ty Γ irr (Quot.reflTy l A R)) →
@@ -404,20 +404,27 @@ def TeleOk (J : Jdg → Prop) : List Tm → List (Tm × Nat) → Prop
   | Γ, [] => J (.wf Γ)
   | Γ, (A, l) :: Δ => J (.ty Γ A (.sort l)) ∧ TeleOk J (A :: Γ) Δ
 
+-- Rule [Positivity-Branching]: a recursive field is the type at its own
+-- parameters after binders whose types are no larger than the type's universe
+/-- A recursive field's binders `Δ` and indices `ys` are well formed in
+context `Γ`, under `j` binders after the uniform parameters. -/
+def BranchTyped (J : Jdg → Prop) (d : Decl) : List Tm → Nat → List (Tm × Nat) → List Tm → Prop
+  | Γ, j, [], ys => J (.args Γ (paramVars d.uniform j) ys d.indices)
+  | Γ, j, (A, l) :: Δ, ys => J (.ty Γ A (.sort l)) ∧ l ≤ d.level ∧ BranchTyped J d (A :: Γ) (j + 1) Δ ys
+
 /-- The fields from number `j` on are well formed in context `Γ`, which holds
 the uniform parameters and the fields before them. -/
 def FieldsTyped (J : Jdg → Prop) (d : Decl) : List Tm → Nat → List Field → Prop
   | _, _, [] => True
   | Γ, j, .plain A l :: Fs => J (.ty Γ A (.sort l)) ∧ l ≤ d.level ∧ FieldsTyped J d (A :: Γ) (j + 1) Fs
-  | Γ, j, .recur ys :: Fs =>
-    J (.args Γ (paramVars d.uniform j) ys d.indices) ∧ FieldsTyped J d (.top :: Γ) (j + 1) Fs
+  | Γ, j, .recur Δ ys :: Fs => BranchTyped J d Γ j Δ ys ∧ FieldsTyped J d (.top :: Γ) (j + 1) Fs
 
 /-- The parameters' context. -/
 def Decl.paramCtx (d : Decl) : List Tm := ((d.params.take d.uniform).map Prod.fst).reverse
 
 -- Rule [Data-Form]
--- Rule [Positivity-Restricted]: a field mentions the type only as a whole
--- recursive field, since its other terms name only earlier globals
+-- Rule [Positivity-Restricted]: a field mentions the type only as a recursive
+-- field, since its other terms name only earlier globals
 /-- Declaration `d` is well formed as declaration number `k`. -/
 structure DeclWith (J : Jdg → Prop) (k : Nat) (d : Decl) : Prop where
   level_pos : 0 < d.level
@@ -441,15 +448,21 @@ theorem FieldsTyped.append {J : Jdg → Prop} {d : Decl} :
   | _, _, .plain _ _ :: _, _, ⟨t, hl, h⟩ =>
     let ih := FieldsTyped.append h
     ⟨⟨t, hl, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
-  | _, _, .recur _ :: _, _, ⟨t, h⟩ =>
+  | _, _, .recur _ _ :: _, _, ⟨t, h⟩ =>
     let ih := FieldsTyped.append h
     ⟨⟨t, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
+
+theorem BranchTyped.map {J J' : Jdg → Prop} {d : Decl} (h : ∀ j, J j → J' j) :
+    {Γ : List Tm} → {i : Nat} → {Δ : List (Tm × Nat)} → {ys : List Tm} →
+    BranchTyped J d Γ i Δ ys → BranchTyped J' d Γ i Δ ys
+  | _, _, [], _, t => h _ t
+  | _, _, (_, _) :: _, _, ⟨t, hl, ts⟩ => ⟨h _ t, hl, BranchTyped.map h ts⟩
 
 theorem FieldsTyped.map {J J' : Jdg → Prop} {d : Decl} (h : ∀ j, J j → J' j) :
     {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J d Γ i Fs → FieldsTyped J' d Γ i Fs
   | _, _, [], t => t
   | _, _, .plain _ _ :: _, ⟨t, hl, ts⟩ => ⟨h _ t, hl, FieldsTyped.map h ts⟩
-  | _, _, .recur _ :: _, ⟨t, ts⟩ => ⟨h _ t, FieldsTyped.map h ts⟩
+  | _, _, .recur _ _ :: _, ⟨t, ts⟩ => ⟨t.map h, FieldsTyped.map h ts⟩
 
 theorem DeclWith.map {J J' : Jdg → Prop} {k : Nat} {d : Decl} (h : ∀ j, J j → J' j)
     (w : DeclWith J k d) : DeclWith J' k d :=

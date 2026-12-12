@@ -86,7 +86,7 @@ each rule's implementation with `// Rule [Name]`, and
 
 - `@cast A B e t` is convertible with `t` when `A` and `B` are convertible (Cast-Refl of CIC^obs, a conversion rule, not a reduction). TT^obs reaches `t` only through its structure; without the rule the outer respect proof of a binary quotient operation meets a stuck cast.
 - Equality between two instances of one inductive type with parameters, `D a ~ D a'`, is left stuck: computing it to `a ~ a'` would make type formers injective, which is inconsistent (#477).
-- Index types that depend on earlier indices are rejected (#490), as is a nested occurrence in a type with indices. Infinitely branching fields, mutual blocks and nested occurrences are in, but outside the Lean consistency proof, whose model has only `ω` stages and one declaration at a time (#467).
+- Index types that depend on earlier indices are rejected (#490), as is a nested occurrence in a type with indices. Infinitely branching fields are in the Lean consistency proof; mutual blocks and nested occurrences are in the kernel but outside it, since its model has one declaration at a time (#467).
 - Definitions unfold eagerly, so error messages show unfolded terms. Glued evaluation would keep the names.
 - No metavariables or implicit arguments: the kernel checks elaborated terms. Scripts may leave arguments to local argument synthesis (section 3), which only fills in the script before the ordinary rules check it.
 

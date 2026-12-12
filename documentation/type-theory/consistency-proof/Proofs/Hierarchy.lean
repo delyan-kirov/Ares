@@ -11,6 +11,9 @@ consistency theorem is a schema, one instance per bound.
 The step lifts every universe of the old hierarchy one Lean universe up and
 puts on top `univ.{u}`, the set of all sets of `ZFSet.{u}`. Both are classes
 of lifted sets closed under the constructions, which is what `ofLifts` shows.
+The class of all sets is closed under well-founded trees because a node of
+`WTree`, Lean's own tree type over the shapes' and positions' index types,
+is a set (`trees`).
 -/
 
 universe u
@@ -144,13 +147,69 @@ structure Closed (P : ZFSet.{u} → Prop) : Prop where
   union_mem : ∀ (I : ZFSet.{u}) (F : ZFSet.{u} → ZFSet.{u}),
     P I → (∀ i, i ∈ₛ I → P (F i)) → P (sUnion (image F I))
   omega_mem : P omegaSet
+  w_mem : ∀ (A : ZFSet.{u}) (B : ZFSet.{u} → ZFSet.{u}) (sup : ZFSet.{u} → (ZFSet.{u} → ZFSet.{u}) → ZFSet.{u}),
+    P A → (∀ a, a ∈ₛ A → P (B a)) →
+    (∀ a F F', a ∈ₛ A → (∀ b, b ∈ₛ B a → F b = F' b) → sup a F = sup a F') →
+    (∀ a F, a ∈ₛ A → (∀ b, b ∈ₛ B a → P (F b)) → P (sup a F)) →
+    ∃ X, P X ∧ ∀ a F, a ∈ₛ A → (∀ b, b ∈ₛ B a → F b ∈ₛ X) → sup a F ∈ₛ X
 
 theorem IsUniverse.closed {G : ZFSet.{u}} (hG : IsUniverse G) : Closed (· ∈ₛ G) :=
-  ⟨hG.trans, hG.empty_mem, hG.upair_mem, hG.powerset_mem, hG.union_mem, hG.omega_mem⟩
+  ⟨hG.trans, hG.empty_mem, hG.upair_mem, hG.powerset_mem, hG.union_mem, hG.omega_mem, hG.w_mem⟩
+
+/-! ## Trees
+
+Every set is in the class of all sets, so its closure under `sup` only has
+to be a set: the nodes of Lean's own well-founded trees, whose shapes and
+positions are the index types of `A` and of each `B a`. -/
+
+/-- Well-founded trees with shapes `α` and positions `β`. -/
+inductive WTree (α : Type u) (β : α → Type u) : Type u where
+  | node (i : α) (k : β i → WTree α β) : WTree α β
+
+section Trees
+
+variable (A : ZFSet.{u}) (B : ZFSet.{u} → ZFSet.{u}) (sup : ZFSet.{u} → (ZFSet.{u} → ZFSet.{u}) → ZFSet.{u})
+
+/-- The shape with index `i`. -/
+noncomputable def shapeAt (i : (out A).Index) : ZFSet.{u} := mk ((out A).member i)
+
+/-- The position with index `j` of the shape with index `i`. -/
+noncomputable def posAt (i : (out A).Index) (j : (out (B (shapeAt A i))).Index) : ZFSet.{u} :=
+  mk ((out (B (shapeAt A i))).member j)
+
+open Classical in
+/-- The node a tree stands for. -/
+noncomputable def WTree.val : WTree (out A).Index (fun i => (out (B (shapeAt A i))).Index) → ZFSet.{u}
+  | .node i k => sup (shapeAt A i) fun b =>
+      if h : ∃ j, b = posAt A B i j then WTree.val (k (Classical.choose h)) else empty
+
+/-- The nodes of all trees. -/
+noncomputable def trees : ZFSet.{u} :=
+  mk (PSet.mk (WTree (out A).Index fun i => (out (B (shapeAt A i))).Index) fun w => out (WTree.val A B sup w))
+
+theorem mem_trees {z : ZFSet.{u}} : z ∈ₛ trees A B sup ↔ ∃ w, z = WTree.val A B sup w := by
+  rw [trees, mem_mk_iff]
+  exact ⟨fun ⟨w, e⟩ => ⟨w, e.trans (mk_out _)⟩, fun ⟨w, e⟩ => ⟨w, e.trans (mk_out _).symm⟩⟩
+
+theorem trees_closed
+    (hsup : ∀ a F F', a ∈ₛ A → (∀ b, b ∈ₛ B a → F b = F' b) → sup a F = sup a F')
+    (a : ZFSet.{u}) (F : ZFSet.{u} → ZFSet.{u}) (ha : a ∈ₛ A)
+    (hF : ∀ b, b ∈ₛ B a → F b ∈ₛ trees A B sup) : sup a F ∈ₛ trees A B sup := by
+  obtain ⟨i, rfl⟩ := mem_iff.1 ha
+  have hk : ∀ j, ∃ w, F (posAt A B i j) = WTree.val A B sup w := fun j =>
+    (mem_trees A B sup).1 (hF _ (mem_iff.2 ⟨j, rfl⟩))
+  refine (mem_trees A B sup).2 ⟨.node i fun j => Classical.choose (hk j), ?_⟩
+  rw [WTree.val]
+  refine hsup _ _ _ ha fun b hb => ?_
+  have hb' : ∃ j, b = posAt A B i j := mem_iff.1 hb
+  rw [dite_eq_left hb', ← Classical.choose_spec (hk _), ← Classical.choose_spec hb']
+
+end Trees
 
 theorem closed_true : Closed fun _ : ZFSet.{u} => True :=
   ⟨fun _ _ _ _ => trivial, trivial, fun _ _ _ _ => trivial, fun _ _ => trivial,
-   fun _ _ _ _ => trivial, trivial⟩
+   fun _ _ _ _ => trivial, trivial,
+   fun A B sup _ _ hsup _ => ⟨trees A B sup, trivial, trees_closed A B sup hsup⟩⟩
 
 /-- The lifts of a closed class form a universe one level up. -/
 theorem ofLifts {S : ZFSet.{u + 1}} {P : ZFSet.{u} → Prop} (hP : Closed P)
@@ -181,6 +240,71 @@ theorem ofLifts {S : ZFSet.{u + 1}} {P : ZFSet.{u} → Prop} (hP : Closed P)
     rw [e, unlift_lift]
     exact hy
   omega_mem := (hS _).2 ⟨_, hP.omega_mem, lift_omegaSet.symm⟩
+  w_mem A B sup hA hB hsup hsupP := by
+    have lifted : ∀ x, x ∈ₛ S → ∃ y, P y ∧ x = lift y := fun x hx => (hS x).1 hx
+    let ⟨A₀, hA₀, eA⟩ := lifted A hA
+    subst eA
+    let B₀ : ZFSet.{u} → ZFSet.{u} := fun a => unlift (B (lift a))
+    let lf : (ZFSet.{u} → ZFSet.{u}) → ZFSet.{u + 1} → ZFSet.{u + 1} := fun F b => lift (F (unlift b))
+    let sup₀ : ZFSet.{u} → (ZFSet.{u} → ZFSet.{u}) → ZFSet.{u} := fun a F => unlift (sup (lift a) (lf F))
+    have hBl : ∀ a, a ∈ₛ A₀ → lift (B₀ a) = B (lift a) := fun a ha =>
+      let ⟨y, _, e⟩ := lifted _ (hB _ (lift_mem_lift ha))
+      lift_unlift ⟨y, e⟩
+    have hpos : ∀ a, a ∈ₛ A₀ → ∀ b, b ∈ₛ B (lift a) → ∃ b₀, b₀ ∈ₛ B₀ a ∧ b = lift b₀ := fun a ha b hb => by
+      rw [← hBl a ha] at hb
+      exact mem_lift hb
+    have hsupl : ∀ a F, a ∈ₛ A₀ → (∀ b, b ∈ₛ B₀ a → P (F b)) → lift (sup₀ a F) = sup (lift a) (lf F) :=
+      fun a F ha hF => by
+        refine lift_unlift ?_
+        have := hsupP (lift a) (lf F) (lift_mem_lift ha) fun b hb => by
+          let ⟨b₀, hb₀, e⟩ := hpos a ha b hb
+          subst e
+          exact (hS _).2 ⟨_, hF _ (by rw [unlift_lift]; exact hb₀), rfl⟩
+        let ⟨y, _, e⟩ := lifted _ this
+        exact ⟨y, e⟩
+    obtain ⟨X₀, hX₀, hclosed⟩ := hP.w_mem A₀ B₀ sup₀ hA₀
+      (fun a ha => by
+        let ⟨y, hy, e⟩ := lifted _ (hB _ (lift_mem_lift ha))
+        show P (unlift _)
+        rw [e, unlift_lift]; exact hy)
+      (fun a F F' ha h => by
+        show unlift _ = unlift _
+        congr 1
+        refine hsup _ _ _ (lift_mem_lift ha) fun b hb => ?_
+        let ⟨b₀, hb₀, e⟩ := hpos a ha b hb
+        subst e
+        show lift (F (unlift (lift b₀))) = lift (F' (unlift (lift b₀)))
+        rw [unlift_lift, h b₀ hb₀])
+      (fun a F ha hF => by
+        have := hsupP (lift a) (lf F) (lift_mem_lift ha) fun b hb => by
+          let ⟨b₀, hb₀, e⟩ := hpos a ha b hb
+          subst e
+          exact (hS _).2 ⟨_, hF _ (by rw [unlift_lift]; exact hb₀), rfl⟩
+        let ⟨y, hy, e⟩ := lifted _ this
+        show P (unlift _)
+        rw [e, unlift_lift]; exact hy)
+    refine ⟨lift X₀, (hS _).2 ⟨X₀, hX₀, rfl⟩, fun a F ha hF => ?_⟩
+    let ⟨a₀, ha₀, e⟩ := mem_lift ha
+    subst e
+    let F₀ : ZFSet.{u} → ZFSet.{u} := fun b => unlift (F (lift b))
+    have hF₀ : ∀ b, b ∈ₛ B₀ a₀ → F₀ b ∈ₛ X₀ := fun b hb => by
+      have hb' : lift b ∈ₛ B (lift a₀) := by rw [← hBl a₀ ha₀]; exact lift_mem_lift hb
+      let ⟨y, hy, e⟩ := mem_lift (hF _ hb')
+      show unlift _ ∈ₛ X₀
+      rw [e, unlift_lift]; exact hy
+    have hm := lift_mem_lift (hclosed a₀ F₀ ha₀ hF₀)
+    have hP₀ : ∀ b, b ∈ₛ B₀ a₀ → P (F₀ b) := fun b hb => hP.trans _ _ hX₀ (hF₀ b hb)
+    rw [hsupl a₀ F₀ ha₀ hP₀] at hm
+    have e : sup (lift a₀) (lf F₀) = sup (lift a₀) F := by
+      refine hsup _ _ _ ha fun b hb => ?_
+      let ⟨b₀, hb₀, e⟩ := hpos a₀ ha₀ b hb
+      subst e
+      show lift (unlift (F (lift (unlift (lift b₀))))) = F (lift b₀)
+      rw [unlift_lift]
+      have hb' : lift b₀ ∈ₛ B (lift a₀) := by rw [← hBl a₀ ha₀]; exact lift_mem_lift hb₀
+      let ⟨y, _, e⟩ := mem_lift (hF _ hb')
+      exact lift_unlift ⟨y, e⟩
+    rwa [e] at hm
 
 /-! ## The hierarchy -/
 

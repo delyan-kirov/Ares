@@ -15,9 +15,11 @@ Differences from the Rust, all because the rules here are declarative:
 * A global of an inductive declaration is used applied to all its arguments:
   the kernel's partial application is a lambda (`inductive::curry`), so it is
   the eta-expansion of a full one.
-* A recursive field is a whole field `D params ys`. The kernel also admits
-  `(a: A) -> D params ys` (Rule [Positivity-Branching]), which the model's
-  `ω` stages do not reach (#467).
+* A recursive field is `(b₁: B₁) -> ... -> (bₙ: Bₙ) -> D params ys`, a whole
+  field when `n = 0` (Rule [Positivity-Branching]), as the kernel's
+  `recursive_field` reads it. Its induction hypothesis into a proposition,
+  when `n > 0`, is `irr` in Data-Iota where the kernel builds a lambda; the
+  two are convertible by Proof-Irrelevance.
 
 Proofs follow the kernel: every term checked against a proposition elaborates
 to `irr`, the kernel's `Irrelevant` (see Rule [Proof-Witness]).
@@ -248,6 +250,73 @@ def dataHead : Tm → Option Nat
 
 end Tm
 
+/-! ## Telescopes -/
+
+section Telescopes
+
+open Tm
+/-- The sort of `pis Δ B` when `B : @Type l`. -/
+def pisSort : List (Tm × Nat) → Nat → Nat
+  | [], l => l
+  | (_, l) :: Δ, l' => imax l (pisSort Δ l')
+
+/-- `(x₁ : A₁) -> ... -> B`, with `B : @Type l`. -/
+def pis : List (Tm × Nat) → Tm → Nat → Tm
+  | [], B, _ => B
+  | (A, l) :: Δ, B, l' => pi l (pisSort Δ l') A (pis Δ B l')
+
+/-- `(x₁ : A₁) => ... => t`. -/
+def lams : List (Tm × Nat) → Tm → Tm
+  | [], t => t
+  | (A, _) :: Δ, t => lam A (lams Δ t)
+
+/-- A renaming, lifted under `i` binders. -/
+def upN : Nat → (Nat → Nat) → Nat → Nat
+  | 0, ξ => ξ
+  | i + 1, ξ => up (upN i ξ)
+
+/-- A substitution, lifted under `i` binders. -/
+def upSN : Nat → (Nat → Tm) → Nat → Tm
+  | 0, σ => σ
+  | i + 1, σ => upS (upSN i σ)
+
+/-- A telescope from entry `i` on, each entry renamed under the entries
+before it. -/
+def renameTele (ξ : Nat → Nat) : Nat → List (Tm × Nat) → List (Tm × Nat)
+  | _, [] => []
+  | i, (A, l) :: Δ => (rename (upN i ξ) A, l) :: renameTele ξ (i + 1) Δ
+
+/-- `substL` under `i` more binders. -/
+def substLUnder (i : Nat) (ts : List Tm) (A : Tm) : Tm :=
+  subst (upSN i fun n => ts.reverse[n]?.getD irr) A
+
+/-- A telescope from entry `i` on, each entry substituted by `substLUnder`. -/
+def substTele (ts : List Tm) : Nat → List (Tm × Nat) → List (Tm × Nat)
+  | _, [] => []
+  | i, (A, l) :: Δ => (substLUnder i ts A, l) :: substTele ts (i + 1) Δ
+
+/-- `t` under `n` more binders. -/
+def shiftN : Nat → Tm → Tm
+  | 0, t => t
+  | n + 1, t => shift (shiftN n t)
+
+theorem renameTele_length (ξ : Nat → Nat) : (i : Nat) → (Δ : List (Tm × Nat)) →
+    (renameTele ξ i Δ).length = Δ.length
+  | _, [] => rfl
+  | i, _ :: Δ => congrArg (· + 1) (renameTele_length ξ (i + 1) Δ)
+
+theorem substTele_length (ts : List Tm) : (i : Nat) → (Δ : List (Tm × Nat)) →
+    (substTele ts i Δ).length = Δ.length
+  | _, [] => rfl
+  | i, _ :: Δ => congrArg (· + 1) (substTele_length ts (i + 1) Δ)
+
+theorem pisSort_renameTele (ξ : Nat → Nat) (l : Nat) : (i : Nat) → (Δ : List (Tm × Nat)) →
+    pisSort (renameTele ξ i Δ) l = pisSort Δ l
+  | _, [] => rfl
+  | i, (_, _) :: Δ => by simp only [renameTele, pisSort, pisSort_renameTele ξ l (i + 1) Δ]
+
+end Telescopes
+
 /-! ## Inductive declarations
 
 As the kernel stores them (`crates/kernel/src/signature.rs`): an indexed
@@ -259,8 +328,11 @@ forded]). -/
 inductive Field where
   /-- A field of type `A : @Type l`. -/
   | plain (A : Tm) (l : Nat)
-  /-- The type being declared, at its own uniform parameters and indices `ys`. -/
-  | recur (ys : List Tm)
+  /-- `(b₁ : B₁) -> ... -> (bₙ : Bₙ) -> D params ys`: the type being declared, at
+  its own uniform parameters and indices `ys`, after the branching binders `Δ`,
+  each over the ones before it, with `ys` over all of them. A whole recursive
+  field when `Δ` is empty. -/
+  | recur (Δ : List (Tm × Nat)) (ys : List Tm)
 
 structure Ctor where
   fields : List Field
@@ -286,23 +358,24 @@ open Tm
 /-- The variables for the `u` uniform parameters, under `j` binders. -/
 def paramVars (u j : Nat) : List Tm := (List.range u).map fun i => var (j + (u - 1 - i))
 
-/-- A field's type, under the `j` fields before it, in declaration `k`. -/
-def Field.ty (k u j : Nat) : Field → Tm
+/-- A field's type, under the `j` fields before it, in declaration `k` of
+sort `lv`. -/
+def Field.ty (k u lv j : Nat) : Field → Tm
   | .plain A _ => A
-  | .recur ys => apps (glob (.data k)) (paramVars u j ++ ys)
+  | .recur Δ ys => pis Δ (apps (glob (.data k)) (paramVars u (j + Δ.length) ++ ys)) lv
 
 def Field.isRec : Field → Bool
-  | .recur _ => true
+  | .recur _ _ => true
   | .plain _ _ => false
 
 def Field.level (level : Nat) : Field → Nat
   | .plain _ l => l
-  | .recur _ => level
+  | .recur Δ _ => pisSort Δ level
 
 /-- Fields from number `j` on as a telescope. -/
 def fieldsTele (k : Nat) (d : Decl) : Nat → List Field → List (Tm × Nat)
   | _, [] => []
-  | j, F :: Fs => (F.ty k d.uniform j, F.level d.level) :: fieldsTele k d (j + 1) Fs
+  | j, F :: Fs => (F.ty k d.uniform d.level j, F.level d.level) :: fieldsTele k d (j + 1) Fs
 
 theorem fieldsTele_length (k : Nat) (d : Decl) :
     (j : Nat) → (Fs : List Field) → (fieldsTele k d j Fs).length = Fs.length
@@ -324,16 +397,6 @@ def Ctor.tele (k : Nat) (d : Decl) (C : Ctor) : List (Tm × Nat) := fieldsTele k
 arguments, each entry over the ones before it: the uniform parameters, the
 motive, one method per constructor, the indices, and the value. -/
 
-/-- The sort of `pis Δ B` when `B : @Type l`. -/
-def pisSort : List (Tm × Nat) → Nat → Nat
-  | [], l => l
-  | (_, l) :: Δ, l' => imax l (pisSort Δ l')
-
-/-- `(x₁ : A₁) -> ... -> B`, with `B : @Type l`. -/
-def pis : List (Tm × Nat) → Tm → Nat → Tm
-  | [], B, _ => B
-  | (A, l) :: Δ, B, l' => pi l (pisSort Δ l') A (pis Δ B l')
-
 namespace Decl
 
 variable (k : Nat) (d : Decl) (m : Nat)
@@ -349,15 +412,23 @@ def motive : Tm :=
 
 def motiveSort : Nat := pisSort d.indices (imax d.level (m + 1))
 
+/-- Where a term over the parameters and the fields before number `f` goes
+in a method for constructor number `o - 1`, under its `nf` fields and the `h`
+induction hypotheses before. -/
+def ihRen (o nf f h : Nat) (n : Nat) : Nat := liftAt f o n + (h + nf - f)
+
 /-- The induction hypotheses' binders for the fields from number `f` on,
-`h` of them already bound, in a method for constructor number `o - 1`. -/
+`h` of them already bound, in a method for constructor number `o - 1`: for a
+recursive field `x` with binders `Δ`, `(Δ) -> P ys (x Δ)`. -/
 def ihTele (o nf : Nat) : List Field → Nat → Nat → List (Tm × Nat)
   | [], _, _ => []
   | .plain _ _ :: Fs, f, h => ihTele o nf Fs (f + 1) h
-  | .recur ys :: Fs, f, h =>
-    (apps (var (h + nf + o - 1))
-        (ys.map (fun y => rename (fun n => liftAt f o n + (h + nf - f)) y) ++ [var (h + nf - 1 - f)]),
-      m) :: ihTele o nf Fs (f + 1) (h + 1)
+  | .recur Δ ys :: Fs, f, h =>
+    (pis (renameTele (ihRen o nf f h) 0 Δ)
+        (apps (var (h + nf + o - 1 + Δ.length))
+          (ys.map (rename (upN Δ.length (ihRen o nf f h))) ++
+            [apps (var (h + nf - 1 - f + Δ.length)) (paramVars Δ.length 0)])) m,
+      pisSort Δ m) :: ihTele o nf Fs (f + 1) (h + 1)
 
 /-- A telescope from entry `j` on, under `o` more binders outside it. -/
 def liftTele (o : Nat) : Nat → List (Tm × Nat) → List (Tm × Nat)
@@ -405,20 +476,25 @@ namespace Decl
 variable (k : Nat) (d : Decl) (m : Nat)
 
 /-- The recursor's results on the recursive fields among `Fs`, the first of
-them field number `j`: Data-Iota's induction hypotheses. -/
+them field number `j`: Data-Iota's induction hypotheses. For a field `x` with
+binders `Δ` it is `\Δ => elim (x Δ)`, and `irr` when that is a proof. -/
 def ihArgs (ps : List Tm) (P : Tm) (ms fs : List Tm) : List Field → Nat → List Tm
   | [], _ => []
   | .plain _ _ :: Fs, j => ihArgs ps P ms fs Fs (j + 1)
-  | .recur ys :: Fs, j =>
-    apps (glob (.elim k m)) (ps ++ [P] ++ ms ++ ys.map (substL (ps ++ fs.take j)) ++ [fs.getD j irr]) ::
-      ihArgs ps P ms fs Fs (j + 1)
+  | .recur Δ ys :: Fs, j =>
+    (if Δ = [] ∨ m ≠ 0 then
+      lams (substTele (ps ++ fs.take j) 0 Δ)
+        (apps (glob (.elim k m)) ((ps ++ [P] ++ ms).map (shiftN Δ.length) ++
+          ys.map (substLUnder Δ.length (ps ++ fs.take j)) ++
+          [apps (shiftN Δ.length (fs.getD j irr)) (paramVars Δ.length 0)]))
+    else irr) :: ihArgs ps P ms fs Fs (j + 1)
 
 /-- Fields `fs` at parameters `ps`, each cast to its type at parameters `ps'`
 after the fields already cast (`done`): Cast-Ctor's fields. -/
 def castFields (ps ps' : List Tm) : List Tm → List Field → Nat → List Tm → List Tm
   | _, [], _, done => done
   | fs, F :: Fs, j, done =>
-    let A := F.ty k d.uniform j
+    let A := F.ty k d.uniform d.level j
     castFields ps ps' fs Fs (j + 1)
       (done ++ [cast (substL (ps ++ fs.take j) A) (substL (ps' ++ done) A) irr (fs.getD j irr)])
 
@@ -426,7 +502,7 @@ def castFields (ps ps' : List Tm) : List Tm → List Field → Nat → List Tm �
 def eqFields (ps fs fs' : List Tm) : List Field → Nat → List Tm
   | [], _ => []
   | F :: Fs, j =>
-    let A := F.ty k d.uniform j
+    let A := F.ty k d.uniform d.level j
     let rest := eqFields ps fs fs' Fs (j + 1)
     if F.level d.level = 0 then rest
     else eq (F.level d.level) (substL (ps ++ fs'.take j) A)
@@ -446,20 +522,21 @@ bound as `@Top`, since nothing after it may use it. -/
 def fieldCtx : List Tm → List Field → List Tm
   | Γ, [] => Γ
   | Γ, .plain A _ :: Fs => fieldCtx (A :: Γ) Fs
-  | Γ, .recur _ :: Fs => fieldCtx (.top :: Γ) Fs
+  | Γ, .recur _ _ :: Fs => fieldCtx (.top :: Γ) Fs
 
-/-- The terms at field position `j` (a field's type or its indices), or the
-result's indices at the end. -/
-def Ctor.termsAt (C : Ctor) (j : Nat) : List Tm :=
+/-- The terms at field position `j` (a field's type, or its binders and
+indices), each with the number of binders it is under there, or the result's
+indices at the end. -/
+def Ctor.termsAt (C : Ctor) (j : Nat) : List (Nat × Tm) :=
   match C.fields[j]? with
-  | some (.plain A _) => [A]
-  | some (.recur ys) => ys
-  | none => C.result
+  | some (.plain A _) => [(0, A)]
+  | some (.recur Δ ys) => (Δ.mapIdx fun i p => (i, p.1)) ++ ys.map ((Δ.length, ·))
+  | none => C.result.map ((0, ·))
 
 /-- No term after a recursive field mentions it. -/
 def Ctor.recursiveUnused (C : Ctor) : Prop :=
-  ∀ j ys, C.fields[j]? = some (.recur ys) → ∀ j', j < j' → j' ≤ C.fields.length →
-    ∀ t ∈ C.termsAt j', t.occurs (j' - 1 - j) = false
+  ∀ j Δ ys, C.fields[j]? = some (.recur Δ ys) → ∀ j', j < j' → j' ≤ C.fields.length →
+    ∀ p ∈ C.termsAt j', p.2.occurs (p.1 + (j' - 1 - j)) = false
 
 /-- Every term the declaration stores names only globals before `k`. -/
 def Decl.scoped (k : Nat) (d : Decl) : Prop :=
@@ -467,7 +544,7 @@ def Decl.scoped (k : Nat) (d : Decl) : Prop :=
   ∀ C ∈ d.ctors, (∀ t ∈ C.result, t.globsBelow k) ∧
     ∀ F ∈ C.fields, match F with
       | .plain A _ => A.globsBelow k
-      | .recur ys => ∀ y ∈ ys, y.globsBelow k
+      | .recur Δ ys => (∀ p ∈ Δ, p.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k
 
 /-! ## Quotients
 
