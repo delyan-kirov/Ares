@@ -487,8 +487,8 @@ impl Checker<'_> {
         let members: Vec<(GlobalId, usize)> = decl.block.iter().map(|d| (self.sig.data(*d).global, self.sig.data(*d).params.len())).collect();
         let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
         let occurs = match members.len() {
-            1 => format!("`{data_name}` may only occur as the result of a field's type or of a computation whose effects do not mention it, applied to its own parameters, or nested in a type declared before it"),
-            _ => format!("the types of `{data_name}`'s block may only occur as the result of a field's type or of a computation whose effects do not mention them, applied to their own parameters, or nested in a type declared before them"),
+            1 => format!("`{data_name}` may only occur as the result of a field's type or of a computation whose effects do not mention it, applied to its own parameters, or nested in a type declared before it, a pair or a builtin container"),
+            _ => format!("the types of `{data_name}`'s block may only occur as the result of a field's type or of a computation whose effects do not mention them, applied to their own parameters, or nested in a type declared before them, a pair or a builtin container"),
         };
         // The fields see the uniform parameters only; the indices are what the
         // constructor's result fixes.
@@ -514,9 +514,9 @@ impl Checker<'_> {
             let ty_val = self.eval(&ctx, &ty);
             // Rule [Positivity-Restricted]
             // See Note [Strict positivity, restricted].
-            // See Rule [Positivity-Eff].
+            // See Rule [Positivity-Eff]. See Rule [Positivity-Former].
             let target = classify_field(&self.sig, &ty, &members, keys, u, (u + i) as u32);
-            if target.is_none() && mentions_block(&ty) && !effectful_field(&self.sig, &ty, &members, u, (u + i) as u32) {
+            if target.is_none() && mentions_block(&ty) && !plain_field(&self.sig, &ty, &members, u, (u + i) as u32) {
                 return Err(self.error(Code::Unsupported, raw.span, occurs.clone()));
             }
             surface.push(Param {
@@ -674,32 +674,148 @@ pub(crate) fn recursive_field(ty: &Term, members: &[(GlobalId, usize)], uniform:
     ok.then_some(target)
 }
 
+/// How a builtin type former holds one of its arguments.
+/// See Note [Builtin formers and pairs are strictly positive].
+#[derive(Clone, Copy)]
+enum Holds {
+    /// Strictly positively, as a container holds its elements.
+    Positive,
+    /// Not at all: a location's argument types the store at its address.
+    Location,
+    /// As something the block may not occur in, such as a size.
+    Never,
+}
+
+/// The builtin type formers the elaborator postulates that take a type,
+/// and how each holds each argument. The frontend's builtin table agrees
+/// but for a tensor's size, which holds no value.
+/// See Note [Builtin formers and pairs are strictly positive].
+const BUILTIN_FORMERS: &[(&str, &[Holds])] = &[
+    ("@Vec", &[Holds::Positive]),
+    ("@Future", &[Holds::Positive]),
+    ("@Tensor", &[Holds::Never, Holds::Positive]),
+    ("@Chan", &[Holds::Location]),
+    ("@TVar", &[Holds::Location]),
+];
+
 // Rule [Positivity-Eff]
+// Rule [Positivity-Former]
 /// Whether a field's type `ty`, over the uniform parameters and the fields
-/// before it (`depth` binders in all), is a computation that returns a
-/// member of the block: `(a_1: A_1) -> ... -> (a_k: A_k) -> @Comp r X`, or
-/// `@Eff r X`, with `X` a recursive occurrence (`recursive_field`) and no
-/// member of the block in any `A_i` or in the row `r`, nor reached by the
-/// operations of a label of `r`. `@Comp` and `@Eff`
-/// are recognised by name and never unfolded. Such a field is a plain field
-/// for the recursor. See Note [Computations are strictly positive].
-pub(crate) fn effectful_field(sig: &Signature, ty: &Term, members: &[(GlobalId, usize)], uniform: usize, depth: u32) -> bool {
-    let (binders, body) = recursive_shape(ty);
+/// before it (`depth` binders in all), holds the block `members` strictly
+/// positively in a shape the recursor gives no induction hypothesis for:
+/// the result of a computation, `@Comp r X` or `@Eff r X`, whose row `r`
+/// neither mentions the block nor has a label whose operations reach it;
+/// a component of a pair; an element of a builtin container (`@Vec X`); a
+/// builtin location's argument (`@TVar X`), wherever the block is in it; or
+/// an argument of a declared type without indices whose fields at that
+/// argument hold the block so, read as a greatest fixpoint. `X` is any of
+/// these or a recursive occurrence (`recursive_field`), behind arrows whose
+/// domains do not mention the block. The formers are recognised by name and
+/// kind and never unfolded. Such a field is a plain field for the
+/// recursor. See Note [Computations are strictly positive].
+pub(crate) fn plain_field(sig: &Signature, ty: &Term, members: &[(GlobalId, usize)], uniform: usize, depth: u32) -> bool {
+    positive(sig, ty, members, uniform, depth, &mut Vec::new())
+}
+
+/// Whether `ty`, at `depth` binders, holds the block only strictly
+/// positively; `seen` are the declared types, at their arguments, already
+/// assumed to. See [`plain_field`].
+fn positive(sig: &Signature, ty: &Term, members: &[(GlobalId, usize)], uniform: usize, depth: u32, seen: &mut Vec<NestedKey>) -> bool {
     let mentions_block = |t: &Term| members.iter().any(|(g, _)| mentions_global(t, *g));
-    let Some(former) = head(body) else { return false };
-    let global = sig.global(former);
-    let is_former = match &*global.name {
-        "@Comp" => matches!(global.kind, GlobalKind::Definition(_)),
-        "@Eff" => matches!(global.kind, GlobalKind::Axiom),
-        _ => false,
-    };
-    let args = spine(body);
-    is_former
-        && args.len() == 2
-        && !mentions_block(args[0])
-        && !row_reaches(sig, args[0], members)
-        && !binders.iter().any(|b| mentions_block(&b.dom))
-        && recursive_field(args[1], members, uniform, depth + binders.len() as u32).is_some()
+    if !mentions_block(ty) {
+        return true;
+    }
+    match ty {
+        Term::Pi(b) => !mentions_block(&b.dom) && positive(sig, &b.cod, members, uniform, depth + 1, seen),
+        // A pair's second component may not depend on a first that holds
+        // the block.
+        Term::Sigma(b) => {
+            !(mentions_block(&b.dom) && mentions(&b.cod, 0))
+                && positive(sig, &b.dom, members, uniform, depth, seen)
+                && positive(sig, &b.cod, members, uniform, depth + 1, seen)
+        }
+        _ if recursive_field(ty, members, uniform, depth).is_some() => true,
+        _ => {
+            let Some(former) = head(ty) else { return false };
+            let args = spine(ty);
+            let global = sig.global(former);
+            match (&*global.name, &global.kind) {
+                ("@Comp", GlobalKind::Definition(_)) | ("@Eff", GlobalKind::Axiom) => {
+                    args.len() == 2
+                        && !mentions_block(args[0])
+                        && !row_reaches(sig, args[0], members)
+                        && positive(sig, args[1], members, uniform, depth, seen)
+                }
+                (name, GlobalKind::Axiom) => {
+                    let Some((_, holds)) = BUILTIN_FORMERS.iter().find(|(n, _)| *n == name) else { return false };
+                    holds.len() == args.len()
+                        && holds.iter().zip(&args).all(|(h, a)| match h {
+                            Holds::Positive => positive(sig, a, members, uniform, depth, seen),
+                            Holds::Location => true,
+                            Holds::Never => !mentions_block(a),
+                        })
+                }
+                (_, GlobalKind::Data(f)) if members.iter().all(|(m, _)| *m != former) => {
+                    holds_positively(sig, *f, ty, members, uniform, depth, seen)
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
+/// Whether declared type `f`, applied as `ty` at `depth` binders, holds the
+/// block strictly positively: each of its constructors' fields does at
+/// `ty`'s arguments. A type already in `seen` is assumed to, which reads
+/// the check as a greatest fixpoint, so `List a` holds `a` through its own
+/// `List a`. The arguments may mention the uniform parameters only.
+fn holds_positively(sig: &Signature, f: DataId, ty: &Term, members: &[(GlobalId, usize)], uniform: usize, depth: u32, seen: &mut Vec<NestedKey>) -> bool {
+    let mut at = ty;
+    while let Term::App(g, _) = at {
+        at = g;
+    }
+    let Term::Global(_, levels) = at else { return false };
+    let decl = sig.data(f);
+    let args = spine(ty);
+    if decl.uniform != decl.params.len() || args.len() != decl.params.len() {
+        return false;
+    }
+    let gap = depth - uniform as u32;
+    let mut strengthened = Vec::new();
+    for a in args {
+        let escapes = std::cell::Cell::new(false);
+        let t = rename(a, 0, &|v| {
+            if v < gap {
+                escapes.set(true);
+                v
+            } else {
+                v - gap
+            }
+        });
+        if escapes.get() {
+            return false;
+        }
+        strengthened.push(Rc::new(t));
+    }
+    let key: NestedKey = (f, levels.clone(), strengthened);
+    if seen.contains(&key) {
+        return true;
+    }
+    if seen.len() >= NESTED_LIMIT {
+        return false;
+    }
+    let own: Rc<[Level]> = (0..sig.global(members[0].0).level_params.len() as u32).map(Level::Param).collect();
+    let params = (0..uniform as Lvl).fold(Env::with_levels(own), |env, l| env.extend(Val::var(l)));
+    let arg_vals: Vec<Val> = key.2.iter().map(|a| eval(sig, &params, a)).collect();
+    seen.push(key);
+    decl.constructors.iter().all(|c| {
+        c.surface.iter().enumerate().all(|(i, field)| {
+            let env = arg_vals.iter().cloned().chain((0..i as Lvl).map(|j| Val::var(uniform as Lvl + j)));
+            let env = env.fold(Env::with_levels(levels.clone()), |env, v| env.extend(v));
+            let field_ty = quote(sig, (uniform + i) as Lvl, &eval(sig, &env, &field.ty));
+            positive(sig, &field_ty, members, uniform, (uniform + i) as u32, seen)
+        })
+    })
 }
 
 /// Whether a label of the row `row` has operations that reach a member of
@@ -823,7 +939,7 @@ pub(crate) fn nested_occurrences(sig: &Signature, block: &[DataId]) -> std::resu
                 let env = env.fold(Env::with_levels(levels.clone()), |env, v| env.extend(v));
                 let ty = quote(sig, (u + i) as Lvl, &eval(sig, &env, &field.ty));
                 let target = classify_field(sig, &ty, &members, &mut keys, u, (u + i) as u32);
-                if target.is_none() && mentions_block(&ty) && !effectful_field(sig, &ty, &members, u, (u + i) as u32) {
+                if target.is_none() && mentions_block(&ty) && !plain_field(sig, &ty, &members, u, (u + i) as u32) {
                     return Err(format!(
                         "`{name}` holds its parameter other than as the result of a field's type, so it cannot nest the block of `{}`",
                         sig.global(first.global).name
@@ -936,6 +1052,44 @@ fn uniform_params(params: &[Param], ctors: &[RawConstructor]) -> usize {
 // diverge, as `@Di` ones will (#546, #572). The Lean model has branching
 // fields but no effects (#467), so the rule is a deviation. See Rule
 // [Positivity-Eff].
+
+// Note [Builtin formers and pairs are strictly positive]
+//
+// The frontend accepts a type that holds itself in a pair, `{ @Int, Opt T }`,
+// in a builtin container, `@Vec Json`, or under a location, `@TVar (Opt
+// Node)`, by its builtin table.
+// See Note [Strict positivity].
+// None of these is a recursive field or a nested occurrence
+// of a declared type, so the restricted check would refuse them; the kernel
+// takes each as a plain field, without an induction hypothesis, when it holds
+// the block strictly positively, read compositionally as for a computation:
+//
+// - A pair `{A, B}` holds what its components hold. It is a product of
+//   containers, and a dependent second component is allowed only when the
+//   first does not mention the block.
+// - `@Vec X`, `@Future X` and `@Tensor n X` are postulated containers: in the
+//   model a vector is a finite sequence and a future a value not yet there,
+//   each a container in Abbott, Altenkirch and Ghani's sense holding `X` at
+//   its positions. A tensor's size is a `@Nat` and holds no value.
+// - `@TVar X` and `@Chan X` are locations. Pure code only passes them
+//   around; the store at the address is read and written by the operations
+//   of `<STM>` and `<Async>`, which the kernel takes as opaque computations
+//   (Rule Effect-Postulates), so in the model a location is an address and
+//   holds no `X`. A type may then hold a location of itself anywhere.
+// - A declared type without indices, `Opt X`, holds `X` when its fields at
+//   `X` do, checked by instantiating them as a nested occurrence is, and
+//   assuming the type itself holds the block while its own fields are
+//   checked, a greatest fixpoint, so `List X` holds
+//   `X` through its own `List X`. A computation's result is read the same
+//   way, so `A -> <r> List D` is accepted too.
+//
+// A plain field loses only the induction hypothesis: the recursor with fewer
+// hypotheses is the full one with some of them ignored, and the type is the
+// initial algebra of a strictly positive functor whichever hypotheses the
+// recursor states. The formers are recognised by name and kind, as `@Comp`
+// and `@Eff` are, and agree with the frontend's builtin table. The Lean
+// model has neither the builtin formers nor such fields (#467). See Rule
+// [Positivity-Former].
 
 // ## Bidirectional checking
 

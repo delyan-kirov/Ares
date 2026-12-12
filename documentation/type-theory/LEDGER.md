@@ -245,7 +245,8 @@ per script, so the row stays published-uncovered.
 | Data-Nested | Lean4-inductive | inductive.cpp:973-1166, `elim_nested_inductive_fn`: a nested occurrence `I Ds` whose parameters mention the new types and no local variable becomes an auxiliary member of the mutual declaration, its constructors `I`'s at `Ds`; inductive.cpp:915, `restore_nested`, maps the recursors back to `I Ds`. Here the occurrence is a member as written, without the round trip, and the nested type has no indices | deviation | - | #467 | yes |
 | Positivity-Restricted | Dyb94 | not checked: not vendored; a nested occurrence is a member of the block (Data-Nested), so every recursive field is still `D params ys` of a member | deviation | Lean Consistency | #467 | yes |
 | Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency, Lean Consistency | - | yes |
-| Positivity-Eff | AAG05, XZHH20, PLT25 | AAG05 and XZHH20 not checked: not vendored; the free monad over a container, and its coinductive form the interaction trees, hold their result type strictly positively; PLT25 Section 4.1, recursive calls in strictly positive positions. A field `(a: A) -> @Comp r (D params ys)` or `@Eff r (D params ys)`, with `A` and `r` free of the block, is a plain field, without induction hypothesis | deviation | - | #467 | yes |
+| Positivity-Eff | AAG05, XZHH20, PLT25 | AAG05 and XZHH20 not checked: not vendored; the free monad over a container, and its coinductive form the interaction trees, hold their result type strictly positively; PLT25 Section 4.1, recursive calls in strictly positive positions. A field `(a: A) -> @Comp r X` or `@Eff r X`, with `A` and `r` free of the block and `X` holding it strictly positively (a recursive occurrence, or a shape of Positivity-Former), is a plain field, without induction hypothesis | deviation | - | #467 | yes |
+| Positivity-Former | AAG05, Lean4-inductive, PLT25 | AAG05 not checked: not vendored; a container holds its elements strictly positively, and a product of containers is one; inductive.cpp:973-1166, `elim_nested_inductive_fn`, where a pair is the structure `Prod`, so `D` in a pair is a nested occurrence; PLT25 Section 4.1, recursive calls in strictly positive positions. A field that holds the block strictly positively in a pair, in a builtin container (`@Vec X`, `@Future X`, `@Tensor n X`), under a builtin location (`@TVar X`, `@Chan X`, which holds no `X`) or in an argument of a declared type without indices whose fields hold that argument so (a greatest fixpoint), behind arrows whose domains are free of the block, is a plain field, without induction hypothesis | deviation | - | #467 | yes |
 | Effect-Postulates | PP09, AAG05 | not checked: not vendored; PP09, a handler as the homomorphism out of the free model of an effect's operations; AAG05, that free model as a container. The elaborator postulates `@Label`, `@Eff r B` at `B`'s level, the operations and the handlers, with each effect label's reach (the declared types its operations mention, through the module's declarations), and defines `@Row`, `@Member`, `@Sub`, `@Comp` and `@pure`, `@bind`, `@lift` by a match on the row over the postulates `@Eff.pure`, `@Eff.bind` and `@Eff.lift`; none computes on an effectful computation. The machine types `@TVar a` and `@Chan a` are postulated locations, whose parameter types the store an effect reads and writes, so in the model they hold no `a` | deviation | - | #569 | yes |
 | Quot-Form | PT22 | Section 4.1, A/(R, Rr, Rs, Rt) | published | PT22 Quotients, Lean Consistency | - | yes |
 | Quot-Intro | PT22 | Section 4.1, π(t) | published | PT22 Quotients, Lean Consistency | - | yes |
@@ -320,6 +321,18 @@ How the deviations differ from their sources:
   inductive type; the Lean model has branching fields but no effects
   (Note [Computations are strictly positive] in
   `crates/kernel/src/check.rs`).
+- **Positivity-Former.** The kernel's builtin formers are postulates, so no
+  source states how they hold their arguments: the rule rests on the model
+  the elaborator's postulates are read in, where a vector is a finite
+  sequence and a future a value not yet there, containers in AAG05's sense,
+  and a location an address that holds no value (Effect-Postulates). A pair
+  is the kernel's own Sigma type, which Lean has as the structure `Prod`,
+  where `D` in a pair is a nested occurrence (Data-Nested); here it is a
+  plain field instead. A declared type in such a field is read as a greatest
+  fixpoint over its fields, as Frontend-Positivity reads it. The field has
+  no induction hypothesis, so the recursor is the one a plain field gives;
+  the Lean model has neither the formers nor such fields (Note [Builtin
+  formers and pairs are strictly positive] in `crates/kernel/src/check.rs`).
 - **Effect-Postulates.** The sources define the free monad and its
   handlers, which compute; the kernel postulates them, so an effectful
   computation is opaque and no handler runs (#569, Note [Effects as opaque
@@ -352,12 +365,13 @@ Frontend-Positivity (#569) is the frontend's side of the kernel's
 positivity rules, checked on every struct and union a module declares, so a
 type the kernel cannot accept is refused where it is written
 (Note [Strict positivity] in `crates/frontend/src/typing/positivity.rs`). It
-is the semantic reading the kernel's syntactic shapes approximate, and it is
-wider than the kernel in three places, where the kernel names the
-declaration instead of checking it: an occurrence under a builtin container
-(`@Vec D`, which the kernel postulates), in a tuple (pairs the kernel builds
-directly), and nested under a computation (`A -> <r> List D`, where
-Positivity-Eff wants `D` itself). Both read a row's effect by what its
+is the semantic reading the kernel's syntactic shapes approximate. An
+occurrence under a builtin container (`@Vec D`), in a tuple (pairs the
+kernel builds directly), under a location (`@TVar (Opt D)`) or nested under
+a computation (`A -> <r> List D`) is a plain field in the kernel
+(Positivity-Former, Positivity-Eff), so the two agree on the corpus; the
+kernel is narrower for a non-uniform occurrence and a nested family with
+indices, which it names instead of checking. Both read a row's effect by what its
 operations reach: the kernel postulates a label without its operations, so
 the elaborator records, for each effect, the declared types its operations
 reach (Note [Computations are strictly positive] in

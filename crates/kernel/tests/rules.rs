@@ -27,7 +27,8 @@ $ parity : Parity -> Bool = \q => @qelim (\_ => Bool) even (\x y e => e) q
 
 /// `src` checked as `check_script` checks it, with the globals `Eff` and
 /// `Comp` renamed to the elaborator's effect formers `@Eff` and `@Comp`,
-/// which a script cannot name.
+/// and `Seq` and `Loc` to its builtin formers `@Vec` and `@TVar`, which a
+/// script cannot name.
 fn check(src: &str) -> utilities::Result<Signature> {
     check_reaching(src, &[])
 }
@@ -74,6 +75,8 @@ fn effect_former(name: &Name) -> Name {
     match &**name {
         "Eff" => "@Eff".into(),
         "Comp" => "@Comp".into(),
+        "Seq" => "@Vec".into(),
+        "Loc" => "@TVar".into(),
         _ => name.clone(),
     }
 }
@@ -598,6 +601,39 @@ $ one : Nat = head Row.Empty (Pull.More.{ Nat.Succ.{ Nat.Zero }, \_ => Pull.Done
     }
     let sig = check_reaching(&all, &[("Ui", &["Model"])]).unwrap_or_else(|e| panic!("rejected:\n{}", e.render(&all, "RULE.ares")));
     kernel::recheck(&sig).unwrap_or_else(|e| panic!("does not re-check: {e}"));
+}
+
+// Test [Positivity-Former]
+#[test]
+fn positivity_former() {
+    // The builtin container `@Vec` and location `@TVar`, as the elaborator
+    // postulates them.
+    let formers = r"
+$ Seq : &{u: @l} -> @Type (u + 1) -> @Type (u + 1) = @axiom
+$ Loc : &{u: @l} -> @Type (u + 1) -> @Type (u + 1) = @axiom
+$ Opt : (a: @Type 1) -> @Type 1 = @union None: {}, Some: a
+";
+    // A type in a container, in a pair nested in a list, in a pair beside a
+    // declared type that holds it, and in a location wherever it is there:
+    // each a plain field.
+    let accepted = r"
+$ Json : @Type 1 = @union Num: Nat, Arr: Seq &{.u = 0} Json, Obj: List &{.u = 0} {Nat, Json}, Both: {n: Nat, p: {Nat, Opt Json}}
+$ Node : @Type 1 = @union Mk: {value: Nat, next: Loc &{.u = 0} (Opt Node -> Nat)}
+$ leaf : Json = Json.Both.{ two, {two, Opt.Some.{ Json.Num.{ four } }} }
+";
+    applies(&format!("{formers}{accepted}"));
+    // A type to the left of an arrow in a container or a pair, in a declared
+    // type that holds its argument so, and under a former of the script's
+    // own that is not a builtin one.
+    let refused = [
+        "$ Bad : @Type 1 = @union Mk: Seq &{.u = 0} (Bad -> Nat)\n",
+        "$ Bad : @Type 1 = @union Mk: {p: {Bad -> Nat, Nat}}\n",
+        "$ F : (a: @Type 1) -> @Type 1 = @union Mk: a -> Nat\n$ Bad : @Type 1 = @union Mk: {p: {Nat, F Bad}}\n",
+        "$ Box : @Type 1 -> @Type 1 = @axiom\n$ Bad : @Type 1 = @union Mk: Box Bad\n",
+    ];
+    for src in refused {
+        blocked(&format!("{formers}{src}"), "may only occur as the result of a field's type");
+    }
 }
 
 // Test [Effect-Postulates]

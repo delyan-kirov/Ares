@@ -167,6 +167,14 @@ decided:
   are one mutual block, found while elaborating as Tarjan's algorithm finds
   strongly connected components (Note [Types that recurse through each
   other]).
+- A type that holds itself in a tuple (`{ @Int, Opt Tree }`), in a builtin
+  container (`@Vec Json`), under a location (`@TVar (Opt Node)`), or nested
+  under a computation (`A -> <r> List D`) holds it in a plain field,
+  without an induction hypothesis, when the field is strictly positive
+  read compositionally, by the frontend's table of the builtin formers:
+  `@Vec`, `@Future` and `@Tensor` hold their elements, `@TVar` and `@Chan`
+  hold nothing (Rule Positivity-Former, Note [Builtin formers and pairs are
+  strictly positive]).
 - A match the kernel's match does not take in one step, with nested
   patterns, literals and ranges, tuples, sequence pieces, guards,
   alternatives or several arguments, is compiled to a case tree of kernel

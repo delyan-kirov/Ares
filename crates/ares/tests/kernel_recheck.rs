@@ -252,6 +252,14 @@ fn the_kernel_states_types_that_recurse_through_a_computation() {
 }
 
 #[test]
+fn the_kernel_states_builtin_formers_and_pairs_as_strictly_positive() {
+    // `Json` holds itself in a `@Vec` and in a pair nested in a `List`,
+    // `Tree` in a pair beside an `Opt`, and `Node` under a `@TVar`: each a
+    // plain field. See Note [Builtin formers and pairs are strictly positive].
+    assert_checked(&[("examples/POSITIVITY.ares", &["Json", "Tree", "Node", "Rose", "Step", "Ticks"])]);
+}
+
+#[test]
 fn the_kernel_states_compiler_provided_terms_as_postulates() {
     // An array allocation is the postulate `@array_alloc`, and a `TARGET`
     // constant a postulate at the checker's type; `--axioms` names them.
