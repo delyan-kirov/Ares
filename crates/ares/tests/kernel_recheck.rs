@@ -1,6 +1,6 @@
 //! The kernel's re-check of what the frontend accepts (#634): `ares check`
 //! elaborates each definition to the kernel's input and the kernel checks it
-//! again. Over every library module and example, the kernel must reject
+//! again. Over every library module, example and tool, the kernel must reject
 //! nothing, the dependent definitions of `INDEXED_FAMILIES` must be among
 //! those it checks in full, and so must the effectful code of `EFFECTS`, the
 //! examples of effect subsumption and the level-polymorphic definitions of
@@ -62,7 +62,7 @@ fn the_kernel_steps_on_alec_stay_in_budget() {
 #[test]
 fn the_kernel_rejects_nothing_the_frontend_accepts() {
     let mut files = Vec::new();
-    for dir in ["library", "examples"] {
+    for dir in ["library", "examples", "tools"] {
         files.extend(
             std::fs::read_dir(root().join(dir))
                 .expect("corpus directory")

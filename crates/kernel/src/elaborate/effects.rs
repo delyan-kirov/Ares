@@ -527,7 +527,8 @@ impl<'a> Elab<'_, 'a, '_> {
                 let items = self.ast().slice(*items).to_vec();
                 let items: Vec<Raw> = items.iter().map(|t| self.value(*t, scope, bound)).collect::<Out<_>>()?;
                 let end = self.unit_value(span)?;
-                Ok(Step::Value(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Tuple(Box::new(t), Box::new(acc)), span))))
+                let tuple = items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Tuple(Box::new(t), Box::new(acc)), span));
+                Ok(Step::Value(self.annotate(e, tuple, scope)))
             }
             Expr::Field { record, name } if !matches!(self.ast().expr(*record), Expr::Tuple(_)) => {
                 let r = self.value(*record, scope, bound)?;
