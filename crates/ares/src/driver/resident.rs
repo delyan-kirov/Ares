@@ -230,6 +230,26 @@ impl ModuleRun {
         }
     }
 
+    /// The modules module `i` can reach through what it imports, `C` and
+    /// `CORE` included, and the other parts of every module it reaches:
+    /// itself included, in no particular order.
+    pub(crate) fn reach(&self, i: usize) -> Vec<usize> {
+        let (c_idx, core_idx) = self.prelude();
+        let mut seen = vec![false; self.sources.len()];
+        let mut stack = vec![i];
+        let mut out = Vec::new();
+        while let Some(v) = stack.pop() {
+            if std::mem::replace(&mut seen[v], true) {
+                continue;
+            }
+            out.push(v);
+            stack.extend(self.deps(v, c_idx, core_idx));
+            let module = self.checker(v).module_name();
+            stack.extend((0..self.sources.len()).filter(|&w| self.checker(w).module_name() == module));
+        }
+        out
+    }
+
     /// Every module's checker, in module order.
     pub(crate) fn checkers(&self) -> impl Iterator<Item = &Checker<'_>> {
         (0..self.reused.len()).map(|i| self.checker(i))

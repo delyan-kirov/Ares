@@ -387,7 +387,7 @@ impl Signature {
     /// The globals global `id`'s type and body name, for a type former the
     /// other globals its declaration gives, and for those the type former.
     /// See Note [Axioms are read off the terms].
-    fn uses(&self, id: GlobalId) -> BTreeSet<GlobalId> {
+    pub(crate) fn uses(&self, id: GlobalId) -> BTreeSet<GlobalId> {
         let global = &self.globals[id as usize];
         let mut out = BTreeSet::new();
         globals(&global.ty, &mut out);

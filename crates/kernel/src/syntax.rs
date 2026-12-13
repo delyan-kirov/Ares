@@ -216,36 +216,55 @@ pub struct RawConstructor {
 /// Every node of `r`, outermost first.
 pub fn walk_raw(r: &Raw, f: &mut dyn FnMut(&Raw)) {
     f(r);
+    each_raw_child(r, &mut |c| walk_raw(c, f));
+}
+
+/// Whether `a` and `b` are written alike, their spans aside: names,
+/// applications, universes and numerals compared, anything else taken as
+/// different.
+pub fn same_raw(a: &Raw, b: &Raw) -> bool {
+    match (&a.kind, &b.kind) {
+        (RawKind::Var(x, xl), RawKind::Var(y, yl)) => x == y && xl.is_empty() && yl.is_empty(),
+        (RawKind::App(f, x), RawKind::App(g, y)) => same_raw(f, g) && same_raw(x, y),
+        (RawKind::Nat(m), RawKind::Nat(n)) => m == n,
+        (RawKind::Sort(RawLevel::Num(m)), RawKind::Sort(RawLevel::Num(n))) => m == n,
+        _ => false,
+    }
+}
+
+/// Call `f` on each immediate subterm of `r` in order, a match's arm bodies
+/// after its scrutinee.
+pub fn each_raw_child<'r>(r: &'r Raw, f: &mut dyn FnMut(&'r Raw)) {
     match &r.kind {
         RawKind::Var(..) | RawKind::Sort(_) | RawKind::Hole | RawKind::Nat(_) => {}
         RawKind::Pi(_, a, b) | RawKind::Sigma(_, a, b) | RawKind::App(a, b) | RawKind::Ann(a, b) | RawKind::Tuple(a, b) | RawKind::Eq(a, b) => {
-            walk_raw(a, f);
-            walk_raw(b, f);
+            f(a);
+            f(b);
         }
         RawKind::Lam(_, ann, b) => {
             if let Some(a) = ann {
-                walk_raw(a, f);
+                f(a);
             }
-            walk_raw(b, f);
+            f(b);
         }
         RawKind::Let(_, ann, v, b) => {
             if let Some(a) = ann {
-                walk_raw(a, f);
+                f(a);
             }
-            walk_raw(v, f);
-            walk_raw(b, f);
+            f(v);
+            f(b);
         }
-        RawKind::Fst(e) | RawKind::Snd(e) | RawKind::Field(e, _) => walk_raw(e, f),
-        RawKind::Prim(_, args) | RawKind::Operator(_, args) => args.iter().for_each(|a| walk_raw(a, f)),
-        RawKind::Ctor { fields, .. } => fields.iter().for_each(|(_, a)| walk_raw(a, f)),
+        RawKind::Fst(e) | RawKind::Snd(e) | RawKind::Field(e, _) => f(e),
+        RawKind::Prim(_, args) | RawKind::Operator(_, args) => args.iter().for_each(f),
+        RawKind::Ctor { fields, .. } => fields.iter().for_each(|(_, a)| f(a)),
         RawKind::If(c, a, b) => {
-            walk_raw(c, f);
-            walk_raw(a, f);
-            walk_raw(b, f);
+            f(c);
+            f(a);
+            f(b);
         }
         RawKind::Match(s, arms) => {
-            walk_raw(s, f);
-            arms.iter().for_each(|a| walk_raw(&a.body, f));
+            f(s);
+            arms.iter().for_each(|a| f(&a.body));
         }
     }
 }

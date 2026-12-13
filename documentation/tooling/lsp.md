@@ -3,6 +3,9 @@
 `ares lsp` is the compiler speaking the Language Server Protocol over stdio.
 It is not a second front end: every diagnostic, fix and type it shows is the
 one `ares check` produces, so the editor and the command line never disagree.
+The one exception is the kernel's re-check (#634), which the server does not
+run: what it finds is a compiler bug, and `ares check`, `ares build` and `ares
+run` report it (`documentation/type-theory/kernel.md`, section 7.1).
 This document describes what it does, how it stays fast, and the ideas it takes
 from Flix, GHC and rustc, plus a few from the research literature.
 

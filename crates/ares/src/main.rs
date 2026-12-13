@@ -13,6 +13,9 @@ struct Flags {
     target: utilities::Target,
     libc: Option<utilities::Libc>,
     import_dirs: Vec<PathBuf>,
+    /// The hidden `--no-kernel`: `build` and `run` skip the kernel's
+    /// re-check, for bisecting a compiler bug it reports.
+    no_kernel: bool,
 }
 
 /// Separate the driver flags from the command and its tokens. For `run`, flags
@@ -24,6 +27,7 @@ fn split_flags(args: impl IntoIterator<Item = String>) -> Result<(Flags, Vec<Str
         target: utilities::Target::host(),
         libc: None,
         import_dirs: Vec::new(),
+        no_kernel: false,
     };
     let mut rest: Vec<String> = Vec::new();
     let mut verbatim = false;
@@ -41,6 +45,8 @@ fn split_flags(args: impl IntoIterator<Item = String>) -> Result<(Flags, Vec<Str
             );
         } else if let Some(dir) = arg.strip_prefix("--import-dir=") {
             flags.import_dirs.push(PathBuf::from(dir));
+        } else if arg == "--no-kernel" {
+            flags.no_kernel = true;
         } else {
             verbatim = rest.first().is_some_and(|cmd| cmd == "run");
             rest.push(arg);
@@ -56,6 +62,7 @@ fn main() -> ExitCode {
             target,
             libc,
             import_dirs,
+            no_kernel,
         },
         rest,
     ) = match split_flags(std::env::args().skip(1)) {
@@ -66,6 +73,7 @@ fn main() -> ExitCode {
         }
     };
     driver::set_import_dirs(import_dirs);
+    driver::set_kernel_recheck(!no_kernel);
     match rest.first().map(String::as_str) {
         None | Some("-h") | Some("--help") | Some("help") => {
             print!("{HELP}");
@@ -131,6 +139,8 @@ Commands:
   run      Run a program on the interpreter (extra args are passed to it).
   repl     Start an interactive shell (read-eval-print loop).
   build    Compile a program to a native executable next to the source.
+           `run` and `build` have the kernel check every module again,
+           remembering in ares-artifacts/kernel/ which ones passed.
   check    Type-check a module, run its compile-time checks, print its types.
            The kernel checks its definitions again; `check --kernel` prints
            which it checked and why it did not check the others, and

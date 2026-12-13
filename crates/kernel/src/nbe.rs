@@ -241,6 +241,23 @@ impl Env {
         }
     }
 
+    /// Whether the variable at index `ix` is bound without a value, as a
+    /// parameter is, rather than defined by a `let`.
+    pub fn is_bound(&self, ix: Index) -> bool {
+        let level = self.len() - 1 - ix;
+        matches!(&self.lookup(ix), Val::Neutral(n) if matches!(**n, Neutral::Var(l) if l == level))
+    }
+
+    fn len(&self) -> Lvl {
+        let mut n = 0;
+        let mut node = self.values.as_deref();
+        while let Some(at) = node {
+            n += 1;
+            node = at.tail.as_deref();
+        }
+        n
+    }
+
     fn lookup(&self, ix: Index) -> Val {
         let mut node = self.values.as_deref();
         for _ in 0..ix {
@@ -255,6 +272,15 @@ impl Env {
             None => l.clone(),
         }
     }
+
+    /// The level arguments `levels` of a global, with this environment's
+    /// own put in: the same list when there is nothing to put in.
+    fn levels_of(&self, levels: &Rc<[Level]>) -> Rc<[Level]> {
+        match &self.levels {
+            Some(args) if !levels.is_empty() => levels.iter().map(|l| l.instantiate(args)).collect(),
+            _ => levels.clone(),
+        }
+    }
 }
 
 // ## Evaluation
@@ -263,10 +289,7 @@ impl Env {
 pub fn eval(sig: &Signature, env: &Env, t: &Term) -> Val {
     match t {
         Term::Var(ix) => env.lookup(*ix),
-        Term::Global(id, levels) => {
-            let levels: Rc<[Level]> = levels.iter().map(|l| env.level(l)).collect();
-            eval_global(sig, *id, levels)
-        }
+        Term::Global(id, levels) => eval_global(sig, *id, env.levels_of(levels)),
         Term::Sort(l) => Val::Sort(env.level(l)),
         Term::Pi(b) => Val::Pi(Rc::new(eval_binding(sig, env, b))),
         Term::Lam(name, _, body) => Val::Lam(name.clone(), Closure::Term(env.clone(), body.clone())),

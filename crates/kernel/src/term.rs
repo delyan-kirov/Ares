@@ -567,23 +567,30 @@ fn rebuild(t: &Term, cutoff: Index, leaf: &dyn Fn(&Term, Index) -> Term) -> Term
 /// The immediate subterms of `t`, each with the number of binders it is
 /// under relative to `t`.
 pub fn children(t: &Term) -> Vec<(&Term, Index)> {
-    fn here<'a>(ts: &[&'a Rc<Term>]) -> Vec<(&'a Term, Index)> {
-        ts.iter().map(|t| (&***t, 0)).collect()
-    }
+    let mut out = Vec::new();
+    any_child(t, &mut |c, under| {
+        out.push((c, under));
+        false
+    });
+    out
+}
+
+/// Whether `f` holds of an immediate subterm of `t`, given the number of
+/// binders it is under relative to `t`, trying them in order and stopping
+/// at the first that holds. [`children`] without building the list.
+pub fn any_child<'t>(t: &'t Term, f: &mut dyn FnMut(&'t Term, Index) -> bool) -> bool {
     match t {
-        Term::Var(_) | Term::Global(..) | Term::Sort(_) | Term::Top | Term::Tt | Term::Bottom | Term::Irrelevant | Term::Nat(..) => {
-            Vec::new()
-        }
-        Term::Pi(b) | Term::Sigma(b) => vec![(&*b.dom, 0), (&*b.cod, 1)],
-        Term::Lam(_, dom, body) => dom.iter().map(|d| (&**d, 0)).chain([(&**body, 1)]).collect(),
-        Term::Let(_, ty, val, body) => vec![(&**ty, 0), (&**val, 0), (&**body, 1)],
-        Term::App(a, b) | Term::Pair(a, b) | Term::Absurd(a, b) | Term::Ann(a, b) => here(&[a, b]),
-        Term::Fst(e) | Term::Snd(e) | Term::Refl(e) | Term::QIn(e) | Term::Proof(e) => here(&[e]),
-        Term::Eq(_, ty, a, b) => here(&[ty, a, b]),
-        Term::Cast(x, y, e, v) => here(&[x, y, e, v]),
-        Term::Transp(args) => args.iter().map(|t| (&**t, 0)).collect(),
-        Term::Quot(a, r, _, proofs) => [a, r].into_iter().chain(proofs.iter()).map(|t| (&**t, 0)).collect(),
-        Term::QElim(p, f, e, _, q) => here(&[p, f, e, q]),
+        Term::Var(_) | Term::Global(..) | Term::Sort(_) | Term::Top | Term::Tt | Term::Bottom | Term::Irrelevant | Term::Nat(..) => false,
+        Term::Pi(b) | Term::Sigma(b) => f(&b.dom, 0) || f(&b.cod, 1),
+        Term::Lam(_, dom, body) => dom.as_ref().is_some_and(|d| f(d, 0)) || f(body, 1),
+        Term::Let(_, ty, val, body) => f(ty, 0) || f(val, 0) || f(body, 1),
+        Term::App(a, b) | Term::Pair(a, b) | Term::Absurd(a, b) | Term::Ann(a, b) => f(a, 0) || f(b, 0),
+        Term::Fst(e) | Term::Snd(e) | Term::Refl(e) | Term::QIn(e) | Term::Proof(e) => f(e, 0),
+        Term::Eq(_, ty, a, b) => f(ty, 0) || f(a, 0) || f(b, 0),
+        Term::Cast(x, y, e, v) => f(x, 0) || f(y, 0) || f(e, 0) || f(v, 0),
+        Term::Transp(args) => args.iter().any(|a| f(a, 0)),
+        Term::Quot(a, r, _, proofs) => f(a, 0) || f(r, 0) || proofs.iter().any(|p| f(p, 0)),
+        Term::QElim(p, g, e, _, q) => f(p, 0) || f(g, 0) || f(e, 0) || f(q, 0),
     }
 }
 
@@ -591,7 +598,7 @@ pub fn children(t: &Term) -> Vec<(&Term, Index)> {
 pub fn mentions_global(t: &Term, id: GlobalId) -> bool {
     match t {
         Term::Global(g, _) | Term::Nat(g, _) => *g == id,
-        _ => children(t).into_iter().any(|(c, _)| mentions_global(c, id)),
+        _ => any_child(t, &mut |c, _| mentions_global(c, id)),
     }
 }
 
@@ -600,17 +607,30 @@ pub fn globals(t: &Term, out: &mut BTreeSet<GlobalId>) {
     if let Term::Global(g, _) | Term::Nat(g, _) = t {
         out.insert(*g);
     }
-    for (c, _) in children(t) {
+    any_child(t, &mut |c, _| {
         globals(c, out);
-    }
+        false
+    });
 }
 
 /// Whether variable `ix` occurs free in `t`.
 pub fn mentions(t: &Term, ix: Index) -> bool {
     match t {
         Term::Var(i) => *i == ix,
-        _ => children(t).into_iter().any(|(c, under)| mentions(c, ix + under)),
+        _ => any_child(t, &mut |c, under| mentions(c, ix + under)),
     }
+}
+
+/// Whether a variable below `n` (one of `0..n`) occurs free in `t`, in one
+/// walk rather than one per variable.
+pub fn mentions_below(t: &Term, n: Index) -> bool {
+    fn go(t: &Term, n: Index, depth: Index) -> bool {
+        match t {
+            Term::Var(i) => *i >= depth && *i - depth < n,
+            _ => any_child(t, &mut |c, under| go(c, n, depth + under)),
+        }
+    }
+    n > 0 && go(t, n, 0)
 }
 
 impl fmt::Display for TermDisplay<'_> {

@@ -1,10 +1,12 @@
 //! The kernel's re-check of what the frontend accepts (#634): `ares check`
 //! elaborates each definition to the kernel's input and the kernel checks it
-//! again. Over every library module and example, the kernel must reject
+//! again. Over every library module, example and tool, the kernel must reject
 //! nothing, the dependent definitions of `INDEXED_FAMILIES` must be among
 //! those it checks in full, and so must the effectful code of `EFFECTS`, the
 //! examples of effect subsumption and the level-polymorphic definitions of
-//! `UNIVERSE_LEVELS`.
+//! `UNIVERSE_LEVELS`. Two guards keep the re-check's cost in bounds: the
+//! kernel's steps per definition it checks over the corpus, and, in a
+//! release build, its time against the frontend's.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,10 +33,36 @@ fn check_printing(path: &Path, flag: &str) -> (bool, String) {
     (out.status.success(), text)
 }
 
+/// The most kernel steps ([`kernel::steps`]) per definition it checks, over
+/// every library module and example as `ares check --kernel` re-checks them,
+/// a deterministic guard on the re-check's cost (#634, #667). Measured at
+/// 275 when pinned (750968 steps over 2732 definitions), with half again as
+/// headroom.
+/// A change that lowers it should lower this too.
+const STEPS_PER_DEFINITION: u64 = 410;
+
+/// The most kernel steps `ares check` takes on alec's `MAIN.ares`, which
+/// reaches every alec module, when the applications are checked out.
+/// Measured at 750515 when pinned (1247579 before #667), with a fifth again
+/// as headroom.
+const ALEC_STEPS: u64 = 900_000;
+
+#[test]
+fn the_kernel_steps_on_alec_stay_in_budget() {
+    let alec = root().join("applications/alec/MAIN.ares");
+    if !alec.exists() {
+        return;
+    }
+    let (ok, text) = check(&alec);
+    assert!(ok, "{text}");
+    let steps: u64 = text.lines().find_map(|l| l.strip_prefix("kernel: ")?.strip_suffix(" steps")?.parse().ok()).expect("a step count");
+    assert!(steps <= ALEC_STEPS, "the kernel took {steps} steps on alec, over the budget of {ALEC_STEPS}");
+}
+
 #[test]
 fn the_kernel_rejects_nothing_the_frontend_accepts() {
     let mut files = Vec::new();
-    for dir in ["library", "examples"] {
+    for dir in ["library", "examples", "tools"] {
         files.extend(
             std::fs::read_dir(root().join(dir))
                 .expect("corpus directory")
@@ -45,16 +73,16 @@ fn the_kernel_rejects_nothing_the_frontend_accepts() {
     files.sort();
     assert!(files.len() > 50, "found only {} corpus files", files.len());
     let chunks: Vec<Vec<PathBuf>> = files.chunks(files.len().div_ceil(8)).map(<[PathBuf]>::to_vec).collect();
-    let failures: Vec<String> = std::thread::scope(|s| {
+    let checked: Vec<(PathBuf, String)> = std::thread::scope(|s| {
         let workers: Vec<_> = chunks
             .into_iter()
             .map(|chunk| {
                 s.spawn(move || {
                     chunk
-                        .iter()
-                        .filter_map(|path| {
-                            let (_, text) = check(path);
-                            text.contains("compiler bug (#634)").then(|| format!("{}:\n{text}", path.display()))
+                        .into_iter()
+                        .map(|path| {
+                            let (_, text) = check(&path);
+                            (path, text)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -62,7 +90,20 @@ fn the_kernel_rejects_nothing_the_frontend_accepts() {
             .collect();
         workers.into_iter().flat_map(|w| w.join().expect("a worker")).collect()
     });
+    let failures: Vec<String> = checked
+        .iter()
+        .filter(|(_, text)| text.contains("compiler bug (#634)"))
+        .map(|(path, text)| format!("{}:\n{text}", path.display()))
+        .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let steps: u64 = checked.iter().flat_map(|(_, t)| t.lines()).filter_map(|l| l.strip_prefix("kernel: ")?.strip_suffix(" steps")?.parse::<u64>().ok()).sum();
+    let definitions = checked.iter().flat_map(|(_, t)| t.lines()).filter(|l| l.starts_with("kernel: checked ")).count() as u64;
+    assert!(definitions > 2000, "the kernel checks only {definitions} definitions");
+    assert!(
+        steps <= STEPS_PER_DEFINITION * definitions,
+        "the kernel took {steps} steps over {definitions} definitions, {} each, over the budget of {STEPS_PER_DEFINITION}",
+        steps / definitions
+    );
 }
 
 #[test]
@@ -488,4 +529,148 @@ fn check_prints_the_axioms_each_definition_rests_on() {
     assert!(fib.contains("CORE.@iadd") && fib.ends_with(" (assuming its recursion terminates)"), "{fib}");
     let fib5 = line("fib5");
     assert!(fib5.contains("CORE.@iadd") && fib5.ends_with(" (assuming the recursion of fib terminates)"), "{fib5}");
+}
+
+/// A copy of the corpus in a directory of its own, laid out as the
+/// repository is: `examples/`, `library/`, the corpus runner
+/// `tests/MAIN.ares`, and a program `tests/ROOT.ares` that imports every
+/// example and does nothing, so its run is all compile.
+fn corpus_copy(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ares-kernel-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["examples", "library"] {
+        std::fs::create_dir_all(dir.join(sub)).expect("a directory");
+        for entry in std::fs::read_dir(root().join(sub)).expect("corpus directory").flatten() {
+            if entry.path().extension().is_some_and(|x| x == "ares") {
+                std::fs::copy(entry.path(), dir.join(sub).join(entry.file_name())).expect("a copy");
+            }
+        }
+    }
+    let mut src = String::from("$ @mod ROOT\n\n");
+    for entry in std::fs::read_dir(dir.join("examples")).expect("examples").flatten() {
+        src.push_str(&format!("$ @import {}\n", entry.path().file_stem().expect("a name").to_string_lossy()));
+    }
+    src.push_str("\n$ @main : @Vec @Str -> <@IO> @Int = \\_ => 0\n");
+    std::fs::create_dir_all(dir.join("tests")).expect("a directory");
+    std::fs::write(dir.join("tests/ROOT.ares"), src).expect("the root");
+    for file in ["MAIN.ares", "EXCEPTIONS.ares"] {
+        std::fs::copy(root().join("tests").join(file), dir.join("tests").join(file)).expect("a copy");
+    }
+    dir
+}
+
+/// `ares run tests/MAIN.ares` in `dir`: the corpus runner, every module
+/// re-checked by the kernel. Fails on a rejection.
+fn run_corpus(dir: &Path) {
+    let out = Command::new(env!("CARGO_BIN_EXE_ares")).args(["run", "tests/MAIN.ares"]).current_dir(dir).output().expect("ares runs");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!text.contains("compiler bug (#634)"), "{text}");
+    assert!(out.status.success(), "{text}");
+}
+
+/// The verdict cached for each module: its key, and when it was written.
+fn verdicts(dir: &Path) -> std::collections::BTreeMap<String, (String, std::time::SystemTime)> {
+    std::fs::read_dir(dir.join("tests/ares-artifacts/kernel"))
+        .expect("a verdict cache")
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "ok"))
+        .map(|e| {
+            let key = std::fs::read_to_string(e.path()).expect("a verdict");
+            let written = e.metadata().and_then(|m| m.modified()).expect("a time");
+            (e.path().file_stem().expect("a name").to_string_lossy().into_owned(), (key, written))
+        })
+        .collect()
+}
+
+/// `ares run` (and `ares build`) re-check every module of the program, and
+/// cache each module's verdict under a key of its source, the sources it
+/// can reach and the compiler. A second run that changed every example
+/// re-checks each of them with the standard library trusted, its
+/// definitions axioms at their types: nothing it accepted before is
+/// rejected, and no library module is checked again.
+/// See Note [Units re-checked before].
+#[test]
+fn run_rechecks_every_module_once_and_trusts_the_unchanged() {
+    let dir = corpus_copy("run");
+    run_corpus(&dir);
+    let cold = verdicts(&dir);
+    for module in ["MAIN", "CORE", "ARESxVEC", "INDEXED_FAMILIES", "EFFECTS", "UNIVERSE_LEVELS"] {
+        assert!(cold.contains_key(module), "no verdict for `{module}`: {:?}", cold.keys());
+    }
+    let examples: Vec<PathBuf> = std::fs::read_dir(dir.join("examples"))
+        .expect("examples")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "ares"))
+        .collect();
+    for file in &examples {
+        let mut src = std::fs::read_to_string(file).expect("an example");
+        src.push_str("\n# changed\n");
+        std::fs::write(file, src).expect("an example");
+    }
+    run_corpus(&dir);
+    let warm = verdicts(&dir);
+    let library: Vec<&String> = cold.keys().filter(|m| dir.join("library").join(format!("{m}.ares")).exists()).collect();
+    assert!(library.len() > 10, "{library:?}");
+    for m in library {
+        assert_eq!(cold[m], warm[m], "library module `{m}` was checked again");
+    }
+    for m in ["MAIN", "INDEXED_FAMILIES", "EFFECTS", "UNIVERSE_LEVELS"] {
+        assert_ne!(cold[m].0, warm[m].0, "`{m}` changed and kept its key");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+/// The fastest of three runs of `ares run` on `file` in `dir`, passing the
+/// program `args`, with the kernel's re-check (from no cache) or without it.
+fn fastest_run(dir: &Path, file: &str, args: &[&str], kernel: bool) -> std::time::Duration {
+    let cache = dir.join(file).parent().expect("a directory").join("ares-artifacts/kernel");
+    (0..3)
+        .map(|_| {
+            let _ = std::fs::remove_dir_all(&cache);
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_ares"));
+            if !kernel {
+                cmd.arg("--no-kernel");
+            }
+            let start = std::time::Instant::now();
+            let out = cmd.args(["run", file, "--"]).args(args).current_dir(dir).output().expect("ares runs");
+            let took = start.elapsed();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            took
+        })
+        .min()
+        .expect("three runs")
+}
+
+/// What the kernel's re-check costs in `ares run` on `file` in `dir`, as a
+/// share of what the run costs without it: parsing, the frontend's check,
+/// compile-time code, lowering and a run that does next to nothing (`args`).
+fn kernel_share(dir: &Path, file: &str, args: &[&str]) -> f64 {
+    let without = fastest_run(dir, file, args, false);
+    let with = fastest_run(dir, file, args, true);
+    with.saturating_sub(without).as_secs_f64() / without.as_secs_f64()
+}
+
+/// The re-check's cost against the frontend's, timed (#634): over the whole
+/// corpus at most half of it, the milestone's budget. alec, when the
+/// applications are checked out, is held near what it costs today (about
+/// 1.7 times the frontend's, 2.5 with headroom), which is over the budget:
+/// its effectful parser elaborates to large terms (#667). A run
+/// that changed nothing, or one module, pays only for what changed. Timing
+/// means a release build: `cargo test --release`.
+/// See Note [Effectful code as computations].
+/// See Note [Units re-checked before].
+#[test]
+#[cfg_attr(debug_assertions, ignore = "times the compiler, so needs a release build")]
+fn the_kernel_costs_at_most_half_the_frontend() {
+    let dir = corpus_copy("cost");
+    let share = kernel_share(&dir, "tests/ROOT.ares", &[]);
+    assert!(share <= 0.5, "the kernel's re-check of the corpus costs {:.0}% of the frontend's work", share * 100.0);
+    let _ = std::fs::remove_dir_all(&dir);
+    let alec = root().join("applications/alec");
+    if alec.join("MAIN.ares").exists() {
+        let share = kernel_share(&alec, "MAIN.ares", &["--help"]);
+        assert!(share <= 2.5, "the kernel's re-check of alec costs {:.0}% of the frontend's work", share * 100.0);
+    }
 }

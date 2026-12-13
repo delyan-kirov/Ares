@@ -1882,15 +1882,46 @@ pub fn install_eval_host(root_dir: PathBuf) {
     interpreter::machine::set_meta_eval(Some(Box::new(move |src| eval_fragment(src, &root_dir))));
 }
 
+/// Run `compile`, a command's compile, on a thread whose reserved stack fits
+/// any program, which costs memory only as far as it is used. The checkers
+/// and the kernel's re-check recurse on a term's depth, and a long sequence
+/// (a generated test runner's) is deep enough to overflow the main thread's
+/// stack in a debug build.
+fn on_compile_stack<T: Send>(compile: impl FnOnce() -> T + Send) -> T {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        const COMPILE_STACK: usize = 1 << 30;
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("compile".into())
+                .stack_size(COMPILE_STACK)
+                .spawn_scoped(scope, compile)
+                .expect("spawn the compile thread")
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    compile()
+}
+
+/// `ares run`. The program is compiled on its own thread
+/// ([`on_compile_stack`]) and runs on this one, which a program that opens
+/// windows needs on some platforms.
 pub fn cmd_run(path: &str, prog_args: &[String]) -> ExitCode {
-    start_progress(2);
-    // `lower_all` has already expanded every `$ !` (compile-time execution and
-    // code injection); the lowered program is `!`-free.
-    let (lowered, _loaded, _plan) = match lower_all(path, true) {
-        Ok(x) => x,
+    start_progress(3);
+    let compiled = on_compile_stack(|| {
+        // `lower_all` has already expanded every `$ !` (compile-time execution
+        // and code injection); the lowered program is `!`-free.
+        let (lowered, loaded, _plan) = lower_all(path, true)?;
+        let ir = frontend::ir::lower_modules(&lowered);
+        kernel_step(path, &loaded)?;
+        Ok(ir)
+    });
+    let ir = match compiled {
+        Ok(ir) => ir,
         Err(code) => return code,
     };
-    let ir = frontend::ir::lower_modules(&lowered);
     install_eval_host(
         Path::new(path).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")),
     );
@@ -1911,6 +1942,10 @@ pub fn cmd_run(path: &str, prog_args: &[String]) -> ExitCode {
 /// Lower, then emit a standalone C program for the module to stdout, compiled
 /// for `target` (default: the host).
 pub fn cmd_emit_c(path: &str, target: utilities::Target) -> ExitCode {
+    on_compile_stack(|| emit_c(path, target))
+}
+
+fn emit_c(path: &str, target: utilities::Target) -> ExitCode {
     start_progress(2);
     interpreter::machine::set_reflected_target(Some(target));
     let (lowered, _loaded, _plan) = match lower_all(path, true) {
@@ -1935,17 +1970,24 @@ pub fn cmd_emit_c(path: &str, target: utilities::Target) -> ExitCode {
 /// `libc` is the `--libc=` choice; `None` takes the target's default, which on
 /// Linux is musl when a sysroot ships with this compiler and nothing shared is
 /// linked.
-pub fn cmd_build(
+pub fn cmd_build(path: &str, target: utilities::Target, libc: Option<utilities::Libc>) -> ExitCode {
+    on_compile_stack(|| build(path, target, libc))
+}
+
+fn build(
     path: &str,
     target: utilities::Target,
     libc: Option<utilities::Libc>,
 ) -> ExitCode {
-    start_progress(3);
+    start_progress(4);
     interpreter::machine::set_reflected_target(Some(target));
-    let (lowered, _loaded, plan) = match lower_all(path, true) {
+    let (lowered, loaded, plan) = match lower_all(path, true) {
         Ok(x) => x,
         Err(code) => return code,
     };
+    if let Err(code) = kernel_step(path, &loaded) {
+        return code;
+    }
     utilities::progress::step("GENERATING C");
     let emitted = ccg::emit_program(&lowered, frontend::ENTRY, ccg::Entry::Main, target);
 
@@ -2212,6 +2254,10 @@ fn libares_dir() -> Option<PathBuf> {
 /// The standard library is skipped unless asked for by name, since a program's own
 /// modules are the interesting ones.
 pub fn cmd_expand(path: &str, only: Option<&str>) -> ExitCode {
+    on_compile_stack(|| expand(path, only))
+}
+
+fn expand(path: &str, only: Option<&str>) -> ExitCode {
     start_progress(1);
     let (_lowered, loaded, _plan) = match lower_all(path, false) {
         Ok(x) => x,
@@ -2299,10 +2345,14 @@ pub struct CheckReport {
 }
 
 pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
+    on_compile_stack(|| check(path, print))
+}
+
+fn check(path: &str, print: CheckReport) -> ExitCode {
     if kernel_checked(Path::new(path)) {
         return cmd_check_kernel(path);
     }
-    start_progress(1);
+    start_progress(2);
     // Expanding first means the printed types are the ones the program really has
     // (a `!`-injected definition included), and that every `$ !` directive has
     // run: a module's compile-time assertions are checked by checking it.
@@ -2320,6 +2370,7 @@ pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
     };
 
     let root = loaded.index[&loaded.root_name];
+    utilities::progress::step(KERNEL_STEP);
     let report = match kernel_recheck(&run, &loaded, root, print.axioms) {
         Ok(report) => report,
         Err(rendered) => {
@@ -2344,6 +2395,7 @@ pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
         for (name, why) in &report.opaque {
             println!("kernel: not checked {name}: {why}");
         }
+        println!("kernel: {} steps", report.steps);
     }
     if print.axioms {
         println!();
@@ -2402,6 +2454,127 @@ fn kernel_recheck(run: &ModuleRun, loaded: &Loaded, root: usize, cut: bool) -> R
         out.push_str(&d.render(src, src_path));
     }
     Err(out)
+}
+
+/// The progress step of the kernel's re-check.
+const KERNEL_STEP: &str = "KERNEL CHECKING";
+
+/// Whether `ares build` and `ares run` re-check the program with the kernel:
+/// cleared by the hidden `--no-kernel` flag, for bisecting a compiler bug the
+/// re-check reports.
+static KERNEL_RECHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_kernel_recheck(on: bool) {
+    KERNEL_RECHECK.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The kernel step of `ares build` and `ares run` on the program `path`
+/// lowered to `loaded`: every module re-checked, a rejection reported and the
+/// command failed.
+fn kernel_step(path: &str, loaded: &Loaded) -> Result<(), ExitCode> {
+    if !KERNEL_RECHECK.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    utilities::progress::step(KERNEL_STEP);
+    // Every module checked cleanly while lowering, so this reuses them all.
+    let checked = check_all(loaded, false, None).and_then(|run| {
+        let cache = Path::new(path).parent().unwrap_or_else(|| Path::new(".")).join("ares-artifacts").join("kernel");
+        kernel_recheck_all(&run, loaded, Some(&cache))
+    });
+    checked.map_err(|rendered| {
+        utilities::progress::end();
+        eprint!("{rendered}");
+        ExitCode::FAILURE
+    })
+}
+
+/// Check every module of the program again with the kernel (#634), each
+/// once, as `ares build` and `ares run` do. A module whose verdict is cached
+/// in `cache` is trusted, and the verdict of each module that passes is
+/// cached there. A rejection is a compiler bug, rendered.
+/// See Note [Units re-checked before] in `kernel::elaborate`.
+fn kernel_recheck_all(run: &ModuleRun, loaded: &Loaded, cache: Option<&Path>) -> Result<(), String> {
+    let resolved = frontend::collect_resolved(run.checkers());
+    let units = (0..run.programs.len())
+        .map(|i| kernel::elaborate::Unit { program: &run.programs[i], checker: run.checker(i) })
+        .collect();
+    let comp = kernel::elaborate::Compilation { ast: run.ast(), units, resolved: &resolved };
+    let keys = verdict_keys(run, loaded);
+    let cache = cache.filter(|_| keys.is_some());
+    let entry = |i: usize| cache.map(|dir| dir.join(format!("{}.ok", loaded.sources[i].0)));
+    let cached = |i: usize| entry(i).and_then(|f| std::fs::read_to_string(f).ok());
+    let trusted: Vec<bool> = match &keys {
+        Some(keys) => (0..keys.len()).map(|i| cached(i).is_some_and(|k| k == keys[i])).collect(),
+        None => vec![false; run.programs.len()],
+    };
+    let rejects = |reports: &[kernel::elaborate::Report]| reports.iter().any(|r| !r.rejected.is_empty());
+    let mut reports = kernel::elaborate::recheck_units(&comp, &run.order, &trusted);
+    if rejects(&reports) && trusted.contains(&true) {
+        reports = kernel::elaborate::recheck_units(&comp, &run.order, &vec![false; trusted.len()]);
+    }
+    if !rejects(&reports) {
+        if let (Some(dir), Some(keys)) = (cache, &keys) {
+            if std::fs::create_dir_all(dir).is_ok() {
+                for i in (0..keys.len()).filter(|&i| !trusted[i]) {
+                    let file = entry(i).expect("a cache");
+                    // Written whole, then renamed, so a compile running beside
+                    // this one never reads half a key.
+                    let part = file.with_extension(format!("ok.{}", std::process::id()));
+                    if std::fs::write(&part, &keys[i]).is_ok() {
+                        let _ = std::fs::rename(&part, &file);
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
+    let mut out = String::new();
+    for &i in &run.order {
+        let (_, src_path, src) = &loaded.sources[i];
+        for (name, d) in &reports[i].rejected {
+            let d = d.clone().with_note(format!("the frontend accepts `{name}` and the kernel's re-check does not: this is a compiler bug (#634)"));
+            out.push_str(&d.render(src, src_path));
+        }
+    }
+    Err(out)
+}
+
+/// Per module, the key its kernel verdict is cached under: a digest of the
+/// compiler and of the name and source of every module it can reach, itself
+/// included, so a change to any of them re-checks it. `None` when this
+/// compiler cannot tell itself from another build of it.
+fn verdict_keys(run: &ModuleRun, loaded: &Loaded) -> Option<Vec<String>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let stamp = compiler_stamp()?;
+    let digest = |src: &str| {
+        let mut h = DefaultHasher::new();
+        src.hash(&mut h);
+        h.finish()
+    };
+    let own: Vec<u64> = loaded.sources.iter().map(|(_, _, src)| digest(src)).collect();
+    let keys = (0..own.len())
+        .map(|i| {
+            let mut reached: Vec<(&str, u64)> = run.reach(i).into_iter().map(|j| (loaded.sources[j].0.as_str(), own[j])).collect();
+            reached.sort_unstable();
+            let mut h = DefaultHasher::new();
+            (stamp, loaded.sources[i].0.as_str(), reached).hash(&mut h);
+            format!("{:016x}", h.finish())
+        })
+        .collect();
+    Some(keys)
+}
+
+/// What tells this compiler from another build of it: its version and its
+/// executable's size and modification time. `None` when the executable
+/// cannot be found.
+fn compiler_stamp() -> Option<&'static str> {
+    static STAMP: OnceLock<Option<String>> = OnceLock::new();
+    STAMP
+        .get_or_init(|| {
+            let meta = std::env::current_exe().and_then(std::fs::metadata).ok()?;
+            Some(format!("{} {} {:?}", env!("CARGO_PKG_VERSION"), meta.len(), meta.modified().ok()?))
+        })
+        .as_deref()
 }
 
 /// Postorder DFS over the dependency graph: a vertex appears after all vertices

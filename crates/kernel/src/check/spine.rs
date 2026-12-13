@@ -44,7 +44,7 @@ use crate::nbe::{global_type, quote, BindingVal, Closure, Lvl, Val};
 use crate::recheck::{check_in, infer_in};
 use crate::signature::GlobalId;
 use crate::syntax::{Raw, RawKind};
-use crate::term::{children, mentions, rename, Index, Name, Term};
+use crate::term::{any_child, children, mentions_below, rename, Index, Name, Term};
 
 /// The head of a spine: a global at its levels, `None` where left out, or
 /// any term with its type.
@@ -61,6 +61,16 @@ enum Arg {
     /// the one it has once every placeholder is solved.
     Checked(Term, Val),
     Inferred(Term, Val),
+}
+
+/// The head's type of one spine applied to the arguments elaborated so far,
+/// for [`Checker::domain`]: the type after each, with the solution of a
+/// `_` it was applied at (`None` for an argument written out).
+#[derive(Default)]
+struct Applied {
+    head: Option<Val>,
+    levels: Vec<Option<Level>>,
+    args: Vec<(Option<Option<Term>>, Val)>,
 }
 
 /// The placeholders of one spine and what matching has solved them to.
@@ -100,7 +110,7 @@ impl Holes {
             Term::Pi(b) | Term::Sigma(b) => level_open(&b.dom_level) || level_open(&b.cod_level),
             _ => false,
         };
-        here || children(t).into_iter().any(|(c, k)| self.open(c, under + k))
+        here || any_child(t, &mut |c, k| self.open(c, under + k))
     }
 
     fn level_open(&self, l: &Level) -> bool {
@@ -180,7 +190,7 @@ impl Holes {
     fn solve(&mut self, j: usize, under: Index, t: &Term) -> bool {
         // A solution lives outside the binders it was found under, and
         // cannot mention a placeholder.
-        if (0..under).any(|ix| mentions(t, ix)) || self.open(t, under) {
+        if mentions_below(t, under) || self.open(t, under) {
             return false;
         }
         let t = rename(t, 0, &|i| i - under);
@@ -291,7 +301,7 @@ impl Checker<'_> {
 
         // Step 3: the application again, by the ordinary rules.
         let down = |t: &Term| {
-            assert!((0..count).all(|ix| !mentions(t, ix)), "an elaborated argument mentions a placeholder");
+            assert!(!mentions_below(t, count), "an elaborated argument mentions a placeholder");
             rename(t, 0, &|i| i - count)
         };
         let (mut term, mut ty) = match head {
@@ -388,6 +398,7 @@ impl Checker<'_> {
     fn solve_spine(&self, ctx: &mut Context, head: &Head, args: &[&Raw], expected: Option<&Val>, holes: &mut Holes) -> Result<Vec<Arg>> {
         let first = holes.depth - holes.count;
         let placeholder = |j: usize| Val::var(first + j as Lvl);
+        let applied = std::cell::RefCell::new(Applied::default());
         // Step 1, guessing from the result alone: what it says about the
         // positions written out is dropped.
         if let Some(expected) = expected {
@@ -410,7 +421,7 @@ impl Checker<'_> {
         let mut deferred: Vec<(usize, utilities::Diagnostic)> = Vec::new();
         for (j, raw) in args.iter().enumerate() {
             // Not a function: step 3 says so.
-            let Some(dom) = self.domain(ctx, head, holes, &elaborated) else {
+            let Some(dom) = self.domain(ctx, head, holes, &elaborated, &applied) else {
                 elaborated.extend(args[j..].iter().map(|_| Arg::Hole));
                 break;
             };
@@ -443,7 +454,7 @@ impl Checker<'_> {
             if !unsolved && holes.levels.iter().all(Option::is_some) {
                 break;
             }
-            let dom = |holes: &Holes| self.domain(ctx, head, holes, &elaborated[..j]).expect("a function before");
+            let dom = |holes: &Holes| self.domain(ctx, head, holes, &elaborated[..j], &applied).expect("a function before");
             if self.unify(holes, ctx.depth(), &dom(holes), &found) {
                 continue;
             }
@@ -464,12 +475,12 @@ impl Checker<'_> {
             let placeholders = holes.count;
             for j in 0..args.len() {
                 let Some(solution) = holes.terms[j].clone() else { continue };
-                if !matches!(elaborated[j], Arg::Hole) || (0..placeholders).any(|ix| mentions(&solution, ix)) {
+                if !matches!(elaborated[j], Arg::Hole) || mentions_below(&solution, placeholders) {
                     continue;
                 }
                 let scope = (&ctx.names[..], &ctx.types[..], &ctx.env);
                 let Some(found) = infer_in(&self.sig, scope, &ctx.level_names, &solution) else { continue };
-                let dom = self.domain(ctx, head, holes, &elaborated[..j]).expect("a function before");
+                let dom = self.domain(ctx, head, holes, &elaborated[..j], &applied).expect("a function before");
                 self.unify(holes, ctx.depth(), &dom, &found);
             }
         }
@@ -495,7 +506,7 @@ impl Checker<'_> {
         // An argument that waited is checked against its type as the others
         // solved it, or fails as it did.
         for (j, why) in deferred {
-            let dom = self.domain(ctx, head, holes, &elaborated[..j]).expect("a function before");
+            let dom = self.domain(ctx, head, holes, &elaborated[..j], &applied).expect("a function before");
             if holes.open(&quote(&self.sig, ctx.depth(), &dom), 0) {
                 return Err(why);
             }
@@ -529,10 +540,39 @@ impl Checker<'_> {
         holes.unify(&read(pattern), &read(target)) || holes.unify(&read(pattern.force(&self.sig)), &read(target.force(&self.sig)))
     }
 
-    /// The type of the argument after `elaborated`, if the head takes one.
-    fn domain(&self, ctx: &Context, head: &Head, holes: &Holes, elaborated: &[Arg]) -> Option<Val> {
-        let values = self.argument_values(ctx, elaborated, holes);
-        match self.applied_type(head, holes, &values)?.force(&self.sig) {
+    /// The type the argument after `elaborated` should have: the head's type
+    /// applied to their values, a placeholder for each unsolved `_`. What an
+    /// earlier call applied is kept in `applied` and reused for as long as
+    /// the arguments and solutions it was applied to are unchanged.
+    fn domain(&self, ctx: &Context, head: &Head, holes: &Holes, elaborated: &[Arg], applied: &std::cell::RefCell<Applied>) -> Option<Val> {
+        let mut applied = applied.borrow_mut();
+        if applied.head.is_none() || applied.levels != holes.levels {
+            let head_ty = self.applied_type(head, holes, &[]).expect("the head's own type");
+            *applied = Applied { head: Some(head_ty), levels: holes.levels.clone(), args: Vec::new() };
+        }
+        let same = |k: usize, (seen, _): &(Option<Option<Term>>, Val)| match (&elaborated[k], seen) {
+            (Arg::Hole, Some(solution)) => *solution == holes.terms[k],
+            (Arg::Checked(..) | Arg::Inferred(..), None) => true,
+            _ => false,
+        };
+        let kept = applied.args.iter().take(elaborated.len()).enumerate().take_while(|(k, a)| same(*k, a)).count();
+        applied.args.truncate(kept);
+        let first = holes.depth - holes.count;
+        for (k, a) in elaborated.iter().enumerate().skip(kept) {
+            let (seen, value) = match a {
+                Arg::Checked(t, _) | Arg::Inferred(t, _) => (None, self.eval(ctx, t)),
+                Arg::Hole => match &holes.terms[k] {
+                    Some(t) => (Some(Some(t.clone())), self.eval(ctx, t)),
+                    None => (Some(None), Val::var(first + k as Lvl)),
+                },
+            };
+            let before = applied.args.last().map_or_else(|| applied.head.clone().expect("set above"), |(_, ty)| ty.clone());
+            let Val::Pi(pi) = before.force(&self.sig) else { return None };
+            let after = pi.cod.apply(&self.sig, value);
+            applied.args.push((seen, after));
+        }
+        let ty = applied.args.get(elaborated.len().wrapping_sub(1)).map_or_else(|| applied.head.clone().expect("set above"), |(_, ty)| ty.clone());
+        match ty.force(&self.sig) {
             Val::Pi(pi) => Some(pi.dom.clone()),
             _ => None,
         }

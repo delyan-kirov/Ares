@@ -65,6 +65,22 @@ use crate::term::Name;
 // the postulate puts it at `a`'s level, a gap left open (#569).
 // See Rule [Effect-Postulates].
 
+// Note [Rows bound once]
+//
+// The monad states the row of every step: `@bind`, `@pure` and `@lift`
+// take it, and so do the proofs of `@Sub` and `@Member` a lift needs, each
+// suffix of a row a term of its own. Written out at each use, the rows of
+// an effectful parser are most of its elaborated body, and the kernel
+// checks each copy again. So the body of each effectful lambda is
+// elaborated with a frame that collects the rows it uses, and each
+// distinct row is bound once by a `let` ahead of the body, its uses the
+// name. A row is bound there only when every name it uses is a global's or
+// a local already in scope there, so a row that mentions a variable bound
+// inside the body is still written out. A `let` is a definition the kernel
+// unfolds, so the types are the ones the rows written out would give; a
+// recursive call does not pass it on, so it is not a parameter of a
+// structural recursion. See Note [Matches lower to the recursor].
+
 // Note [A clause's own types]
 //
 // An operation with types of its own, `read : &{ a: @Type } -> TVar a -> a`
@@ -99,6 +115,18 @@ const SUB: &str = "@Sub";
 const PURE: &str = "@pure";
 const BIND: &str = "@bind";
 const LIFT: &str = "@lift";
+
+/// Whether every name `row` uses is a global's (qualified, or one of the
+/// compiler's `@` names) or one of `known`, the locals in scope where it
+/// would be bound, and nothing else that could not be compared.
+fn shape_names_ok(row: &Raw, known: &[Name]) -> bool {
+    match &row.kind {
+        RawKind::Var(n, levels) => levels.is_empty() && (n.contains('.') || n.starts_with('@') || known.contains(n)),
+        RawKind::App(f, a) => shape_names_ok(f, known) && shape_names_ok(a, known),
+        RawKind::Nat(_) | RawKind::Sort(crate::syntax::RawLevel::Num(_)) => true,
+        _ => false,
+    }
+}
 
 /// A row as the elaboration reads it: each label with its name, then the
 /// row variable it ends in, if open.
@@ -244,7 +272,28 @@ impl<'a> Elab<'_, 'a, '_> {
             Some(t) => var(t, span),
             None => var("@Row.Empty", span),
         };
-        Ok(shape.entries.iter().rev().fold(end, |rest, (_, l)| apps(var("@Row.Extend", span), [l.clone(), rest])))
+        let row = shape.entries.iter().rev().fold(end, |rest, (_, l)| apps(var("@Row.Extend", span), [l.clone(), rest]));
+        Ok(self.shared_row(row, span))
+    }
+
+    /// Row `row`, bound once ahead of the innermost effectful lambda body
+    /// when every name it uses is in scope there: the name it is bound to.
+    /// See Note [Rows bound once].
+    fn shared_row(&mut self, row: Raw, span: Span) -> Raw {
+        let Some(frame) = self.row_frames.last_mut() else { return row };
+        if shape_names_ok(&row, &frame.known) {
+            if let Some((_, name)) = frame.rows.iter().find(|(r, _)| crate::syntax::same_raw(r, &row)) {
+                return var(name, span);
+            }
+            if matches!(row.kind, RawKind::App(..)) {
+                self.fresh += 1;
+                let name: Name = format!("%row{}", self.fresh).into();
+                let frame = self.row_frames.last_mut().expect("a frame");
+                frame.rows.push((row, name.clone()));
+                return var(&name, span);
+            }
+        }
+        row
     }
 
     /// A row of the checker's, in its order.
@@ -478,7 +527,8 @@ impl<'a> Elab<'_, 'a, '_> {
                 let items = self.ast().slice(*items).to_vec();
                 let items: Vec<Raw> = items.iter().map(|t| self.value(*t, scope, bound)).collect::<Out<_>>()?;
                 let end = self.unit_value(span)?;
-                Ok(Step::Value(items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Tuple(Box::new(t), Box::new(acc)), span))))
+                let tuple = items.into_iter().rev().fold(end, |acc, t| raw(RawKind::Tuple(Box::new(t), Box::new(acc)), span));
+                Ok(Step::Value(self.annotate(e, tuple, scope)))
             }
             Expr::Field { record, name } if !matches!(self.ast().expr(*record), Expr::Tuple(_)) => {
                 let r = self.value(*record, scope, bound)?;
