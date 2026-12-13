@@ -367,26 +367,39 @@ module and the ones that import it.
 There is no option to turn the re-check off. The hidden flag `--no-kernel`
 skips it in `build` and `run`, for bisecting a compiler bug it reports.
 
-Cost, release build, the cache empty (2026-12-13):
+Cost, release build, the cache empty, after #667's first steps
+(2026-12-13). Instructions are counted with callgrind, so they do not
+depend on the machine's load:
 
 | Program | frontend (`run --no-kernel`) | kernel step | share |
 |---|---|---|---|
-| the corpus (every example imported by one root) | 1.4 s | 0.3 s | about 20% |
-| alec (`applications/alec`) | 0.5 s | 1.2 s | about 240% |
+| the corpus (every example imported by one root) | 1.4 s | 0.2 to 0.3 s | about 20% |
+| alec (`applications/alec`), time | 0.45 s | 0.75 s | about 170% |
+| alec, instructions | 4.5 G | 6.5 G (10.9 G before #667) | about 146% (243% before) |
 
 The kernel's work is counted in steps (`kernel::steps`: each term checked
 or inferred, each conversion decided); `ares check --kernel` prints them.
-Over the library and the examples it takes about 285 steps per definition
-it checks. Two guards in `crates/ares/tests/kernel_recheck.rs` hold the
-cost: the steps per definition over the corpus, pinned with headroom in
-every `cargo test`, and, under `cargo test --release`, the kernel step's
-time against the rest of `ares run`: at most half on the corpus, and on
-alec, when the applications are checked out, at most what it costs today.
-alec is over the milestone's budget of half the frontend's time: its
-effectful parser and code generator elaborate to large terms (`PARSE`'s
-`spec_go` is about 15000 nodes), and a match on its large mutual types
-instantiates a recursor with a method per constructor. The cache makes an
-unchanged or one-module rebuild pay for what changed only.
+Over the library and the examples it takes about 275 steps per definition
+it checks, and 750515 on alec's `MAIN.ares` (1247579 before #667). Three
+guards in `crates/ares/tests/kernel_recheck.rs` hold the cost: the steps
+per definition over the corpus and the steps on alec, pinned with headroom
+in every `cargo test`, and, under `cargo test --release`, the kernel
+step's time against the rest of `ares run`: at most half on the corpus,
+and at most 2.5 times on alec. Those last two guards on alec run only when
+the applications are checked out.
+
+What #667 changed so far: an effectful lambda body binds each row it uses
+once, by a `let` ahead of it, rather than writing the row out at every
+`@bind`, `@pure`, `@lift` and proof (Note [Rows bound once] in
+`elaborate/effects.rs`; `PARSE`'s `spec_go` went from about 15000 nodes to
+about 6600); the spine keeps the head's type applied to the arguments so
+far; conversion takes two values that are one in memory as equal at once;
+what a definition rests on is found in one walk. alec is still over the
+milestone's budget of half the frontend's time. What is left of its cost
+is the kernel elaborating the elaborator's output again: each application
+with an argument left to the kernel goes through local argument synthesis
+(Algorithm [Local argument synthesis]), and evaluation allocates. The
+cache makes an unchanged or one-module rebuild pay for what changed only.
 
 The language server does not run the kernel. Doing so on save would need
 the editor's base (`lsp::analysis`) to keep each module's verdict as the
