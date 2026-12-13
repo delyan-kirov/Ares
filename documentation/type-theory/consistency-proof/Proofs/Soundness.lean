@@ -1234,6 +1234,287 @@ theorem eqFields_iff (k : Nat) (d : Decl) (ps fs fs' : List Tm) (ρ : Nat → ZF
         · exact ih.2.2 (fun i hi hl => by
             rw [show j + 1 + i = j + (i + 1) by omega]; exact h (i + 1) (by simpa using hi) hl) P hP
 
+/-! ## Nested occurrences
+
+The correspondence of Rule [Data-Nested]: at fitting parameters, a nested
+member's values in its block's family are its type's values at its
+arguments (`nestedSound`). One way is induction on the block's family; the
+other is induction on the value, since a field of a value of `I` may be of
+any earlier type (as `Option (List (Tree a))` holds a `List (Tree a)`), and
+membership is well founded. Each way reads the other for the earlier
+declaration `I`, so the whole is by induction on the declaration. -/
+
+theorem consL_envOf : (bs L : List ZFSet.{u}) → consL bs (envOf L) = envOf (bs ++ L)
+  | [], _ => rfl
+  | b :: bs, L => by
+    show cons b (consL bs (envOf L)) = _
+    rw [consL_envOf bs L, cons_envOf]; rfl
+
+/-- A nested member's constructor's fields fit at the block's parameters
+exactly when its type's constructor's fields fit at the arguments. -/
+theorem teleFit_nest {k kI : Nat} {d dI : Decl} {ts : List Tm} {a : List ZFSet.{u}} :
+    (Fs Fs' : List Field) → (j : Nat) → (pre vs : List ZFSet.{u}) → pre.length = j → Fs.length = Fs'.length →
+    (∀ j' F F', Fs[j']? = some F → Fs'[j']? = some F' →
+      F'.ty k d.uniform d.level (j + j') = substLUnder (j + j') ts (F.ty kI dI.uniform dI.level (j + j'))) →
+    (TeleFit H S (pre ++ a.reverse) (fieldsTele k d j Fs') vs ↔
+      TeleFit H S (pre ++ (ts.map (interp H S · (envOf a.reverse))).reverse) (fieldsTele kI dI j Fs) vs)
+  | [], [], _, _, vs, _, _, _ => by cases vs <;> simp [fieldsTele, TeleFit]
+  | [], _ :: _, _, _, _, _, hl, _ => by simp at hl
+  | _ :: _, [], _, _, _, _, hl, _ => by simp at hl
+  | _ :: _, _ :: _, _, _, [], _, _, _ => by simp [fieldsTele, TeleFit]
+  | F :: Fs, F' :: Fs', j, pre, v :: vs, hp, hl, h => by
+    simp only [fieldsTele, TeleFit]
+    have e := h 0 F F' rfl rfl
+    simp only [Nat.add_zero] at e
+    have e2 := interp_substLUnder H S ts (F.ty kI dI.uniform dI.level j) (envOf a.reverse) pre
+    rw [consL_envOf, hp] at e2
+    rw [e, e2]
+    exact and_congr Iff.rfl (teleFit_nest Fs Fs' (j + 1) (v :: pre) vs (by simp [hp]) (by simpa using hl)
+      (fun j' G G' hG hG' => by
+        have := h (j' + 1) G G' (by simpa using hG) (by simpa using hG')
+        rwa [show j + (j' + 1) = j + 1 + j' by omega] at this))
+
+/-- The atoms' values, each in the block's universe, extend an environment. -/
+theorem envOk_atoms {Sk : Glob → ZFSet.{u}} {lv : Nat} {Γ : List Tm} {L : List ZFSet.{u}}
+    (hΓ : EnvOk H Sk Γ (envOf L)) : (ats : List Nat) → (cs : List ZFSet.{u}) → ats.length = cs.length →
+    (∀ c ∈ cs, c ∈ₛ H.U lv) → EnvOk H Sk ((ats.map fun _ => Tm.sort lv) ++ Γ) (envOf (cs ++ L))
+  | [], [], _, _ => by simpa using hΓ
+  | _ :: ats, c :: cs, hl, hc => by
+    rw [List.map_cons, List.cons_append, List.cons_append, ← cons_envOf, envOk_cons]
+    refine ⟨envOk_atoms hΓ ats cs (by simpa using hl) fun c' hc' => hc c' (List.mem_cons_of_mem _ hc'), ?_⟩
+    rw [El_sort]
+    exact hc c List.mem_cons_self
+
+variable {H} in
+/-- The arguments of a nested member fit its type's parameters. -/
+theorem nest_fit {sig : Sig} (hG : Good H sig) {k : Nat} {B : Block} (hk : sig[k]? = some B) {dn : Decl}
+    (hdn : dn ∈ B) {M : Nest} {BI : Block} {dI : Decl}
+    (hw : NestWith (Valid H (semSig H (sig.take k))) (sig.take k) k B dn M BI dI) {a : List ZFSet.{u}}
+    (ha : ArgsOk H (semSig H (sig.take k)) [] a (dn.params.take dn.uniform)) :
+    ArgsOk H (semSig H (sig.take M.data)) [] (M.args.map (interp H (semSig H sig) · (envOf a.reverse)))
+      dI.params := by
+  obtain ⟨BW, hglob, hbelow⟩ := declAt H hG hk
+  have hlt : k < sig.length := (List.getElem?_eq_some_iff.1 hk).1
+  obtain ⟨ats, Ds, hats, hN, hsc, hty⟩ := hw.args
+  have hal : a.length = dn.uniform := by
+    rw [ha.length, List.length_take]; exact Nat.min_eq_left (BW.decls dn hdn).uniform_le
+  let code : Nat → ZFSet.{u} := fun p => apps (semSig H sig (.data k p)) a
+  have hcodes : ∀ c ∈ ats.map code, c ∈ₛ H.U dn.level := by
+    intro c hc
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.1 hc
+    obtain ⟨dp, hpB, -, hpu⟩ := hats p hp
+    have hdp := List.mem_of_getElem? hpB
+    have hap : ArgsOk H (semSig H (sig.take k)) [] a (dp.params.take dp.uniform) :=
+      (args_iff_of_block BW hdn hdp).2 ha
+    have hu : dp.uniform = dn.uniform := BW.uniform_eq hdn hdp
+    have hlen : a.length = dp.params.length := by rw [hal, ← hu, hpu]
+    have htk : a.take dp.uniform = a := List.take_of_length_le (by rw [hal, hu]; exact Nat.le_refl _)
+    have hdr : a.drop dp.uniform = [] := List.drop_of_length_le (by rw [hal, hu]; exact Nat.le_refl _)
+    have hmem := dataCode_mem BW hdp hap p [nat p]
+    show apps (semSig H sig (.data k p)) a ∈ₛ _
+    rw [apps_data hglob hpB hap.top hlen, htk, hdr, ← BW.level_eq hdn hdp]
+    exact hmem
+  have henv := envOk_atoms H (lv := dn.level) (envOk_params ha) ats (ats.map code) (by simp) hcodes
+  have h1 := hty _ henv
+  simp only [List.map_nil] at h1
+  have e : M.args.map (interp H (semSig H sig) · (envOf a.reverse)) =
+      Ds.map (interp H (semSig H (sig.take k)) · (envOf (ats.map code ++ a.reverse))) := by
+    rw [hN, List.map_map]
+    refine List.map_congr_left fun D hD => ?_
+    simp only [Function.comp, interp_subst]
+    rw [← interp_decl hbelow (hsc D hD)]
+    congr 1
+    funext n
+    unfold atomSub
+    split
+    · next hn =>
+      rw [interp_apps, envOf_append_lt (by simpa using hn)]
+      have := paramVars_interp (H := H) (S := semSig H sig) (L := []) (a := a) (j := 0) rfl hal
+      simp only [List.nil_append] at this
+      rw [this]
+      simp [envOf, code, List.getElem?_map, hn]
+      rfl
+    · next hn =>
+      rw [envOf_append_ge (by simpa using hn)]
+      simp only [List.length_map]
+      rfl
+  rw [e]
+  have hkI : M.data < k := hw.data_lt
+  refine (ArgsOk.congr fun p hp ρ => ?_).1 h1
+  have hBI : sig[M.data]? = some BI := by
+    have := hw.target; rwa [List.getElem?_take_of_lt hkI] at this
+  have DWI := (hG M.data BI hBI).decls dI (List.mem_of_getElem? hw.member)
+  refine interp_globs H _ (fun g hg => ?_) _ (DWI.inScope.1 p hp) ρ
+  rw [← semSig_take H (Nat.le_of_lt hlt) (by omega), ← semSig_take H (by omega) hg]
+
+variable {H} in
+/-- A nested member's type, at fitting parameters, holds the values of its
+type's family at the arguments. -/
+theorem nest_member_iff {sig : Sig} (hG : Good H sig) {k : Nat} {B : Block} (hk : sig[k]? = some B)
+    {dn : Decl} (hdn : dn ∈ B) {M : Nest} {BI : Block} {dI : Decl}
+    (hw : NestWith (Valid H (semSig H (sig.take k))) (sig.take k) k B dn M BI dI) {a : List ZFSet.{u}}
+    (ha : ArgsOk H (semSig H (sig.take k)) [] a (dn.params.take dn.uniform)) {p : Nat} {x : ZFSet.{u}} :
+    x ∈ₛ El (mset H (semSig H sig) k p a (some (M.data, M.member, M.args)) []) ↔
+      Member (semCtors H (semSig H (sig.take M.data)) BI)
+        (M.args.map (interp H (semSig H sig) · (envOf a.reverse))) [nat M.member] x := by
+  have hlt : k < sig.length := (List.getElem?_eq_some_iff.1 hk).1
+  have hBI : sig[M.data]? = some BI := by
+    have := hw.target; rwa [List.getElem?_take_of_lt hw.data_lt] at this
+  obtain ⟨BWI, hglobI, _⟩ := declAt H hG hBI
+  have hX := nest_fit hG hk hdn hw ha
+  have hX' : ArgsOk H (semSig H (sig.take M.data)) [] (M.args.map (interp H (semSig H sig) · (envOf a.reverse)))
+      (dI.params.take dI.uniform) := by rwa [hw.no_indices, List.take_length]
+  have hind : dI.indices = [] := by simp [Decl.indices, hw.no_indices]
+  have := member_of_El hglobI BWI hw.member (ys := []) (x := x) hX' (by rw [hind]; exact trivial)
+  simpa [mset] using this
+
+/-- The correspondence of Rule [Data-Nested]: at fitting parameters, each
+nested member's values in its block's family are its type's at its
+arguments. -/
+theorem nestedSound {sig : Sig} (hG : Good H sig) : ∀ k B, sig[k]? = some B → ∀ d ∈ B, ∀ a,
+    ArgsOk H (semSig H (sig.take k)) [] a (d.params.take d.uniform) →
+    NestedSound H (semSig H sig) (semSig H (sig.take k)) k B a := by
+  intro k
+  induction k using Nat.strongRecOn with
+  | _ k ih =>
+  intro B hk d0 hd0 a ha
+  obtain ⟨BW, hglob, hbelow⟩ := declAt H hG hk
+  have hlt : k < sig.length := (List.getElem?_eq_some_iff.1 hk).1
+  have haB : ∀ dq ∈ B, ArgsOk H (semSig H (sig.take k)) [] a (dq.params.take dq.uniform) :=
+    fun dq hdq => (args_iff_of_block BW hd0 hdq).2 ha
+  -- What is known of each nested member: its type, the arguments' fit, and
+  -- the correspondence of its type's own block there.
+  have hnest : ∀ (q : Nat) (dq : Decl) (key : Nat × Nat × List Tm), B[q]? = some dq → dq.key = some key → ∃ M BI dI, dq.nest = some M ∧
+      key = (M.data, M.member, M.args) ∧ NestWith (Valid H (semSig H (sig.take k))) (sig.take k) k B dq M BI dI ∧
+      sig[M.data]? = some BI ∧
+      NestedSound H (semSig H sig) (semSig H (sig.take M.data)) M.data BI
+        (M.args.map (interp H (semSig H sig) · (envOf a.reverse))) := by
+    intro q dq key hq hkey
+    obtain ⟨M, hM, rfl⟩ : ∃ M, dq.nest = some M ∧ (M.data, M.member, M.args) = key := by
+      cases h : dq.nest with
+      | none => simp [Decl.key, h] at hkey
+      | some M => exact ⟨M, rfl, by simpa [Decl.key, h] using hkey⟩
+    have hdq := List.mem_of_getElem? hq
+    obtain ⟨BI, dI, hw⟩ := BW.nested dq hdq M hM
+    have hBI : sig[M.data]? = some BI := by
+      have := hw.target; rwa [List.getElem?_take_of_lt hw.data_lt] at this
+    have hX' : ArgsOk H (semSig H (sig.take M.data)) [] (M.args.map (interp H (semSig H sig) · (envOf a.reverse)))
+        (dI.params.take dI.uniform) := by
+      rw [hw.no_indices, List.take_length]; exact nest_fit hG hk hdq hw (haB dq hdq)
+    exact ⟨M, BI, dI, hM, rfl, hw, hBI,
+      ih M.data hw.data_lt BI hBI dI (List.mem_of_getElem? hw.member) _ hX'⟩
+  -- A nested member has no indices.
+  have hnoind : ∀ (q : Nat) (dq : Decl) (key : Nat × Nat × List Tm), B[q]? = some dq → dq.key = some key → ∀ ys,
+      ArgsOk H (semSig H (sig.take k)) a ys dq.indices → ys = [] := by
+    intro q dq key hq hkey ys hys
+    obtain ⟨M, BI, dI, hM, -, hw, -⟩ := hnest q dq key hq hkey
+    have : dq.indices = [] := by simp [Decl.indices, hw.own_indices]
+    rw [this] at hys
+    exact List.eq_nil_of_length_eq_zero hys.length
+  -- From the block's family to the types.
+  have hA : ∀ (xs : List ZFSet.{u}) (v : ZFSet.{u}), Member (semCtors H (semSig H (sig.take k)) B) a xs v → ∀ (q : Nat) (dq : Decl) (key : Nat × Nat × List Tm), B[q]? = some dq →
+      dq.key = some key → xs = [nat q] → v ∈ₛ El (mset H (semSig H sig) k q a (some key) []) := by
+    intro xs v hv
+    refine Member.induction (Q := fun xs v => ∀ (q : Nat) (dq : Decl) (key : Nat × Nat × List Tm), B[q]? = some dq → dq.key = some key →
+      xs = [nat q] → v ∈ₛ El (mset H (semSig H sig) k q a (some key) [])) ?_ hv
+    intro c' C' fs hc' hf q dq key hq hkey hxs
+    obtain ⟨j, c, C, dj, hj, hc, rfl, rfl⟩ := semCtors_get hc'
+    simp only [resultOf, sCtor, List.cons.injEq] at hxs
+    obtain ⟨hjq, -⟩ := hxs
+    obtain rfl := nat_inj hjq
+    rw [hq] at hj; cases hj
+    obtain ⟨M, BI, dI, hM, rfl, hw, hBI, hNI⟩ := hnest j dq key hq hkey
+    have hdq := List.mem_of_getElem? hq
+    have hC := List.mem_of_getElem? hc
+    -- The fields fit the member's telescope.
+    have tB := teleFit_of_fields H (semSig H sig) hbelow BW hdq hC (haB dq hdq) (fs := fs)
+      (R := fun ys x => Member (semCtors H (semSig H (sig.take k)) B) a ys x ∧
+        ∀ (q : Nat) (dq : Decl) (key : Nat × Nat × List Tm), B[q]? = some dq → dq.key = some key →
+          ys = [nat q] → x ∈ₛ El (mset H (semSig H sig) k q a (some key) [])) (by simpa [sCtor] using hf)
+      (fun p dp ys y hp hys hy => by
+        cases hk' : dp.key with
+        | none =>
+          have := member_El H (semSig H sig) hglob BW hp (haB dp (List.mem_of_getElem? hp)) hys hy.1
+          simpa [mset] using this
+        | some key' =>
+          obtain rfl := hnoind p dp key' hp hk' ys hys
+          exact hy.2 p dp key' hp hk' rfl)
+    -- So they fit its type's constructor's.
+    obtain ⟨CI, hCI⟩ : ∃ CI, dI.ctors[c]? = some CI := by
+      have hcl : c < dq.ctors.length := (List.getElem?_eq_some_iff.1 hc).1
+      exact ⟨dI.ctors[c]'(by rw [← hw.ctors_length]; exact hcl), List.getElem?_eq_getElem _⟩
+    obtain ⟨hres, hlen, hty⟩ := hw.ctors c CI C hCI hc
+    have tI := (teleFit_nest H (semSig H sig) (k := k) (kI := M.data) (d := dq) (dI := dI) (ts := M.args)
+      (a := a) CI.fields C.fields 0 [] fs rfl hlen.symm
+      (fun j' F F' hF hF' => by simpa using hty j' F F' hF hF')).1 (by simpa [Ctor.tele] using tB)
+    obtain ⟨BWI, hglobI, hbelowI⟩ := declAt H hG hBI
+    have hdI := List.mem_of_getElem? hw.member
+    have hCI' := List.mem_of_getElem? hCI
+    have hX : ArgsOk H (semSig H (sig.take M.data)) [] (M.args.map (interp H (semSig H sig) · (envOf a.reverse)))
+        (dI.params.take dI.uniform) := by
+      rw [hw.no_indices, List.take_length]; exact nest_fit hG hk hdq hw (haB dq hdq)
+    have fI := fieldsOk_of_fit hbelowI BWI hdI hCI' hX (by simpa [Ctor.tele] using tI)
+      (R := Member (semCtors H (semSig H (sig.take M.data)) BI) _)
+      (fun p dp ys y hp hys hy => (member_iff_mset hglobI BWI hNI hp
+        ((args_iff_of_block BWI hdI (List.mem_of_getElem? hp)).2 hX) hys).1 hy)
+    have hm := Member.intro (semCtors_at (H := H) (S := semSig H (sig.take M.data)) hw.member hCI) fI
+    simp only [resultOf, sCtor, hw.results CI hCI', List.map_nil] at hm
+    rw [nest_member_iff hG hk hdq hw (haB dq hdq)]
+    simpa [sCtor] using hm
+  -- From the types to the block's family, by induction on the value.
+  have hB : ∀ (v : ZFSet.{u}) (q : Nat) (dq : Decl) (key : Nat × Nat × List Tm), B[q]? = some dq → dq.key = some key →
+      v ∈ₛ El (mset H (semSig H sig) k q a (some key) []) →
+      Member (semCtors H (semSig H (sig.take k)) B) a [nat q] v := by
+    intro v
+    induction v using below_wf.induction with
+    | _ v ihv =>
+    intro q dq key hq hkey hv
+    obtain ⟨M, BI, dI, hM, rfl, hw, hBI, hNI⟩ := hnest q dq _ hq hkey
+    have hdq := List.mem_of_getElem? hq
+    rw [nest_member_iff hG hk hdq hw (haB dq hdq)] at hv
+    obtain ⟨c', CI', fs, hc', hf, hxs, rfl⟩ := Member.cases hv
+    obtain ⟨j, c, CI, dj, hj, hc, rfl, rfl⟩ := semCtors_get hc'
+    simp only [resultOf, sCtor, List.cons.injEq] at hxs
+    obtain ⟨hjq, -⟩ := hxs
+    obtain rfl := nat_inj hjq
+    rw [hw.member] at hj; cases hj
+    obtain ⟨BWI, hglobI, hbelowI⟩ := declAt H hG hBI
+    have hdI := List.mem_of_getElem? hw.member
+    have hCI := List.mem_of_getElem? hc
+    have hX : ArgsOk H (semSig H (sig.take M.data)) [] (M.args.map (interp H (semSig H sig) · (envOf a.reverse)))
+        (dI.params.take dI.uniform) := by
+      rw [hw.no_indices, List.take_length]; exact nest_fit hG hk hdq hw (haB dq hdq)
+    -- The fields fit the type's constructor's telescope.
+    have tI := teleFit_of_fields H (semSig H sig) hbelowI BWI hdI hCI hX (by simpa [sCtor] using hf)
+      (fun p dp ys y hp hys hy => (member_iff_mset hglobI BWI hNI hp
+        ((args_iff_of_block BWI hdI (List.mem_of_getElem? hp)).2 hX) hys).2 hy)
+    -- So they fit the member's constructor's.
+    obtain ⟨C, hC⟩ : ∃ C, dq.ctors[c]? = some C := by
+      have hcl : c < dI.ctors.length := (List.getElem?_eq_some_iff.1 hc).1
+      exact ⟨dq.ctors[c]'(by rw [hw.ctors_length]; exact hcl), List.getElem?_eq_getElem _⟩
+    obtain ⟨hres, hlen, hty⟩ := hw.ctors c CI C hc hC
+    have tB := (teleFit_nest H (semSig H sig) (k := k) (kI := M.data) (d := dq) (dI := dI) (ts := M.args)
+      (a := a) CI.fields C.fields 0 [] fs rfl hlen.symm
+      (fun j' F F' hF hF' => by simpa using hty j' F F' hF hF')).2 (by simpa [Ctor.tele] using tI)
+    have hC' := List.mem_of_getElem? hC
+    have fB := fieldsOk_of_fit hbelow BW hdq hC' (haB dq hdq) (by simpa [Ctor.tele] using tB)
+      (R := fun ys y => Below y (val c fs) → Member (semCtors H (semSig H (sig.take k)) B) a ys y)
+      (fun p dp ys y hp hys hy hbl => by
+        cases hk' : dp.key with
+        | none =>
+          rw [hk'] at hy
+          exact (member_of_El hglob BW hp (haB dp (List.mem_of_getElem? hp)) hys).1 (by simpa [mset] using hy)
+        | some key' =>
+          rw [hk'] at hy
+          obtain rfl := hnoind p dp key' hp hk' ys hys
+          exact ihv y hbl p dp key' hp hk' hy)
+    have fB' := (fB.below (w := val c fs) fun x hx => below_val hx).mono fun _ _ h => h.1 h.2
+    have hm := Member.intro (semCtors_at (H := H) (S := semSig H (sig.take k)) hq hC) fB'
+    simpa [resultOf, sCtor, hres] using hm
+  intro p dn key hp hkey ys hys x
+  obtain rfl := hnoind p dn key hp hkey ys hys
+  exact ⟨fun h => hB x p dn key hp hkey h, fun h => hA _ x h p dn key hp hkey rfl⟩
+
 /-- A proof field's value is `∅`. -/
 theorem ArgsOk.zero {k : Nat} {d : Decl} : {pre vs : List ZFSet.{u}} → {Fs : List Field} → {j : Nat} →
     ArgsOk H S pre vs (fieldsTele k d j Fs) → ∀ i (hi : i < Fs.length) (hv : i < vs.length),

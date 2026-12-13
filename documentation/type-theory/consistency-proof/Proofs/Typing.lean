@@ -474,6 +474,7 @@ structure NestWith (J : Jdg → Prop) (sig : Sig) (k : Nat) (B : Block) (d : Dec
   member : BI[N.member]? = some dI
   declared : dI.nest = none
   no_indices : dI.uniform = dI.params.length
+  results : ∀ C ∈ dI.ctors, C.result = []
   own_indices : d.uniform = d.params.length
   level : dI.level = d.level
   args : ∃ (ats : List Nat) (Ds : List Tm),

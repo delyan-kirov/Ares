@@ -855,6 +855,10 @@ theorem NestWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds
   member := block_get_mapG ι w.member
   declared := by simp [w.declared]
   no_indices := by simpa using w.no_indices
+  results C hC := by
+    simp only [decl_mapG_ctors, List.mem_map] at hC
+    obtain ⟨C, hC, rfl⟩ := hC
+    simp [w.results C hC]
   own_indices := by simpa using w.own_indices
   level := by simpa using w.level
   args := by
