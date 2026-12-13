@@ -103,11 +103,33 @@ impl ConversionChecker<'_> {
 
 // ## Conversion
 
+/// Whether `a` and `b` are one value in memory, so equal by reflexivity
+/// without a look inside. Values are shared, and the types the checker
+/// compares are often the very value it computed earlier.
+fn identical(a: &Val, b: &Val) -> bool {
+    match (a, b) {
+        (Val::Neutral(x), Val::Neutral(y)) => Rc::ptr_eq(x, y),
+        (Val::Pi(x), Val::Pi(y)) | (Val::Sigma(x), Val::Sigma(y)) => Rc::ptr_eq(x, y),
+        (Val::Pair(x), Val::Pair(y)) => Rc::ptr_eq(x, y),
+        (Val::Data(x), Val::Data(y)) => Rc::ptr_eq(x, y),
+        (Val::Constructor(x), Val::Constructor(y)) => Rc::ptr_eq(x, y),
+        (Val::Quot(x), Val::Quot(y)) => Rc::ptr_eq(x, y),
+        (Val::QIn(x), Val::QIn(y)) => Rc::ptr_eq(x, y),
+        (Val::Unfold(x), Val::Unfold(y)) => Rc::ptr_eq(x, y),
+        (Val::Top, Val::Top) | (Val::Tt, Val::Tt) | (Val::Bottom, Val::Bottom) | (Val::Irrelevant, Val::Irrelevant) => true,
+        (Val::Nat(m), Val::Nat(n)) => m == n,
+        _ => false,
+    }
+}
+
 impl ConversionChecker<'_> {
     // Algorithm [Typed conversion]
     /// `a` and `b` are equal values of type `ty`.
     pub fn conv(&mut self, ty: &Val, a: &Val, b: &Val) -> bool {
         crate::step();
+        if identical(a, b) {
+            return true;
+        }
         // Rule [Proof-Irrelevance]
         // See Note [Proof irrelevance is decided by the type].
         if self.is_proposition(ty) {
@@ -313,7 +335,7 @@ impl ConversionChecker<'_> {
     /// `a` and `b` are equal types.
     pub fn conv_type(&mut self, a: &Val, b: &Val) -> bool {
         crate::step();
-        if self.same_application(a, b) {
+        if identical(a, b) || self.same_application(a, b) {
             return true;
         }
         match (&self.force(a), &self.force(b)) {
