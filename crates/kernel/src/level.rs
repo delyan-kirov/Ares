@@ -76,6 +76,9 @@ impl Level {
 
     /// Replace every parameter `i` by `args[i]`.
     pub fn instantiate(&self, args: &[Level]) -> Level {
+        if self.is_closed() {
+            return self.clone();
+        }
         match self {
             Level::Zero => Level::Zero,
             Level::Succ(l) => l.instantiate(args).succ(),
@@ -85,6 +88,16 @@ impl Level {
                 assert!((*p as usize) < args.len(), "level parameter {p} has no argument");
                 args[*p as usize].clone()
             }
+        }
+    }
+
+    /// Whether no level parameter occurs in this level.
+    fn is_closed(&self) -> bool {
+        match self {
+            Level::Zero => true,
+            Level::Succ(l) => l.is_closed(),
+            Level::Max(a, b) | Level::IMax(a, b) => a.is_closed() && b.is_closed(),
+            Level::Param(_) => false,
         }
     }
 

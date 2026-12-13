@@ -143,12 +143,13 @@ fn rests_on_assuming(sig: &Signature, id: GlobalId) -> (BTreeSet<GlobalId>, Vec<
     let (mut all, mut assumed) = (BTreeSet::new(), Vec::new());
     let mut stack = vec![id];
     while let Some(g) = stack.pop() {
-        for r in sig.rests_on(g) {
-            if !all.insert(r) || !matches!(sig.global(r).kind, GlobalKind::Axiom) {
-                continue;
-            }
-            if let Some(body) = sig.lookup(&format!("{}#body", sig.global(r).name)) {
-                assumed.push(r);
+        if !all.insert(g) {
+            continue;
+        }
+        stack.extend(sig.uses(g));
+        if matches!(sig.global(g).kind, GlobalKind::Axiom) {
+            if let Some(body) = sig.lookup(&format!("{}#body", sig.global(g).name)) {
+                assumed.push(g);
                 stack.push(body);
             }
         }
