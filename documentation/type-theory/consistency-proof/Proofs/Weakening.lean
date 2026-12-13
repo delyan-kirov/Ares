@@ -830,8 +830,8 @@ theorem atomSub_mapG (ι : Nat → Nat) (k u : Nat) (ats : List Nat) (n : Nat) :
     (atomSub k u ats n).mapG ι = atomSub (ι k) u ats n := by
   unfold atomSub
   split
+  · simp [Tm.mapG, mapG_apps, paramVars_mapG, Glob.map]
   · rfl
-  · cases ats[n - u]? <;> simp [Tm.mapG, mapG_apps, paramVars_mapG, Glob.map]
 
 theorem ctors_get_mapG_inv {ι : Nat → Nat} {d : Decl} {c : Nat} {C : Ctor} (h : (d.mapG ι).ctors[c]? = some C) :
     ∃ C₀, d.ctors[c]? = some C₀ ∧ C = C₀.mapG ι := by

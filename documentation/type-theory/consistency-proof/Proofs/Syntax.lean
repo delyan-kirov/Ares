@@ -680,12 +680,11 @@ def Ctor.recursiveUnused (C : Ctor) : Prop :=
   ∀ j p Δ ys hd, C.fields[j]? = some (.recur p Δ ys hd) → ∀ j', j < j' → j' ≤ C.fields.length →
     ∀ q ∈ C.termsAt j', q.2.occurs (q.1 + (j' - 1 - j)) = false
 
-/-- What the atoms stand for in a nested occurrence's arguments: after the
-`u` uniform parameters, variable `u + t` is member `ats[t]` of declaration
-`k` at its uniform parameters. -/
+/-- What the atoms stand for in a nested occurrence's arguments: variable
+`t` is member `ats[t]` of declaration `k` at its `u` uniform parameters,
+which are the variables after the atoms. -/
 def atomSub (k u : Nat) (ats : List Nat) (n : Nat) : Tm :=
-  if n < u then var n
-  else ((ats[n - u]?).map fun p => apps (glob (.data k p)) (paramVars u 0)).getD (var n)
+  if h : n < ats.length then apps (glob (.data k ats[n])) (paramVars u 0) else var (n - ats.length)
 
 /-- Every term the declaration stores names only globals before `k`. -/
 def Decl.scoped (k : Nat) (d : Decl) : Prop :=

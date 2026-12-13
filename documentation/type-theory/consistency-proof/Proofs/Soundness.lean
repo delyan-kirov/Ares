@@ -176,13 +176,6 @@ theorem app_mem_pi {l l' : Nat} {A B : Tm} {ρ : Nat → ZFSet.{u}} {f a : ZFSet
     rw [hfe, app_empty]; exact hall _ ha
   · rw [El_pi H S hl'] at hf; exact app_mem_piSet hf ha
 
-/-- Values for the binders of a telescope, each in its type after the ones
-before it, starting from the environment `L`. -/
-def TeleFit : List ZFSet.{u} → List (Tm × Nat) → List ZFSet.{u} → Prop
-  | _, [], [] => True
-  | L, (A, _) :: Δ, v :: vs => v ∈ₛ El (interp H S A (envOf L)) ∧ TeleFit (v :: L) Δ vs
-  | _, _, _ => False
-
 theorem apps_mem_pis : {Δ : List (Tm × Nat)} → {B : Tm} → {l : Nat} → {L vs : List ZFSet.{u}} →
     {f : ZFSet.{u}} → f ∈ₛ El (interp H S (pis Δ B l) (envOf L)) → TeleFit H S L Δ vs →
     apps f vs ∈ₛ El (interp H S B (envOf (vs.reverse ++ L)))
@@ -307,13 +300,6 @@ theorem cls_eq_iff {a r : ZFSet.{u}}
 end QuotSem
 
 /-! ## Binders -/
-
-/-- Values for a telescope's binders, as an argument list, fit it as an
-iterated Pi type's arguments. -/
-theorem ArgsOk.teleFit : {pre vs : List ZFSet.{u}} → {Δ : List (Tm × Nat)} → ArgsOk H S pre vs Δ →
-    TeleFit H S pre.reverse Δ vs
-  | _, [], [], _ => trivial
-  | pre, v :: vs, (A, l) :: Δ, ⟨_, hv, h⟩ => ⟨hv, by have := h.teleFit; simpa using this⟩
 
 /-- `ρ` extended by the binders `bs`, newest first. -/
 def consL : List ZFSet.{u} → (Nat → ZFSet.{u}) → Nat → ZFSet.{u}
@@ -528,6 +514,32 @@ theorem method_fields (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ 
   | .plain _ _ :: _, _, _, [], _, _, h, _ => h.elim
   | .recur _ _ _ _ :: _, _, _, [], _, _, h, _ => h.elim
   | [], _, _, _ :: _, _, _, h, _ => h.elim
+
+omit hglob in
+/-- A constructor's fields that fit it in sets fit its telescope, when `R`
+puts each recursive field's value in its target's type. -/
+theorem teleFit_of_fields (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors)
+    {a fs : List ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform))
+    {R : List ZFSet.{u} → ZFSet.{u} → Prop} (hfs : FieldsOk a R (C.fields.map (sField H Sk)) [] fs)
+    (hR : ∀ p dp ys y, B[p]? = some dp → ArgsOk H Sk a ys dp.indices → R (nat p :: ys) y →
+      y ∈ₛ El (mset H S k p a dp.key ys)) :
+    TeleFit H S a.reverse (C.tele k d) fs := by
+  have DW := BW.decls d hd
+  have hal : a.length = d.uniform := by
+    rw [ha.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
+  have w := walk (fun d' hd' => BW.uniform_eq hd hd') (C := C) (P := []) (done := []) (R := R)
+    (Rest := []) (DW.fields C hC) (by simp) rfl (by simpa [zeroRec_nil] using envOk_params ha) hal
+    (by simpa [zeroRec_nil] using hfs)
+  have := method_fields H S hbelow DW hC hal (M := []) (Fs := C.fields) (P := []) (done := []) (fs := fs)
+    rfl rfl (by simpa [zeroRec_nil] using hfs)
+    (fun i' p Δ ys hh bs y hi' hbs hy => by
+      obtain ⟨dp, hp, hfit⟩ := w.2 i' p Δ ys hh hi'
+      obtain ⟨dp', hp', rfl⟩ := (DW.fields C hC).head_key p Δ ys hh (List.mem_of_getElem? hi')
+      rw [hp] at hp'; cases hp'
+      exact hR p dp _ y hp (hfit bs hbs) hy)
+  have e := teleFit_liftTele H S (M := []) (R := a.reverse) (Δ := C.tele k d) (X := []) (vs := fs)
+  simp only [List.nil_append, List.length_nil] at e this
+  exact e.1 (by simpa [Ctor.tele] using this)
 
 omit hglob hbelow in
 theorem ihsOk_nil {a pre xs rs : List ZFSet.{u}} {T : List ZFSet.{u} → ZFSet.{u} → ZFSet.{u}} {ml : Nat → Nat}

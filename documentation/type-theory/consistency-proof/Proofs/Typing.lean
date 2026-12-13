@@ -464,7 +464,7 @@ structure DeclWith (J : Jdg → Prop) (k : Nat) (B : Block) (d : Decl) : Prop wh
 the nested occurrence `N`: member `dI` of declaration `BI`, at its
 arguments. The arguments are typed where each member of the block they
 mention (`ats`, declared and without indices) is a variable of the block's
-universe, as the kernel checks a constructor's fields with the block's types
+universe, bound after the uniform parameters, as the kernel checks a constructor's fields with the block's types
 assumed. Each constructor's fields are `I`'s with the arguments for its
 parameters. -/
 structure NestWith (J : Jdg → Prop) (sig : Sig) (k : Nat) (B : Block) (d : Decl) (N : Nest)
@@ -479,7 +479,7 @@ structure NestWith (J : Jdg → Prop) (sig : Sig) (k : Nat) (B : Block) (d : Dec
   args : ∃ (ats : List Nat) (Ds : List Tm),
     (∀ p ∈ ats, ∃ dp, B[p]? = some dp ∧ dp.nest = none ∧ dp.uniform = dp.params.length) ∧
     N.args = Ds.map (subst (atomSub k d.uniform ats)) ∧ (∀ D ∈ Ds, D.globsBelow k) ∧
-    J (.args (d.paramCtx ++ ats.map fun _ => sort d.level) [] Ds dI.params)
+    J (.args ((ats.map fun _ => sort d.level) ++ d.paramCtx) [] Ds dI.params)
   ctors_length : d.ctors.length = dI.ctors.length
   ctors : ∀ (c : Nat) (C C' : Ctor), dI.ctors[c]? = some C → d.ctors[c]? = some C' →
     C'.result = [] ∧ C'.fields.length = C.fields.length ∧

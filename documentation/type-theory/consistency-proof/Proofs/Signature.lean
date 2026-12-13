@@ -133,6 +133,20 @@ def Valid : Jdg → Prop
 def Good (sig : Sig) : Prop :=
   ∀ k B, sig[k]? = some B → BlockWith (Valid H (semSig H (sig.take k))) (sig.take k) k B
 
+/-- Values for the binders of a telescope, each in its type after the ones
+before it, starting from the environment `L`. -/
+def TeleFit : List ZFSet.{u} → List (Tm × Nat) → List ZFSet.{u} → Prop
+  | _, [], [] => True
+  | L, (A, _) :: Δ, v :: vs => v ∈ₛ El (interp H S A (envOf L)) ∧ TeleFit (v :: L) Δ vs
+  | _, _, _ => False
+
+/-- Values for a telescope's binders, as an argument list, fit it as an
+iterated Pi type's arguments. -/
+theorem ArgsOk.teleFit : {pre vs : List ZFSet.{u}} → {Δ : List (Tm × Nat)} → ArgsOk H S pre vs Δ →
+    TeleFit H S pre.reverse Δ vs
+  | _, [], [], _ => trivial
+  | pre, v :: vs, (A, l) :: Δ, ⟨_, hv, h⟩ => ⟨hv, by have := h.teleFit; simpa using this⟩
+
 /-! ## Telescopes of values -/
 
 variable {H S}
@@ -816,7 +830,7 @@ target's type at its indices. -/
 theorem fieldsFit (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ctors)
     {a : List ZFSet.{u}} (ha : a.length = d.uniform) {R : List ZFSet.{u} → ZFSet.{u} → Prop} {Rest : List Field} :
     {Fs P : List Field} → {done fs : List ZFSet.{u}} → C.fields = P ++ Fs ++ Rest → done.length = P.length →
-    ArgsOk H S (a ++ done) fs (fieldsTele k d P.length Fs) →
+    TeleFit H S (done.reverse ++ a.reverse) (fieldsTele k d P.length Fs) fs →
     (∀ (i p : Nat) (Δ : List (Tm × Nat)) (ys : List Tm) hh (bs : List ZFSet.{u}) (x : ZFSet.{u}),
       Fs[i]? = some (Field.recur p Δ ys hh) →
       BranchFit (semTele H Sk Δ) ((zeroRec C.fields (done ++ fs.take i)).reverse ++ a.reverse) bs →
@@ -826,15 +840,14 @@ theorem fieldsFit (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ct
         a.reverse)))) x) →
     FieldsOk a R (Fs.map (sField H Sk)) (zeroRec C.fields done).reverse fs
   | [], _, _, [], _, _, _, _ => trivial
-  | .plain A l :: Fs, P, done, x :: fs, hP, hd, ⟨_, hx, h⟩, hR => by
+  | .plain A l :: Fs, P, done, x :: fs, hP, hd, ⟨hx, h⟩, hR => by
     have hA : A.globsBelow k := (DW.inScope.2 C hC).2 (.plain A l) (by rw [hP]; simp)
     have hget : C.fields[done.length]? = some (.plain A l) := by
       rw [hP, hd, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hj : done.length ≤ C.fields.length := by rw [hP, hd]; simp
     refine ⟨?_, ?_⟩
     · show x ∈ₛ El (interp H Sk A (envOf ((zeroRec C.fields done).reverse ++ a.reverse)))
-      rw [← interp_unused₀ (DW.unused C hC) hj (by simp [Ctor.termsAt, hget]) rfl, ← interp_decl hbelow hA,
-        ← List.reverse_append]
+      rw [← interp_unused₀ (DW.unused C hC) hj (by simp [Ctor.termsAt, hget]) rfl, ← interp_decl hbelow hA]
       exact hx
     · have := fieldsFit DW hC ha (Rest := Rest) (Fs := Fs) (P := P ++ [.plain A l]) (done := done ++ [x])
         (by simp [hP]) (by simp [hd]) (by simpa [fieldsTele] using h) (fun i p Δ ys hh bs y hi hbs hy => by
@@ -842,14 +855,14 @@ theorem fieldsFit (DW : DeclWith (Valid H Sk) k B d) {C : Ctor} (hC : C ∈ d.ct
           simpa using this)
       rw [zeroRec_snoc hget] at this
       simpa [fieldVal] using this
-  | .recur p Δ ys hh :: Fs, P, done, x :: fs, hP, hd, ⟨_, hx, h⟩, hR => by
+  | .recur p Δ ys hh :: Fs, P, done, x :: fs, hP, hd, ⟨hx, h⟩, hR => by
     have hsc : (∀ q ∈ Δ, q.1.globsBelow k) ∧ ∀ y ∈ ys, y.globsBelow k :=
       (DW.inScope.2 C hC).2 (.recur p Δ ys hh) (by rw [hP]; simp)
     have hget : C.fields[P.length]? = some (.recur p Δ ys hh) := by
       rw [hP, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]; simp
     have hj : P.length < C.fields.length := by rw [hP]; simp
     refine ⟨?_, ?_⟩
-    · rw [List.reverse_append, interp_fieldTy_unused (DW.unused C hC) hj hget hd] at hx
+    · rw [interp_fieldTy_unused (DW.unused C hC) hj hget hd] at hx
       simp only [Field.ty] at hx
       rw [mem_El_pis (Or.inr (Nat.pos_iff_ne_zero.1 DW.level_pos)), semTele_decl hbelow hsc.1] at hx
       refine Fun.mono_fit (fun bs y hbs hy => ?_) hx
@@ -937,8 +950,8 @@ theorem ctorFacts (BW : BlockWith (Valid H Sk) sk k B) {i : Nat} (hi : B[i]? = s
   have hal : a.length = d.uniform := by
     rw [ha.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
   have ha' := (params_congr hbelow DW).1 ha
-  have hfs' : ArgsOk H S (a ++ []) fs (fieldsTele k d ([] : List Field).length C.fields) := by
-    simpa [Ctor.tele] using hfs
+  have hfs' : TeleFit H S (([] : List ZFSet.{u}).reverse ++ a.reverse) (fieldsTele k d ([] : List Field).length C.fields) fs := by
+    simpa [Ctor.tele] using hfs.teleFit
   have plain := fieldsFit hbelow DW hC hal (R := fun _ _ => True) (Rest := []) (P := []) (done := [])
     (by simp) rfl hfs' (fun _ _ _ _ _ _ _ _ _ _ => trivial)
   have w := walk (fun d' hd' => BW.uniform_eq hd hd') (C := C) (P := []) (done := []) (R := fun _ _ => True)
@@ -956,6 +969,35 @@ theorem ctorFacts (BW : BlockWith (Valid H Sk) sk k B) {i : Nat} (hi : B[i]? = s
   · have hres := DW.result C hC _ w.1
     rw [paramVars_interp (H := H) (S := Sk) (by simp [zeroRec_length, plain.length]) hal] at hres
     simpa using hres
+
+omit hglob in
+/-- Fields fitting a constructor's telescope fit its fields in sets, with `R`
+holding of each recursive field's value that is in its target's type at
+fitting indices. -/
+theorem fieldsOk_of_fit (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors)
+    {a fs : List ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform))
+    (hfs : TeleFit H S a.reverse (C.tele k d) fs) {R : List ZFSet.{u} → ZFSet.{u} → Prop}
+    (hR : ∀ p dp ys y, B[p]? = some dp → ArgsOk H Sk a ys dp.indices →
+      y ∈ₛ El (mset H S k p a dp.key ys) → R (nat p :: ys) y) :
+    FieldsOk a R (C.fields.map (sField H Sk)) [] fs := by
+  have DW := BW.decls d hd
+  have hal : a.length = d.uniform := by
+    rw [ha.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
+  have hfs' : TeleFit H S (([] : List ZFSet.{u}).reverse ++ a.reverse)
+      (fieldsTele k d ([] : List Field).length C.fields) fs := by
+    simpa [Ctor.tele] using hfs
+  have plain := fieldsFit hbelow DW hC hal (R := fun _ _ => True) (Rest := []) (P := []) (done := [])
+    (by simp) rfl hfs' (fun _ _ _ _ _ _ _ _ _ _ => trivial)
+  have w := walk (fun d' hd' => BW.uniform_eq hd hd') (C := C) (P := []) (done := []) (R := fun _ _ => True)
+    (Rest := []) (DW.fields C hC) (by simp) rfl (by simpa [zeroRec_nil] using envOk_params ha) hal
+    (by simpa [zeroRec_nil] using plain)
+  have := fieldsFit hbelow DW hC hal (R := R) (Rest := []) (P := []) (done := []) (by simp) rfl hfs'
+    (fun i' p Δ ys hh bs x hi' hbs hx => by
+      obtain ⟨dp, hp, hfit⟩ := w.2 i' p Δ ys hh hi'
+      obtain ⟨dp', hp', rfl⟩ := (DW.fields C hC).head_key p Δ ys hh (List.mem_of_getElem? hi')
+      rw [hp] at hp'; cases hp'
+      exact hR p dp _ x hp (hfit bs hbs) hx)
+  simpa [zeroRec_nil] using this
 
 omit hglob hbelow in
 /-- Every field that fits lies in the largest universe. -/
@@ -1016,8 +1058,9 @@ theorem prefixFacts (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {C : Cto
   have hal : a.length = d.uniform := by
     rw [ha.length, List.length_take]; exact Nat.min_eq_left DW.uniform_le
   have ha' := (params_congr hbelow DW).1 ha
-  have hbs' : ArgsOk H S (a ++ []) bs (fieldsTele k d ([] : List Field).length (C.fields.take j)) := by
-    rw [Ctor.tele, fieldsTele_take] at hbs; simpa using hbs
+  have hbs' : TeleFit H S (([] : List ZFSet.{u}).reverse ++ a.reverse)
+      (fieldsTele k d ([] : List Field).length (C.fields.take j)) bs := by
+    rw [Ctor.tele, fieldsTele_take] at hbs; simpa using hbs.teleFit
   have hsplit : C.fields = [] ++ C.fields.take j ++ C.fields.drop j := by simp
   have plain := fieldsFit hbelow DW hC hal (R := fun _ _ => True) (Rest := C.fields.drop j) (P := [])
     (done := []) hsplit rfl hbs' (fun _ _ _ _ _ _ _ _ _ _ => trivial)
