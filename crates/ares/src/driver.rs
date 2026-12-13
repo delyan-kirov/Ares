@@ -1882,18 +1882,46 @@ pub fn install_eval_host(root_dir: PathBuf) {
     interpreter::machine::set_meta_eval(Some(Box::new(move |src| eval_fragment(src, &root_dir))));
 }
 
+/// Run `compile`, a command's compile, on a thread whose reserved stack fits
+/// any program, which costs memory only as far as it is used. The checkers
+/// and the kernel's re-check recurse on a term's depth, and a long sequence
+/// (a generated test runner's) is deep enough to overflow the main thread's
+/// stack in a debug build.
+fn on_compile_stack<T: Send>(compile: impl FnOnce() -> T + Send) -> T {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        const COMPILE_STACK: usize = 1 << 30;
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("compile".into())
+                .stack_size(COMPILE_STACK)
+                .spawn_scoped(scope, compile)
+                .expect("spawn the compile thread")
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    compile()
+}
+
+/// `ares run`. The program is compiled on its own thread
+/// ([`on_compile_stack`]) and runs on this one, which a program that opens
+/// windows needs on some platforms.
 pub fn cmd_run(path: &str, prog_args: &[String]) -> ExitCode {
     start_progress(3);
-    // `lower_all` has already expanded every `$ !` (compile-time execution and
-    // code injection); the lowered program is `!`-free.
-    let (lowered, loaded, _plan) = match lower_all(path, true) {
-        Ok(x) => x,
+    let compiled = on_compile_stack(|| {
+        // `lower_all` has already expanded every `$ !` (compile-time execution
+        // and code injection); the lowered program is `!`-free.
+        let (lowered, loaded, _plan) = lower_all(path, true)?;
+        let ir = frontend::ir::lower_modules(&lowered);
+        kernel_step(path, &loaded)?;
+        Ok(ir)
+    });
+    let ir = match compiled {
+        Ok(ir) => ir,
         Err(code) => return code,
     };
-    let ir = frontend::ir::lower_modules(&lowered);
-    if let Err(code) = kernel_step(path, &loaded) {
-        return code;
-    }
     install_eval_host(
         Path::new(path).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")),
     );
@@ -1914,6 +1942,10 @@ pub fn cmd_run(path: &str, prog_args: &[String]) -> ExitCode {
 /// Lower, then emit a standalone C program for the module to stdout, compiled
 /// for `target` (default: the host).
 pub fn cmd_emit_c(path: &str, target: utilities::Target) -> ExitCode {
+    on_compile_stack(|| emit_c(path, target))
+}
+
+fn emit_c(path: &str, target: utilities::Target) -> ExitCode {
     start_progress(2);
     interpreter::machine::set_reflected_target(Some(target));
     let (lowered, _loaded, _plan) = match lower_all(path, true) {
@@ -1938,7 +1970,11 @@ pub fn cmd_emit_c(path: &str, target: utilities::Target) -> ExitCode {
 /// `libc` is the `--libc=` choice; `None` takes the target's default, which on
 /// Linux is musl when a sysroot ships with this compiler and nothing shared is
 /// linked.
-pub fn cmd_build(
+pub fn cmd_build(path: &str, target: utilities::Target, libc: Option<utilities::Libc>) -> ExitCode {
+    on_compile_stack(|| build(path, target, libc))
+}
+
+fn build(
     path: &str,
     target: utilities::Target,
     libc: Option<utilities::Libc>,
@@ -2218,6 +2254,10 @@ fn libares_dir() -> Option<PathBuf> {
 /// The standard library is skipped unless asked for by name, since a program's own
 /// modules are the interesting ones.
 pub fn cmd_expand(path: &str, only: Option<&str>) -> ExitCode {
+    on_compile_stack(|| expand(path, only))
+}
+
+fn expand(path: &str, only: Option<&str>) -> ExitCode {
     start_progress(1);
     let (_lowered, loaded, _plan) = match lower_all(path, false) {
         Ok(x) => x,
@@ -2305,6 +2345,10 @@ pub struct CheckReport {
 }
 
 pub fn cmd_check(path: &str, print: CheckReport) -> ExitCode {
+    on_compile_stack(|| check(path, print))
+}
+
+fn check(path: &str, print: CheckReport) -> ExitCode {
     if kernel_checked(Path::new(path)) {
         return cmd_check_kernel(path);
     }

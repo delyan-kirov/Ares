@@ -513,9 +513,9 @@ fn check_prints_the_axioms_each_definition_rests_on() {
 }
 
 /// A copy of the corpus in a directory of its own, laid out as the
-/// repository is: `examples/`, `library/`, and a program
-/// `tests/ROOT.ares` that imports every example and does nothing, so
-/// `ares run tests/ROOT.ares` there re-checks the whole corpus.
+/// repository is: `examples/`, `library/`, the corpus runner
+/// `tests/MAIN.ares`, and a program `tests/ROOT.ares` that imports every
+/// example and does nothing, so its run is all compile.
 fn corpus_copy(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ares-kernel-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -534,13 +534,16 @@ fn corpus_copy(tag: &str) -> PathBuf {
     src.push_str("\n$ @main : @Vec @Str -> <@IO> @Int = \\_ => 0\n");
     std::fs::create_dir_all(dir.join("tests")).expect("a directory");
     std::fs::write(dir.join("tests/ROOT.ares"), src).expect("the root");
+    for file in ["MAIN.ares", "EXCEPTIONS.ares"] {
+        std::fs::copy(root().join("tests").join(file), dir.join("tests").join(file)).expect("a copy");
+    }
     dir
 }
 
-/// `ares run tests/ROOT.ares` in `dir`: the corpus with every module
+/// `ares run tests/MAIN.ares` in `dir`: the corpus runner, every module
 /// re-checked by the kernel. Fails on a rejection.
 fn run_corpus(dir: &Path) {
-    let out = Command::new(env!("CARGO_BIN_EXE_ares")).args(["run", "tests/ROOT.ares"]).current_dir(dir).output().expect("ares runs");
+    let out = Command::new(env!("CARGO_BIN_EXE_ares")).args(["run", "tests/MAIN.ares"]).current_dir(dir).output().expect("ares runs");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(!text.contains("compiler bug (#634)"), "{text}");
     assert!(out.status.success(), "{text}");
@@ -572,7 +575,7 @@ fn run_rechecks_every_module_once_and_trusts_the_unchanged() {
     let dir = corpus_copy("run");
     run_corpus(&dir);
     let cold = verdicts(&dir);
-    for module in ["ROOT", "CORE", "ARESxVEC", "INDEXED_FAMILIES", "EFFECTS", "UNIVERSE_LEVELS"] {
+    for module in ["MAIN", "CORE", "ARESxVEC", "INDEXED_FAMILIES", "EFFECTS", "UNIVERSE_LEVELS"] {
         assert!(cold.contains_key(module), "no verdict for `{module}`: {:?}", cold.keys());
     }
     let examples: Vec<PathBuf> = std::fs::read_dir(dir.join("examples"))
@@ -593,7 +596,7 @@ fn run_rechecks_every_module_once_and_trusts_the_unchanged() {
     for m in library {
         assert_eq!(cold[m], warm[m], "library module `{m}` was checked again");
     }
-    for m in ["ROOT", "INDEXED_FAMILIES", "EFFECTS", "UNIVERSE_LEVELS"] {
+    for m in ["MAIN", "INDEXED_FAMILIES", "EFFECTS", "UNIVERSE_LEVELS"] {
         assert_ne!(cold[m].0, warm[m].0, "`{m}` changed and kept its key");
     }
     let _ = std::fs::remove_dir_all(&dir);
