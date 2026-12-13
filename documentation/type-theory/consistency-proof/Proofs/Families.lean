@@ -421,6 +421,36 @@ theorem FieldsOk.and {R R' : List ZFSet.{u} → ZFSet.{u} → Prop} :
   | .plain _ _ :: _, _, _ :: _, ⟨hx, hs⟩, ⟨_, hs'⟩ => ⟨hx, FieldsOk.and hs hs'⟩
   | .recur _ _ _ :: _, _, _ :: _, ⟨hx, hs⟩, ⟨hx', hs'⟩ => ⟨hx.and hx', FieldsOk.and hs hs'⟩
 
+/-- A field's value, and each value of a branching field at binders that
+fit, is built into a set the fields are built into. -/
+theorem Fun.below {L : List ZFSet.{u} → ZFSet.{u} → Prop} {w : ZFSet.{u}} :
+    {Δ : List (List ZFSet.{u} → ZFSet.{u})} → {E : List ZFSet.{u}} → {x : ZFSet.{u}} →
+    Below x w → Fun Δ E L x → Fun Δ E (fun E y => L E y ∧ Below y w) x
+  | [], _, _, hw, hx => ⟨hx, hw⟩
+  | A :: _, E, x, hw, ⟨e, hx⟩ => ⟨e, fun b hb => by
+    have hpair : pair b (app x b) ∈ₛ x := by
+      rw [e]; exact mem_lam.2 ⟨b, hb, by rw [← e]⟩
+    have h1 : Below (app x b) x :=
+      (below_of_mem (mem_upair.2 (Or.inr rfl))).mem (mem_upair.2 (Or.inr rfl)) |>.mem hpair
+    exact Fun.below (h1.trans hw) (hx b hb)⟩
+
+theorem FieldsOk.below {R : List ZFSet.{u} → ZFSet.{u} → Prop} {w : ZFSet.{u}} :
+    {Fs : List SField.{u}} → {pre fs : List ZFSet.{u}} → FieldsOk a R Fs pre fs →
+    (∀ x ∈ fs, Below x w) → FieldsOk a (fun ys y => R ys y ∧ Below y w) Fs pre fs
+  | [], _, [], _, _ => trivial
+  | .plain _ _ :: _, _, _ :: _, ⟨hx, hs⟩, hw =>
+    ⟨hx, FieldsOk.below hs fun y hy => hw y (List.mem_cons_of_mem _ hy)⟩
+  | .recur _ _ _ :: _, _, x :: _, ⟨hx, hs⟩, hw =>
+    ⟨Fun.below (hw x List.mem_cons_self) hx, FieldsOk.below hs fun y hy => hw y (List.mem_cons_of_mem _ hy)⟩
+
+theorem below_tuple {x : ZFSet.{u}} : {xs : List ZFSet.{u}} → x ∈ xs → Below x (tuple xs)
+  | y :: _, h => by
+    rcases List.mem_cons.1 h with e | h
+    · subst e
+      exact (below_of_mem (mem_singleton.2 rfl)).mem (mem_upair.2 (Or.inl rfl))
+    · exact (below_tuple h).trans
+        ((below_of_mem (mem_upair.2 (Or.inr rfl))).mem (mem_upair.2 (Or.inr rfl)))
+
 theorem FieldsOk.length {R : List ZFSet.{u} → ZFSet.{u} → Prop} :
     {Fs : List SField.{u}} → {pre fs : List ZFSet.{u}} → FieldsOk a R Fs pre fs → fs.length = Fs.length
   | [], _, [], _ => rfl
@@ -461,6 +491,10 @@ theorem val_inj {c c' : Nat} {fs fs' : List ZFSet.{u}} (h : val c fs = val c' fs
     c = c' ∧ fs = fs' :=
   let ⟨e₁, e₂⟩ := pair_inj h
   ⟨nat_inj e₁, tuple_inj e₂⟩
+
+/-- A value's fields are built into it. -/
+theorem below_val {x : ZFSet.{u}} {c : Nat} {fs : List ZFSet.{u}} (h : x ∈ fs) : Below x (val c fs) :=
+  (below_tuple h).trans ((below_of_mem (mem_upair.2 (Or.inr rfl))).mem (mem_upair.2 (Or.inr rfl)))
 
 variable (a)
 
