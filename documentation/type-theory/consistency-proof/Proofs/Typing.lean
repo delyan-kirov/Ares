@@ -302,6 +302,23 @@ inductive Deriv (N : Nat) (sig : Sig) : Jdg → Prop where
           (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor k i c)) (ps ++ fs)])) irr
           (apps (Ms.getD (B.offset i + c) irr) (fs ++ Decl.ihArgs k ms ps Ps Ms fs C.fields 0)))
         (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor k i c)) (ps ++ fs)])))
+  -- Rule [Data-Nested]: iota at a nested member `I Ds` is at `I`'s
+  -- constructor, at the arguments `Ds`, with the member's method
+  | iotaNest {Γ ps Ps Ms xs fs} {k i c : Nat} {ms : List Nat} {B : Block} {d : Decl} {M : Nest} {C : Ctor} :
+      sig[k]? = some B → B[i]? = some d → d.nest = some M → d.ctors[c]? = some C →
+      ps.length = d.uniform → Ps.length = B.length → Ms.length = B.ctors.length → ms.length = B.length →
+      Deriv N sig (args Γ ps fs (C.tele k d)) →
+      Deriv N sig (args Γ [] (ps ++ Ps ++ Ms ++ xs ++
+          [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)])
+        (B.elimTele k i d ms)) →
+      Deriv N sig (conv Γ
+        (apps (glob (.elim k i ms)) (ps ++ Ps ++ Ms ++ xs ++
+          [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)]))
+        (Tm.cast (apps (Ps.getD i irr) (C.result.map (substL (ps ++ fs)) ++
+            [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)]))
+          (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)])) irr
+          (apps (Ms.getD (B.offset i + c) irr) (fs ++ Decl.ihArgs k ms ps Ps Ms fs C.fields 0)))
+        (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)])))
   -- Rule [Eq-Ctor]: different constructors
   | eqCtorNeq {Γ ps fs ps' fs' as} {k i c c' : Nat} {B : Block} {d : Decl} {C C' : Ctor} :
       sig[k]? = some B → B[i]? = some d → c ≠ c' →
@@ -359,10 +376,11 @@ inductive Deriv (N : Nat) (sig : Sig) : Jdg → Prop where
   -- are its only use
   -- Rule [Data-Eq-Projection]: `D as ~ D as'` makes field `j`'s types equal,
   -- after the fields before it, cast (which must fit at `as'`, for the
-  -- statement to be well typed)
+  -- statement to be well typed). Not for a field of a nested occurrence's
+  -- type, whose code the label cannot record (Rule [Data-Nested])
   | dataProj {Γ as as' e bs} {k i c j : Nat} {B : Block} {d : Decl} {C : Ctor} {F : Field} :
       sig[k]? = some B → B[i]? = some d → d.ctors[c]? = some C →
-      C.fields[j]? = some F →
+      C.fields[j]? = some F → F.nested = false →
       Deriv N sig (args Γ [] as d.params) → Deriv N sig (args Γ [] as' d.params) →
       Deriv N sig (ty Γ e (eq (d.level + 1) (sort d.level) (apps (glob (.data k i)) as)
         (apps (glob (.data k i)) as'))) →
@@ -436,7 +454,7 @@ and the fields before them. -/
 def FieldsTyped (J : Jdg → Prop) (B : Block) (d : Decl) : List Tm → Nat → List Field → Prop
   | _, _, [] => True
   | Γ, j, .plain A l :: Fs => J (.ty Γ A (.sort l)) ∧ l ≤ d.level ∧ FieldsTyped J B d (A :: Γ) (j + 1) Fs
-  | Γ, j, .recur p Δ ys :: Fs => (∃ dp, B[p]? = some dp ∧ BranchTyped J dp Γ j Δ ys) ∧
+  | Γ, j, .recur p Δ ys hd :: Fs => (∃ dp, B[p]? = some dp ∧ hd = dp.key ∧ BranchTyped J dp Γ j Δ ys) ∧
       FieldsTyped J B d (.top :: Γ) (j + 1) Fs
 
 /-- The parameters' context. -/
@@ -457,20 +475,52 @@ structure DeclWith (J : Jdg → Prop) (k : Nat) (B : Block) (d : Decl) : Prop wh
   unused : ∀ C ∈ d.ctors, C.recursiveUnused
   inScope : d.scoped k
 
+-- Rule [Data-Nested]: a nested occurrence `I Ds` is a member whose
+-- constructors are `I`'s at `Ds`, `I` a declared type without indices, at the
+-- block's universe
+/-- Member `d` of block `B`, declaration `k` after the signature `sig`, is
+the nested occurrence `N`: member `dI` of declaration `BI`, at its
+arguments. The arguments are typed where each member of the block they
+mention (`ats`, declared and without indices) is a variable of the block's
+universe, bound after the uniform parameters, as the kernel checks a constructor's fields with the block's types
+assumed. Each constructor's fields are `I`'s with the arguments for its
+parameters. -/
+structure NestWith (J : Jdg → Prop) (sig : Sig) (k : Nat) (B : Block) (d : Decl) (N : Nest)
+    (BI : Block) (dI : Decl) : Prop where
+  data_lt : N.data < k
+  target : sig[N.data]? = some BI
+  member : BI[N.member]? = some dI
+  declared : dI.nest = none
+  no_indices : dI.uniform = dI.params.length
+  results : ∀ C ∈ dI.ctors, C.result = []
+  own_indices : d.uniform = d.params.length
+  level : dI.level = d.level
+  args : ∃ (ats : List Nat) (Ds : List Tm),
+    (∀ p ∈ ats, ∃ dp, B[p]? = some dp ∧ dp.nest = none ∧ dp.uniform = dp.params.length) ∧
+    N.args = Ds.map (subst (atomSub k d.uniform ats)) ∧ (∀ D ∈ Ds, D.globsBelow k) ∧
+    J (.args ((ats.map fun _ => sort d.level) ++ d.paramCtx) [] Ds dI.params)
+  ctors_length : d.ctors.length = dI.ctors.length
+  ctors : ∀ (c : Nat) (C C' : Ctor), dI.ctors[c]? = some C → d.ctors[c]? = some C' →
+    C'.result = [] ∧ C'.fields.length = C.fields.length ∧
+    ∀ (j : Nat) (F F' : Field), C.fields[j]? = some F → C'.fields[j]? = some F' →
+      F'.ty k d.uniform d.level j = substLUnder j N.args (F.ty N.data dI.uniform dI.level j)
+
 -- Rule [Data-Mutual]: the members share their uniform parameters and universe
-/-- Block `B` is well formed as declaration number `k`. -/
-structure BlockWith (J : Jdg → Prop) (k : Nat) (B : Block) : Prop where
+/-- Block `B` is well formed as declaration number `k`, after the signature
+`sig`. -/
+structure BlockWith (J : Jdg → Prop) (sig : Sig) (k : Nat) (B : Block) : Prop where
   shared : ∀ d ∈ B, ∀ d' ∈ B, d.uniform = d'.uniform ∧ d.level = d'.level ∧
     d.params.take d.uniform = d'.params.take d'.uniform
   decls : ∀ d ∈ B, DeclWith J k B d
+  nested : ∀ d ∈ B, ∀ N, d.nest = some N → ∃ BI dI, NestWith J sig k B d N BI dI
 
-theorem BlockWith.uniform_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+theorem BlockWith.uniform_eq {J : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (BW : BlockWith J sig k B) {d d' : Decl}
     (hd : d ∈ B) (hd' : d' ∈ B) : d'.uniform = d.uniform := (BW.shared d' hd' d hd).1
 
-theorem BlockWith.level_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+theorem BlockWith.level_eq {J : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (BW : BlockWith J sig k B) {d d' : Decl}
     (hd : d ∈ B) (hd' : d' ∈ B) : d'.level = d.level := (BW.shared d' hd' d hd).2.1
 
-theorem BlockWith.params_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+theorem BlockWith.params_eq {J : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (BW : BlockWith J sig k B) {d d' : Decl}
     (hd : d ∈ B) (hd' : d' ∈ B) : d'.params.take d'.uniform = d.params.take d.uniform :=
   (BW.shared d' hd' d hd).2.2
 
@@ -486,9 +536,23 @@ theorem FieldsTyped.append {J : Jdg → Prop} {B : Block} {d : Decl} :
   | _, _, .plain _ _ :: _, _, ⟨t, hl, h⟩ =>
     let ih := FieldsTyped.append h
     ⟨⟨t, hl, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
-  | _, _, .recur _ _ _ :: _, _, ⟨t, h⟩ =>
+  | _, _, .recur _ _ _ _ :: _, _, ⟨t, h⟩ =>
     let ih := FieldsTyped.append h
     ⟨⟨t, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
+
+/-- A recursive field carries its target's key. -/
+theorem FieldsTyped.head_key {J : Jdg → Prop} {B : Block} {d : Decl} :
+    {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J B d Γ i Fs →
+    ∀ p Δ ys hh, Field.recur p Δ ys hh ∈ Fs → ∃ dp, B[p]? = some dp ∧ hh = dp.key
+  | _, _, [], _, _, _, _, _, h => absurd h List.not_mem_nil
+  | _, _, .plain _ _ :: _, ⟨_, _, ts⟩, p, Δ, ys, hh, h => by
+    rcases List.mem_cons.1 h with e | h
+    · cases e
+    · exact ts.head_key p Δ ys hh h
+  | _, _, .recur _ _ _ _ :: _, ⟨⟨dp, hp, h0, _⟩, ts⟩, p, Δ, ys, hh, h => by
+    rcases List.mem_cons.1 h with e | h
+    · cases e; exact ⟨dp, hp, h0⟩
+    · exact ts.head_key p Δ ys hh h
 
 theorem BranchTyped.map {J J' : Jdg → Prop} {d : Decl} (h : ∀ j, J j → J' j) :
     {Γ : List Tm} → {i : Nat} → {Δ : List (Tm × Nat)} → {ys : List Tm} →
@@ -500,19 +564,25 @@ theorem FieldsTyped.map {J J' : Jdg → Prop} {B : Block} {d : Decl} (h : ∀ j,
     {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J B d Γ i Fs → FieldsTyped J' B d Γ i Fs
   | _, _, [], t => t
   | _, _, .plain _ _ :: _, ⟨t, hl, ts⟩ => ⟨h _ t, hl, FieldsTyped.map h ts⟩
-  | _, _, .recur _ _ _ :: _, ⟨⟨dp, hp, t⟩, ts⟩ => ⟨⟨dp, hp, t.map h⟩, FieldsTyped.map h ts⟩
+  | _, _, .recur _ _ _ _ :: _, ⟨⟨dp, hp, hh, t⟩, ts⟩ => ⟨⟨dp, hp, hh, t.map h⟩, FieldsTyped.map h ts⟩
 
 theorem DeclWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} {d : Decl} (h : ∀ j, J j → J' j)
     (w : DeclWith J k B d) : DeclWith J' k B d :=
   ⟨w.level_pos, w.uniform_le, w.params.map h, fun C hC => (w.fields C hC).map h,
    fun C hC => h _ (w.result C hC), w.unused, w.inScope⟩
 
-theorem BlockWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} (h : ∀ j, J j → J' j)
-    (w : BlockWith J k B) : BlockWith J' k B :=
-  ⟨w.shared, fun d hd => (w.decls d hd).map h⟩
+theorem NestWith.map {J J' : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} {d : Decl} {N : Nest}
+    {BI : Block} {dI : Decl} (h : ∀ j, J j → J' j) (w : NestWith J sig k B d N BI dI) :
+    NestWith J' sig k B d N BI dI :=
+  { w with args := let ⟨ats, Ds, h1, h2, h3, h4⟩ := w.args; ⟨ats, Ds, h1, h2, h3, h _ h4⟩ }
+
+theorem BlockWith.map {J J' : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (h : ∀ j, J j → J' j)
+    (w : BlockWith J sig k B) : BlockWith J' sig k B :=
+  ⟨w.shared, fun d hd => (w.decls d hd).map h,
+    fun d hd N hN => let ⟨BI, dI, hw⟩ := w.nested d hd N hN; ⟨BI, dI, hw.map h⟩⟩
 
 /-- Block `B` is well formed as the next declaration after `sig`. -/
-abbrev BlockOk (N : Nat) (sig : Sig) (B : Block) : Prop := BlockWith (Deriv N sig) sig.length B
+abbrev BlockOk (N : Nat) (sig : Sig) (B : Block) : Prop := BlockWith (Deriv N sig) sig sig.length B
 
 /-- Every declaration is well formed after the ones before it. -/
 inductive SigOk (N : Nat) : Sig → Prop where

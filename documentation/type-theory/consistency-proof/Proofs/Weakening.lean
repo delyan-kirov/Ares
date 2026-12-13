@@ -224,16 +224,25 @@ theorem teleMapG_liftTele (o : Nat) : (j : Nat) → (Δ : List (Tm × Nat)) →
   | j, (A, l) :: Δ => by
     simp only [Decl.liftTele, teleMapG_cons, mapG_lift, teleMapG_liftTele o (j + 1) Δ]
 
+/-- A nested occurrence's key with every global renumbered. -/
+def keyMapG : Option (Nat × Nat × List Tm) → Option (Nat × Nat × List Tm)
+  | none => none
+  | some (kI, iI, Ds) => some (ι kI, iI, Ds.map (Tm.mapG ι))
+
 /-- A field with every global renumbered. -/
 def Field.mapG : Field → Field
   | .plain A l => .plain (A.mapG ι) l
-  | .recur p Δ ys => .recur p (teleMapG ι Δ) (ys.map (Tm.mapG ι))
+  | .recur p Δ ys hh => .recur p (teleMapG ι Δ) (ys.map (Tm.mapG ι)) (keyMapG ι hh)
+
+/-- A nested occurrence with every global renumbered. -/
+def Nest.mapG (N : Nest) : Nest := ⟨ι N.data, N.member, N.args.map (Tm.mapG ι)⟩
 
 /-- A constructor with every global renumbered. -/
 def Ctor.mapG (C : Ctor) : Ctor := ⟨C.fields.map (Field.mapG ι), C.result.map (Tm.mapG ι)⟩
 
 /-- A member with every global renumbered. -/
-def Decl.mapG (d : Decl) : Decl := ⟨teleMapG ι d.params, d.uniform, d.level, d.ctors.map (Ctor.mapG ι)⟩
+def Decl.mapG (d : Decl) : Decl :=
+  ⟨teleMapG ι d.params, d.uniform, d.level, d.ctors.map (Ctor.mapG ι), d.nest.map (Nest.mapG ι)⟩
 
 /-- A block with every global renumbered. -/
 def Block.mapG (B : Block) : Block := B.map (Decl.mapG ι)
@@ -242,6 +251,28 @@ def Block.mapG (B : Block) : Block := B.map (Decl.mapG ι)
 @[simp] theorem decl_mapG_uniform (d : Decl) : (d.mapG ι).uniform = d.uniform := rfl
 @[simp] theorem decl_mapG_level (d : Decl) : (d.mapG ι).level = d.level := rfl
 @[simp] theorem decl_mapG_ctors (d : Decl) : (d.mapG ι).ctors = d.ctors.map (Ctor.mapG ι) := rfl
+@[simp] theorem decl_mapG_nest (d : Decl) : (d.mapG ι).nest = d.nest.map (Nest.mapG ι) := rfl
+
+theorem decl_mapG_key (d : Decl) : (d.mapG ι).key = keyMapG ι d.key := by
+  cases h : d.nest <;> simp [Decl.key, h, keyMapG, Nest.mapG]
+
+theorem recHead_mapG (k u i : Nat) (hh : Option (Nat × Nat × List Tm)) (n : Nat) (ys : List Tm) :
+    (recHead k u i hh n ys).mapG ι = recHead (ι k) u i (keyMapG ι hh) n (ys.map (Tm.mapG ι)) := by
+  cases hh with
+  | none => simp [recHead, keyMapG, mapG_apps, paramVars_mapG, Tm.mapG, Glob.map]
+  | some key =>
+    obtain ⟨kI, iI, Ds⟩ := key
+    simp [recHead, keyMapG, mapG_apps, Tm.mapG, Glob.map, Function.comp_def, mapG_lift]
+
+theorem former_mapG (k j n : Nat) (d : Decl) (ys : List Tm) :
+    (d.former k j n ys).mapG ι = (d.mapG ι).former (ι k) j n (ys.map (Tm.mapG ι)) := by
+  simp only [Decl.former, recHead_mapG, decl_mapG_key, decl_mapG_uniform]
+
+theorem ctorApp_mapG (k j c n : Nat) (d : Decl) (fs : List Tm) :
+    (d.ctorApp k j c n fs).mapG ι = (d.mapG ι).ctorApp (ι k) j c n (fs.map (Tm.mapG ι)) := by
+  unfold Decl.ctorApp
+  cases h : d.nest <;>
+    simp [h, mapG_apps, paramVars_mapG, Tm.mapG, Glob.map, Nest.mapG, Function.comp_def, mapG_lift]
 @[simp] theorem ctor_mapG_fields (C : Ctor) : (C.mapG ι).fields = C.fields.map (Field.mapG ι) := rfl
 @[simp] theorem ctor_mapG_result (C : Ctor) : (C.mapG ι).result = C.result.map (Tm.mapG ι) := rfl
 @[simp] theorem block_mapG_length (B : Block) : (Block.mapG ι B).length = B.length := List.length_map ..
@@ -280,18 +311,18 @@ theorem block_offset_mapG : (B : Block) → (i : Nat) → (Block.mapG ι B).offs
 
 theorem field_level_mapG (lv : Nat) : (F : Field) → (F.mapG ι).level lv = F.level lv
   | .plain _ _ => rfl
-  | .recur _ Δ _ => pisSort_teleMapG ι lv Δ
+  | .recur _ Δ _ _ => pisSort_teleMapG ι lv Δ
 
 theorem field_isRec_mapG : (F : Field) → (F.mapG ι).isRec = F.isRec
   | .plain _ _ => rfl
-  | .recur _ _ _ => rfl
+  | .recur _ _ _ _ => rfl
 
 theorem field_ty_mapG (k u lv j : Nat) : (F : Field) →
     (F.ty k u lv j).mapG ι = (F.mapG ι).ty (ι k) u lv j
   | .plain _ _ => rfl
-  | .recur p Δ ys => by
-    simp only [Field.ty, Field.mapG, mapG_pis, mapG_apps, List.map_append, paramVars_mapG, teleMapG_length]
-    rfl
+  | .recur p Δ ys hh => by
+    simp only [Field.ty, Field.mapG, mapG_pis, teleMapG_length]
+    rw [recHead_mapG]
 
 theorem fieldsTele_mapG (k : Nat) (d : Decl) : (j : Nat) → (Fs : List Field) →
     teleMapG ι (fieldsTele k d j Fs) = fieldsTele (ι k) (d.mapG ι) j (Fs.map (Field.mapG ι))
@@ -313,9 +344,8 @@ theorem ctors_get_mapG {d : Decl} {c : Nat} {C : Ctor} (h : d.ctors[c]? = some C
 
 theorem motive_mapG (k j m : Nat) (d : Decl) :
     (Decl.motive k d j m).mapG ι = Decl.motive (ι k) (d.mapG ι) j m := by
-  simp only [Decl.motive, mapG_pis, mapG, mapG_apps, List.map_append, paramVars_mapG, decl_mapG_indices,
-    teleMapG_length, decl_mapG_uniform, decl_mapG_level, teleMapG_liftTele]
-  rfl
+  simp only [Decl.motive, mapG_pis, mapG, former_mapG, paramVars_mapG, decl_mapG_indices,
+    teleMapG_length, decl_mapG_level, teleMapG_liftTele]
 
 theorem motiveSort_mapG (m : Nat) (d : Decl) : Decl.motiveSort (d.mapG ι) m = Decl.motiveSort d m := by
   simp [Decl.motiveSort]
@@ -326,7 +356,7 @@ theorem ihTele_mapG (ms : List Nat) (o nf : Nat) : (Fs : List Field) → (f h : 
   | .plain _ _ :: Fs, f, h => by
     simp only [Decl.ihTele, List.map_cons, Field.mapG]
     exact ihTele_mapG ms o nf Fs (f + 1) h
-  | .recur p Δ ys :: Fs, f, h => by
+  | .recur p Δ ys _ :: Fs, f, h => by
     simp only [Decl.ihTele, List.map_cons, Field.mapG, teleMapG_cons, mapG_pis, mapG_apps, mapG,
       List.map_append, List.map_cons, List.map_nil, paramVars_mapG, teleMapG_renameTele,
       teleMapG_length, pisSort_teleMapG, ihTele_mapG ms o nf Fs (f + 1) (h + 1), List.map_map]
@@ -347,9 +377,9 @@ theorem method_mapG (k : Nat) (ms : List Nat) (o j c : Nat) (d : Decl) (C : Ctor
       ihTele_mapG, ctor_mapG_fields, List.length_map]
   have hres : (Decl.methodResult k d o j c C).mapG ι = Decl.methodResult (ι k) (d.mapG ι) o j c (C.mapG ι) := by
     simp only [Decl.methodResult, mapG_apps, mapG, List.map_append, List.map_cons, List.map_nil,
-      List.map_map, paramVars_mapG, recCount_mapG, ctor_mapG_fields, ctor_mapG_result, List.length_map,
-      decl_mapG_uniform]
-    simp [Function.comp_def, mapG_rename, Glob.map]
+      List.map_map, recCount_mapG, ctor_mapG_fields, ctor_mapG_result, List.length_map, ctorApp_mapG,
+      paramVars_mapG]
+    simp [Function.comp_def, mapG_rename]
   simp only [Decl.method, mapG_pis, htele, hres]
   rw [← htele, pisSort_teleMapG]
 
@@ -360,13 +390,18 @@ theorem elimTele_mapG (k i : Nat) (B : Block) (d : Decl) (ms : List Nat) :
     apply List.ext_getElem (by simp [teleMapG, Block.mapG])
     intro j h₁ h₂
     simp only [teleMapG, Block.mapG, List.getElem_map, List.getElem_mapIdx, motive_mapG, motiveSort_mapG]
-  have h1 : teleMapG ι (B.ctors.mapIdx fun q e => Decl.method k d ms (B.length + q) e.1 e.2.1 e.2.2) =
-      (Block.mapG ι B).ctors.mapIdx fun q e => Decl.method (ι k) (d.mapG ι) ms ((Block.mapG ι B).length + q)
-        e.1 e.2.1 e.2.2 := by
+  have h1 : teleMapG ι (B.ctors.mapIdx fun q e => Decl.method k (B[e.1]?.getD d) ms (B.length + q) e.1 e.2.1 e.2.2) =
+      (Block.mapG ι B).ctors.mapIdx fun q e => Decl.method (ι k) ((Block.mapG ι B)[e.1]?.getD (d.mapG ι)) ms
+        ((Block.mapG ι B).length + q) e.1 e.2.1 e.2.2 := by
     apply List.ext_getElem (by simp [teleMapG])
     intro q h₁ h₂
     simp only [teleMapG, List.getElem_map, List.getElem_mapIdx, block_ctors_mapG, block_mapG_length]
-    exact method_mapG ι k ms _ _ _ d _
+    have e : (Block.mapG ι B)[(B.ctors[q]'(by simpa [teleMapG] using h₁)).1]?.getD (d.mapG ι) =
+        (B[(B.ctors[q]'(by simpa [teleMapG] using h₁)).1]?.getD d).mapG ι := by
+      simp only [Block.mapG, List.getElem?_map]
+      cases B[(B.ctors[q]'(by simpa [teleMapG] using h₁)).1]? <;> rfl
+    rw [e]
+    exact method_mapG ι k ms _ _ _ _ _
   have h2 : teleMapG ι (d.indices.mapIdx fun ii A => (lift ii (B.length + B.ctors.length) A.1, A.2)) =
       (teleMapG ι d.indices).mapIdx fun ii A =>
         (lift ii ((Block.mapG ι B).length + (Block.mapG ι B).ctors.length) A.1, A.2) := by
@@ -374,10 +409,9 @@ theorem elimTele_mapG (k i : Nat) (B : Block) (d : Decl) (ms : List Nat) :
     intro ii h₁ h₂
     simp [teleMapG, List.getElem_mapIdx, mapG_lift]
   simp only [Block.elimTele, teleMapG_append, teleMapG_take, teleMapG_cons, teleMapG_nil,
-    mapG_apps, mapG, List.map_append, paramVars_mapG,
+    former_mapG, paramVars_mapG,
     decl_mapG_indices, teleMapG_length, decl_mapG_params, decl_mapG_uniform,
     decl_mapG_level, h0, h1, h2, block_mapG_length, block_ctors_mapG_length]
-  simp [Glob.map]
 
 theorem ihArgs_mapG (k : Nat) (ms : List Nat) (ps Ps Ms fs : List Tm) :
     (Fs : List Field) → (j : Nat) →
@@ -388,7 +422,7 @@ theorem ihArgs_mapG (k : Nat) (ms : List Nat) (ps Ps Ms fs : List Tm) :
   | .plain _ _ :: Fs, j => by
     simp only [Decl.ihArgs, List.map_cons, Field.mapG]
     exact ihArgs_mapG k ms ps Ps Ms fs Fs (j + 1)
-  | .recur p Δ ys :: Fs, j => by
+  | .recur p Δ ys _ :: Fs, j => by
     simp only [Decl.ihArgs, List.map_cons, Field.mapG, ihArgs_mapG k ms ps Ps Ms fs Fs (j + 1),
       teleMapG_eq_nil, teleMapG_length]
     congr 1
@@ -439,7 +473,7 @@ theorem fieldCtx_mapG : (Γ : List Tm) → (Fs : List Field) →
     (fieldCtx Γ Fs).map (Tm.mapG ι) = fieldCtx (Γ.map (Tm.mapG ι)) (Fs.map (Field.mapG ι))
   | _, [] => rfl
   | Γ, .plain A _ :: Fs => by simp only [fieldCtx, List.map_cons, Field.mapG]; exact fieldCtx_mapG (A :: Γ) Fs
-  | Γ, .recur _ _ _ :: Fs => by simp only [fieldCtx, List.map_cons, Field.mapG]; exact fieldCtx_mapG (.top :: Γ) Fs
+  | Γ, .recur _ _ _ _ :: Fs => by simp only [fieldCtx, List.map_cons, Field.mapG]; exact fieldCtx_mapG (.top :: Γ) Fs
 
 end Decls
 
@@ -630,6 +664,15 @@ theorem Deriv.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds ι
     have := Deriv.iota (he.get _ _ hk) (block_get_mapG ι hi) (ctors_get_mapG ι hc) (by simpa using hpl)
       (by simpa using hPl) (by simpa using hMl) (by simpa using hmsl) ihfs ihA
     simpa [List.map_map, Function.comp_def, mapG_substL, mapG_apps, ihArgs_mapG, block_offset_mapG] using this
+  | @iotaNest _ _ Ps Ms xs _ _ _ _ _ _ _ M _ hk hi hn hc hpl hPl hMl hmsl _ _ ihfs ihA =>
+    simp only [Jdg.mapG, mapG_apps, Tm.mapG, Glob.map, List.map_nil, List.map_append, List.map_cons,
+      elimTele_mapG, ctor_tele_mapG, getD_mapG, ihArgs_mapG, List.map_map] at *
+    have := Deriv.iotaNest (M := M.mapG ι) (Ps := Ps.map (Tm.mapG ι)) (Ms := Ms.map (Tm.mapG ι))
+      (xs := xs.map (Tm.mapG ι)) (he.get _ _ hk) (block_get_mapG ι hi) (by simp [hn])
+      (ctors_get_mapG ι hc) (by simpa using hpl) (by simpa using hPl) (by simpa using hMl) (by simpa using hmsl)
+      ihfs (by simpa [Nest.mapG, List.map_map, Function.comp_def, mapG_substL] using ihA)
+    simpa [List.map_map, Function.comp_def, mapG_substL, mapG_apps, ihArgs_mapG, block_offset_mapG,
+      Nest.mapG] using this
   | eqCtorNeq hk hi hne hc hc' _ _ _ _ ihps ihfs ihps' ihfs' =>
     simp only [Jdg.mapG, mapG_apps, Tm.mapG, Glob.map, List.map_nil, List.map_append, teleMapG_take,
       ctor_tele_mapG] at *
@@ -658,11 +701,12 @@ theorem Deriv.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds ι
       ctor_tele_mapG] at *
     have := Deriv.castCtor (he.get _ _ hk) (block_get_mapG ι hi) (ctors_get_mapG ι hc) ihps ihfs ihas' ihe
     simpa [List.map_map, Function.comp_def, mapG_substL, castFields_mapG, List.map_take] using this
-  | @dataProj _ _ _ _ _ _ _ _ _ _ _ _ F hk hi hc hF _ _ _ _ _ ihas ihas' ihe ihbs ihcbs =>
+  | @dataProj _ _ _ _ _ _ _ _ _ _ _ _ F hk hi hc hF hFn _ _ _ _ _ ihas ihas' ihe ihbs ihcbs =>
     simp only [Jdg.mapG, mapG_apps, Tm.mapG, Glob.map, List.map_nil, List.map_append, teleMapG_take,
       ctor_tele_mapG, castFields_mapG, List.map_take, mapG_substL, field_ty_mapG] at *
     have := Deriv.dataProj (he.get _ _ hk) (block_get_mapG ι hi) (ctors_get_mapG ι hc) (F := Field.mapG ι F)
-      (by simp [hF]) ihas ihas' ihe ihbs ihcbs
+      (by simp [hF]) (by rcases F with _ | ⟨_, _, _, _ | _⟩ <;> simp_all [Field.nested, Field.mapG, keyMapG])
+      ihas ihas' ihe ihbs ihcbs
     simpa [field_level_mapG, List.map_take] using this
   | quotBeta _ _ _ _ _ _ ihA ihR ihrefl ihf ihresp iha =>
     simp only [Jdg.mapG, Tm.mapG, Quot.relTy_mapG, Quot.reflTy_mapG, Quot.respTy_mapG, mapG_shift] at *
@@ -702,8 +746,8 @@ theorem FieldsTyped.mapG {B : Block} {d : Decl} : {Γ : List Tm} → {j : Nat} �
       FieldsTyped J' (Block.mapG ι B) (d.mapG ι) (Γ.map (Tm.mapG ι)) j (Fs.map (Field.mapG ι))
   | _, _, [], _ => trivial
   | _, _, .plain _ _ :: _, ⟨t, hl, ts⟩ => ⟨hJ _ t, hl, FieldsTyped.mapG ts⟩
-  | _, _, .recur _ _ _ :: _, ⟨⟨dp, hp, t⟩, ts⟩ =>
-    ⟨⟨dp.mapG ι, block_get_mapG ι hp, t.mapG hJ⟩, FieldsTyped.mapG ts⟩
+  | _, _, .recur _ _ _ _ :: _, ⟨⟨dp, hp, hh, t⟩, ts⟩ =>
+    ⟨⟨dp.mapG ι, block_get_mapG ι hp, by rw [hh, decl_mapG_key], t.mapG hJ⟩, FieldsTyped.mapG ts⟩
 
 end DeclWith
 
@@ -716,7 +760,7 @@ theorem termsAt_mapG (ι : Nat → Nat) (C : Ctor) (j : Nat) :
   | some F =>
     cases F with
     | plain A l => simp [Field.mapG]
-    | recur p Δ ys =>
+    | recur p Δ ys _ =>
       simp only [Option.map_some, Field.mapG, List.map_append, List.map_map, teleMapG_length]
       congr 1
       apply List.ext_getElem (by simp [teleMapG])
@@ -724,7 +768,7 @@ theorem termsAt_mapG (ι : Nat → Nat) (C : Ctor) (j : Nat) :
       simp [teleMapG, List.getElem_mapIdx]
 
 theorem recursiveUnused_mapG (ι : Nat → Nat) {C : Ctor} (hu : C.recursiveUnused) : (C.mapG ι).recursiveUnused := by
-  intro j p Δ ys hF j' hj hj' r hr
+  intro j p Δ ys hh hF j' hj hj' r hr
   simp only [ctor_mapG_fields, List.getElem?_map] at hF
   cases hF0 : C.fields[j]? with
   | none => rw [hF0] at hF; cases hF
@@ -732,12 +776,12 @@ theorem recursiveUnused_mapG (ι : Nat → Nat) {C : Ctor} (hu : C.recursiveUnus
     rw [hF0] at hF
     cases F with
     | plain _ _ => simp [Field.mapG] at hF
-    | recur p0 Δ0 ys0 =>
+    | recur p0 Δ0 ys0 hh0 =>
       rw [termsAt_mapG] at hr
       obtain ⟨q, hq, rfl⟩ := List.mem_map.1 hr
       simp only [ctor_mapG_fields, List.length_map] at hj'
       rw [occurs_mapG]
-      exact hu j p0 Δ0 ys0 hF0 j' hj hj' q hq
+      exact hu j p0 Δ0 ys0 hh0 hF0 j' hj hj' q hq
 
 theorem scoped_mapG {ι : Nat → Nat} (hι : ∀ a b, a < b → ι a < ι b) {k : Nat} {d : Decl}
     (h : d.scoped k) : (d.mapG ι).scoped (ι k) := by
@@ -757,7 +801,7 @@ theorem scoped_mapG {ι : Nat → Nat} (hι : ∀ a b, a < b → ι a < ι b) {k
       have := hs.2 F hF
       cases F with
       | plain A l => exact globsBelow_mapG ι hι _ this
-      | recur p Δ ys =>
+      | recur p Δ ys _ =>
         refine ⟨fun q hq => ?_, fun y hy => ?_⟩
         · simp only [teleMapG, List.mem_map] at hq
           obtain ⟨q, hq, rfl⟩ := hq
@@ -792,10 +836,72 @@ theorem DeclWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds
     exact recursiveUnused_mapG ι (w.unused C hC)
   inScope := scoped_mapG he.mono w.inScope
 
+theorem atomSub_mapG (ι : Nat → Nat) (k u : Nat) (ats : List Nat) (n : Nat) :
+    (atomSub k u ats n).mapG ι = atomSub (ι k) u ats n := by
+  unfold atomSub
+  split
+  · simp [Tm.mapG, mapG_apps, paramVars_mapG, Glob.map]
+  · rfl
+
+theorem ctors_get_mapG_inv {ι : Nat → Nat} {d : Decl} {c : Nat} {C : Ctor} (h : (d.mapG ι).ctors[c]? = some C) :
+    ∃ C₀, d.ctors[c]? = some C₀ ∧ C = C₀.mapG ι := by
+  simp only [decl_mapG_ctors, List.getElem?_map, Option.map_eq_some_iff] at h
+  obtain ⟨C₀, h₀, rfl⟩ := h
+  exact ⟨C₀, h₀, rfl⟩
+
+theorem fields_get_mapG_inv {ι : Nat → Nat} {C : Ctor} {j : Nat} {F : Field} (h : (C.mapG ι).fields[j]? = some F) :
+    ∃ F₀, C.fields[j]? = some F₀ ∧ F = F₀.mapG ι := by
+  simp only [ctor_mapG_fields, List.getElem?_map, Option.map_eq_some_iff] at h
+  obtain ⟨F₀, h₀, rfl⟩ := h
+  exact ⟨F₀, h₀, rfl⟩
+
+/-- A nested occurrence well formed over the smaller signature is well
+formed over the larger one, renumbered. -/
+theorem NestWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds ι sig' sig) {k : Nat} {B : Block}
+    {d : Decl} {M : Nest} {BI : Block} {dI : Decl} (w : NestWith (Deriv N sig') sig' k B d M BI dI) :
+    NestWith (Deriv N sig) sig (ι k) (Block.mapG ι B) (d.mapG ι) (M.mapG ι) (Block.mapG ι BI) (dI.mapG ι) where
+  data_lt := he.mono _ _ w.data_lt
+  target := he.get _ _ w.target
+  member := block_get_mapG ι w.member
+  declared := by simp [w.declared]
+  no_indices := by simpa using w.no_indices
+  results C hC := by
+    simp only [decl_mapG_ctors, List.mem_map] at hC
+    obtain ⟨C, hC, rfl⟩ := hC
+    simp [w.results C hC]
+  own_indices := by simpa using w.own_indices
+  level := by simpa using w.level
+  args := by
+    obtain ⟨ats, Ds, hats, hN, hsc, hty⟩ := w.args
+    refine ⟨ats, Ds.map (Tm.mapG ι), fun p hp => ?_, ?_, fun D hD => ?_, ?_⟩
+    · obtain ⟨dp, hp, hn, hu⟩ := hats p hp
+      exact ⟨dp.mapG ι, block_get_mapG ι hp, by simp [hn], by simpa using hu⟩
+    · simp only [Nest.mapG, hN, List.map_map, decl_mapG_uniform]
+      refine List.map_congr_left fun D _ => ?_
+      simp only [Function.comp, mapG_subst, atomSub_mapG]
+    · simp only [List.mem_map] at hD
+      obtain ⟨D, hD, rfl⟩ := hD
+      exact globsBelow_mapG ι he.mono _ (hsc D hD)
+    · have := hty.mapG he
+      simp only [Jdg.mapG, List.map_append, List.map_map, List.map_nil] at this
+      rw [paramCtx_mapG]
+      simpa [Function.comp_def, Tm.mapG] using this
+  ctors_length := by simpa using w.ctors_length
+  ctors c C C' hC hC' := by
+    obtain ⟨C₀, hC₀, rfl⟩ := ctors_get_mapG_inv hC
+    obtain ⟨C₀', hC₀', rfl⟩ := ctors_get_mapG_inv hC'
+    obtain ⟨hr, hl, hf⟩ := w.ctors c C₀ C₀' hC₀ hC₀'
+    refine ⟨by simp [hr], by simpa using hl, fun j F F' hF hF' => ?_⟩
+    obtain ⟨F₀, hF₀, rfl⟩ := fields_get_mapG_inv hF
+    obtain ⟨F₀', hF₀', rfl⟩ := fields_get_mapG_inv hF'
+    have := congrArg (Tm.mapG ι) (hf j F₀ F₀' hF₀ hF₀')
+    rw [field_ty_mapG, mapG_substLUnder, field_ty_mapG] at this
+    simpa [Nest.mapG] using this
+
 /-- A block well formed over the smaller signature is well formed over the
 larger one, renumbered. -/
 theorem BlockWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds ι sig' sig) {k : Nat} {B : Block}
-    (w : BlockWith (Deriv N sig') k B) : BlockWith (Deriv N sig) (ι k) (Block.mapG ι B) where
+    (w : BlockWith (Deriv N sig') sig' k B) : BlockWith (Deriv N sig) sig (ι k) (Block.mapG ι B) where
   shared d hd d' hd' := by
     simp only [Block.mapG, List.mem_map] at hd hd'
     obtain ⟨d, hd, rfl⟩ := hd
@@ -808,6 +914,13 @@ theorem BlockWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embed
     simp only [Block.mapG, List.mem_map] at hd
     obtain ⟨d, hd, rfl⟩ := hd
     exact (w.decls d hd).mapG he
+  nested d hd M hM := by
+    simp only [Block.mapG, List.mem_map] at hd
+    obtain ⟨d, hd, rfl⟩ := hd
+    simp only [decl_mapG_nest, Option.map_eq_some_iff] at hM
+    obtain ⟨M, hM, rfl⟩ := hM
+    obtain ⟨BI, dI, hw⟩ := w.nested d hd M hM
+    exact ⟨_, _, hw.mapG he⟩
 
 theorem mapG_id (t : Tm) : t.mapG id = t := by
   induction t with
@@ -820,12 +933,17 @@ theorem map_eq_self {α : Type} {f : α → α} (hf : ∀ a, f a = a) : (l : Lis
 
 theorem decl_mapG_id (d : Decl) : d.mapG id = d := by
   have ht : ∀ Δ : List (Tm × Nat), teleMapG id Δ = Δ := map_eq_self fun p => by simp [mapG_id]
+  have hk : ∀ hh : Option (Nat × Nat × List Tm), keyMapG id hh = hh := fun hh => by
+    rcases hh with _ | ⟨kI, iI, Ds⟩ <;> simp [keyMapG, map_eq_self mapG_id]
   have hF : ∀ F : Field, F.mapG id = F := fun F => by
-    cases F <;> simp [Field.mapG, ht, mapG_id, map_eq_self mapG_id]
+    cases F <;> simp [Field.mapG, ht, mapG_id, map_eq_self mapG_id, hk]
   have hC : ∀ C : Ctor, C.mapG id = C := fun C => by
     cases C; simp [Ctor.mapG, map_eq_self hF, map_eq_self mapG_id]
+  have hN : ∀ N : Nest, N.mapG id = N := fun N => by
+    cases N; simp [Nest.mapG, map_eq_self mapG_id]
+  have hO : ∀ o : Option Nest, o.map (Nest.mapG id) = o := fun o => by cases o <;> simp [hN]
   cases d
-  simp [Decl.mapG, ht, map_eq_self hC]
+  simp [Decl.mapG, ht, map_eq_self hC, hO]
 
 theorem block_mapG_id (B : Block) : Block.mapG id B = B := map_eq_self decl_mapG_id B
 

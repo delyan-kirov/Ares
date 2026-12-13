@@ -1018,8 +1018,8 @@ fn uniform_params(params: &[Param], ctors: &[RawConstructor]) -> usize {
 // front this is a whole field `D params ys`; with one it is an infinitely
 // branching node, whose induction hypothesis is a function
 // `(a: A) -> P ys (f a)`. Strict positivity proper also allows nested
-// occurrences such as `List (D params)`; they need a nested recursor or a
-// translation to a mutual family, and are rejected for now (#467). Anything
+// occurrences such as `List (D params)`; they are read as members of a
+// mutual family. See Note [Nested occurrences]. Anything
 // that is not positive must be rejected for consistency: a negative
 // occurrence gives a fixpoint combinator.
 

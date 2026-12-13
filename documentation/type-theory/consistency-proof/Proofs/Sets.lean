@@ -250,4 +250,40 @@ theorem proof_irrelevant {p : Prop} {x y : ZFSet.{u}}
     (hx : x ∈ₛ ofProp p) (hy : y ∈ₛ ofProp p) : x = y :=
   (mem_ofProp.1 hx).2.trans (mem_ofProp.1 hy).2.symm
 
+/-! ## Foundation
+
+Membership is well founded: a set is built from its members. A value of a
+nested occurrence is related to the block's family by induction on it
+(`Proofs/Nested.lean`). -/
+
+theorem PSet.acc_of_equiv : (x : PSet.{u}) → ∀ y, PSet.Equiv y x → Acc PSet.Mem y
+  | PSet.mk _ f, y, e => Acc.intro y fun z hz => by
+    obtain ⟨a, ea⟩ := hz.right e
+    exact PSet.acc_of_equiv (f a) z ea
+
+theorem acc_mk {x : PSet.{u}} (h : Acc PSet.Mem x) : Acc (· ∈ₛ ·) (mk x) := by
+  induction h with
+  | intro x _ ih =>
+    refine Acc.intro _ fun z hz => ?_
+    induction z using Quotient.inductionOn with
+    | h z => exact ih z hz
+
+theorem mem_wf : WellFounded (· ∈ₛ · : ZFSet.{u} → ZFSet.{u} → Prop) :=
+  ⟨fun x => by
+    induction x using Quotient.inductionOn with
+    | h x => exact acc_mk (PSet.acc_of_equiv x x (PSet.Equiv.refl x))⟩
+
+/-- `x` is built into `y`: a member of a member of ... of `y`. -/
+def Below : ZFSet.{u} → ZFSet.{u} → Prop := Relation.TransGen (· ∈ₛ ·)
+
+theorem below_wf : WellFounded (Below : ZFSet.{u} → ZFSet.{u} → Prop) := mem_wf.transGen
+
+theorem Below.trans {x y z : ZFSet.{u}} (h₁ : Below x y) (h₂ : Below y z) : Below x z :=
+  Relation.TransGen.trans h₁ h₂
+
+theorem below_of_mem {x y : ZFSet.{u}} (h : x ∈ₛ y) : Below x y := Relation.TransGen.single h
+
+theorem Below.mem {x y z : ZFSet.{u}} (h₁ : Below x y) (h₂ : y ∈ₛ z) : Below x z :=
+  Relation.TransGen.tail h₁ h₂
+
 end ZFSet
