@@ -35,10 +35,29 @@ fn check_printing(path: &Path, flag: &str) -> (bool, String) {
 
 /// The most kernel steps ([`kernel::steps`]) per definition it checks, over
 /// every library module and example as `ares check --kernel` re-checks them,
-/// a deterministic guard on the re-check's cost (#634). Measured at 285 when
-/// pinned (778285 steps over 2732 definitions), with half again as headroom.
+/// a deterministic guard on the re-check's cost (#634, #667). Measured at
+/// 275 when pinned (750968 steps over 2732 definitions), with half again as
+/// headroom.
 /// A change that lowers it should lower this too.
-const STEPS_PER_DEFINITION: u64 = 430;
+const STEPS_PER_DEFINITION: u64 = 410;
+
+/// The most kernel steps `ares check` takes on alec's `MAIN.ares`, which
+/// reaches every alec module, when the applications are checked out.
+/// Measured at 750515 when pinned (1247579 before #667), with a fifth again
+/// as headroom.
+const ALEC_STEPS: u64 = 900_000;
+
+#[test]
+fn the_kernel_steps_on_alec_stay_in_budget() {
+    let alec = root().join("applications/alec/MAIN.ares");
+    if !alec.exists() {
+        return;
+    }
+    let (ok, text) = check(&alec);
+    assert!(ok, "{text}");
+    let steps: u64 = text.lines().find_map(|l| l.strip_prefix("kernel: ")?.strip_suffix(" steps")?.parse().ok()).expect("a step count");
+    assert!(steps <= ALEC_STEPS, "the kernel took {steps} steps on alec, over the budget of {ALEC_STEPS}");
+}
 
 #[test]
 fn the_kernel_rejects_nothing_the_frontend_accepts() {
@@ -635,8 +654,9 @@ fn kernel_share(dir: &Path, file: &str, args: &[&str]) -> f64 {
 
 /// The re-check's cost against the frontend's, timed (#634): over the whole
 /// corpus at most half of it, the milestone's budget. alec, when the
-/// applications are checked out, is held to what it costs today, which is
-/// over the budget: its effectful parser elaborates to large terms. A run
+/// applications are checked out, is held near what it costs today (about
+/// 1.7 times the frontend's, 2.5 with headroom), which is over the budget:
+/// its effectful parser elaborates to large terms (#667). A run
 /// that changed nothing, or one module, pays only for what changed. Timing
 /// means a release build: `cargo test --release`.
 /// See Note [Effectful code as computations].
@@ -651,6 +671,6 @@ fn the_kernel_costs_at_most_half_the_frontend() {
     let alec = root().join("applications/alec");
     if alec.join("MAIN.ares").exists() {
         let share = kernel_share(&alec, "MAIN.ares", &["--help"]);
-        assert!(share <= 4.0, "the kernel's re-check of alec costs {:.0}% of the frontend's work", share * 100.0);
+        assert!(share <= 2.5, "the kernel's re-check of alec costs {:.0}% of the frontend's work", share * 100.0);
     }
 }
