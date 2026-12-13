@@ -359,10 +359,11 @@ inductive Deriv (N : Nat) (sig : Sig) : Jdg → Prop where
   -- are its only use
   -- Rule [Data-Eq-Projection]: `D as ~ D as'` makes field `j`'s types equal,
   -- after the fields before it, cast (which must fit at `as'`, for the
-  -- statement to be well typed)
+  -- statement to be well typed). Not for a field of a nested occurrence's
+  -- type, whose code the label cannot record (Rule [Data-Nested])
   | dataProj {Γ as as' e bs} {k i c j : Nat} {B : Block} {d : Decl} {C : Ctor} {F : Field} :
       sig[k]? = some B → B[i]? = some d → d.ctors[c]? = some C →
-      C.fields[j]? = some F →
+      C.fields[j]? = some F → F.nested = false →
       Deriv N sig (args Γ [] as d.params) → Deriv N sig (args Γ [] as' d.params) →
       Deriv N sig (ty Γ e (eq (d.level + 1) (sort d.level) (apps (glob (.data k i)) as)
         (apps (glob (.data k i)) as'))) →
@@ -495,8 +496,6 @@ structure BlockWith (J : Jdg → Prop) (sig : Sig) (k : Nat) (B : Block) : Prop 
     d.params.take d.uniform = d'.params.take d'.uniform
   decls : ∀ d ∈ B, DeclWith J k B d
   nested : ∀ d ∈ B, ∀ N, d.nest = some N → ∃ BI dI, NestWith J sig k B d N BI dI
-  /-- Every member is a declared type. -/
-  declared : ∀ d ∈ B, d.nest = none
 
 theorem BlockWith.uniform_eq {J : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (BW : BlockWith J sig k B) {d d' : Decl}
     (hd : d ∈ B) (hd' : d' ∈ B) : d'.uniform = d.uniform := (BW.shared d' hd' d hd).1
@@ -563,7 +562,7 @@ theorem NestWith.map {J J' : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} {d 
 theorem BlockWith.map {J J' : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (h : ∀ j, J j → J' j)
     (w : BlockWith J sig k B) : BlockWith J' sig k B :=
   ⟨w.shared, fun d hd => (w.decls d hd).map h,
-    fun d hd N hN => let ⟨BI, dI, hw⟩ := w.nested d hd N hN; ⟨BI, dI, hw.map h⟩, w.declared⟩
+    fun d hd N hN => let ⟨BI, dI, hw⟩ := w.nested d hd N hN; ⟨BI, dI, hw.map h⟩⟩
 
 /-- Block `B` is well formed as the next declaration after `sig`. -/
 abbrev BlockOk (N : Nat) (sig : Sig) (B : Block) : Prop := BlockWith (Deriv N sig) sig sig.length B

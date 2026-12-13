@@ -692,11 +692,12 @@ theorem Deriv.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds ι
       ctor_tele_mapG] at *
     have := Deriv.castCtor (he.get _ _ hk) (block_get_mapG ι hi) (ctors_get_mapG ι hc) ihps ihfs ihas' ihe
     simpa [List.map_map, Function.comp_def, mapG_substL, castFields_mapG, List.map_take] using this
-  | @dataProj _ _ _ _ _ _ _ _ _ _ _ _ F hk hi hc hF _ _ _ _ _ ihas ihas' ihe ihbs ihcbs =>
+  | @dataProj _ _ _ _ _ _ _ _ _ _ _ _ F hk hi hc hF hFn _ _ _ _ _ ihas ihas' ihe ihbs ihcbs =>
     simp only [Jdg.mapG, mapG_apps, Tm.mapG, Glob.map, List.map_nil, List.map_append, teleMapG_take,
       ctor_tele_mapG, castFields_mapG, List.map_take, mapG_substL, field_ty_mapG] at *
     have := Deriv.dataProj (he.get _ _ hk) (block_get_mapG ι hi) (ctors_get_mapG ι hc) (F := Field.mapG ι F)
-      (by simp [hF]) ihas ihas' ihe ihbs ihcbs
+      (by simp [hF]) (by rcases F with _ | ⟨_, _, _, _ | _⟩ <;> simp_all [Field.nested, Field.mapG, keyMapG])
+      ihas ihas' ihe ihbs ihcbs
     simpa [field_level_mapG, List.map_take] using this
   | quotBeta _ _ _ _ _ _ ihA ihR ihrefl ihf ihresp iha =>
     simp only [Jdg.mapG, Tm.mapG, Quot.relTy_mapG, Quot.reflTy_mapG, Quot.respTy_mapG, mapG_shift] at *
@@ -911,10 +912,6 @@ theorem BlockWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embed
     obtain ⟨M, hM, rfl⟩ := hM
     obtain ⟨BI, dI, hw⟩ := w.nested d hd M hM
     exact ⟨_, _, hw.mapG he⟩
-  declared d hd := by
-    simp only [Block.mapG, List.mem_map] at hd
-    obtain ⟨d, hd, rfl⟩ := hd
-    simp [w.declared d hd]
 
 theorem mapG_id (t : Tm) : t.mapG id = t := by
   induction t with

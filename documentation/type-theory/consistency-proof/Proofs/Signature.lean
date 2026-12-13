@@ -931,11 +931,14 @@ theorem member_iff_mset (BW : BlockWith (Valid H Sk) sk k B) {a : List ZFSet.{u}
   | some key => exact hN p dp key hp hk ys hys x
 
 omit hglob hbelow in
-/-- With no nested member, nothing is to be shown. -/
-theorem nestedSound_of_declared (BW : BlockWith (Valid H Sk) sk k B) (a : List ZFSet.{u}) :
-    NestedSound H S Sk k B a := by
-  intro p dp key hp hk
-  simp [Decl.key, BW.declared dp (List.mem_of_getElem? hp)] at hk
+/-- A nested member has no indices. -/
+theorem nested_no_indices {J : Jdg → Prop} (BW : BlockWith J sk k B) (hd : d ∈ B)
+    {key : Nat × Nat × List Tm} (hk : d.key = some key) : d.indices = [] := by
+  cases hn : d.nest with
+  | none => simp [Decl.key, hn] at hk
+  | some M =>
+    obtain ⟨BI, dI, hw⟩ := BW.nested d hd M hn
+    simp [Decl.indices, hw.own_indices]
 
 /-- Data-Ctor, in sets: fields fitting a constructor of member `i` are the
 family's fields, and its result's indices fit. -/

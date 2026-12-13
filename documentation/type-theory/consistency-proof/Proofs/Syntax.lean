@@ -403,6 +403,11 @@ def Field.ty (k u lv j : Nat) : Field → Tm
   | .plain A _ => A
   | .recur i Δ ys hd => pis Δ (recHead k u i hd (j + Δ.length) ys) lv
 
+/-- The field is a recursive field of a nested member. -/
+def Field.nested : Field → Bool
+  | .recur _ _ _ (some _) => true
+  | _ => false
+
 def Field.isRec : Field → Bool
   | .recur _ _ _ _ => true
   | .plain _ _ => false
