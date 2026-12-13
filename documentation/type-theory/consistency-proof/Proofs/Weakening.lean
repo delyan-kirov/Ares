@@ -736,8 +736,8 @@ theorem FieldsTyped.mapG {B : Block} {d : Decl} : {Γ : List Tm} → {j : Nat} �
       FieldsTyped J' (Block.mapG ι B) (d.mapG ι) (Γ.map (Tm.mapG ι)) j (Fs.map (Field.mapG ι))
   | _, _, [], _ => trivial
   | _, _, .plain _ _ :: _, ⟨t, hl, ts⟩ => ⟨hJ _ t, hl, FieldsTyped.mapG ts⟩
-  | _, _, .recur _ _ _ _ :: _, ⟨⟨hh, dp, hp, t⟩, ts⟩ =>
-    ⟨⟨by simp [Field.mapG, hh, keyMapG], dp.mapG ι, block_get_mapG ι hp, t.mapG hJ⟩, FieldsTyped.mapG ts⟩
+  | _, _, .recur _ _ _ _ :: _, ⟨⟨dp, hp, hh, t⟩, ts⟩ =>
+    ⟨⟨dp.mapG ι, block_get_mapG ι hp, by rw [hh, decl_mapG_key], t.mapG hJ⟩, FieldsTyped.mapG ts⟩
 
 end DeclWith
 

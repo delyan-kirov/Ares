@@ -436,7 +436,7 @@ and the fields before them. -/
 def FieldsTyped (J : Jdg → Prop) (B : Block) (d : Decl) : List Tm → Nat → List Field → Prop
   | _, _, [] => True
   | Γ, j, .plain A l :: Fs => J (.ty Γ A (.sort l)) ∧ l ≤ d.level ∧ FieldsTyped J B d (A :: Γ) (j + 1) Fs
-  | Γ, j, .recur p Δ ys hd :: Fs => (hd = none ∧ ∃ dp, B[p]? = some dp ∧ BranchTyped J dp Γ j Δ ys) ∧
+  | Γ, j, .recur p Δ ys hd :: Fs => (∃ dp, B[p]? = some dp ∧ hd = dp.key ∧ BranchTyped J dp Γ j Δ ys) ∧
       FieldsTyped J B d (.top :: Γ) (j + 1) Fs
 
 /-- The parameters' context. -/
@@ -523,19 +523,19 @@ theorem FieldsTyped.append {J : Jdg → Prop} {B : Block} {d : Decl} :
     let ih := FieldsTyped.append h
     ⟨⟨t, ih.1⟩, by simpa [fieldCtx, Nat.add_assoc, Nat.add_comm 1] using ih.2⟩
 
-/-- Every recursive field is of a declared member. -/
-theorem FieldsTyped.head_none {J : Jdg → Prop} {B : Block} {d : Decl} :
+/-- A recursive field carries its target's key. -/
+theorem FieldsTyped.head_key {J : Jdg → Prop} {B : Block} {d : Decl} :
     {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J B d Γ i Fs →
-    ∀ p Δ ys hh, Field.recur p Δ ys hh ∈ Fs → hh = none
+    ∀ p Δ ys hh, Field.recur p Δ ys hh ∈ Fs → ∃ dp, B[p]? = some dp ∧ hh = dp.key
   | _, _, [], _, _, _, _, _, h => absurd h List.not_mem_nil
   | _, _, .plain _ _ :: _, ⟨_, _, ts⟩, p, Δ, ys, hh, h => by
     rcases List.mem_cons.1 h with e | h
     · cases e
-    · exact ts.head_none p Δ ys hh h
-  | _, _, .recur _ _ _ _ :: _, ⟨⟨h0, _⟩, ts⟩, p, Δ, ys, hh, h => by
+    · exact ts.head_key p Δ ys hh h
+  | _, _, .recur _ _ _ _ :: _, ⟨⟨dp, hp, h0, _⟩, ts⟩, p, Δ, ys, hh, h => by
     rcases List.mem_cons.1 h with e | h
-    · cases e; exact h0
-    · exact ts.head_none p Δ ys hh h
+    · cases e; exact ⟨dp, hp, h0⟩
+    · exact ts.head_key p Δ ys hh h
 
 theorem BranchTyped.map {J J' : Jdg → Prop} {d : Decl} (h : ∀ j, J j → J' j) :
     {Γ : List Tm} → {i : Nat} → {Δ : List (Tm × Nat)} → {ys : List Tm} →
@@ -547,7 +547,7 @@ theorem FieldsTyped.map {J J' : Jdg → Prop} {B : Block} {d : Decl} (h : ∀ j,
     {Γ : List Tm} → {i : Nat} → {Fs : List Field} → FieldsTyped J B d Γ i Fs → FieldsTyped J' B d Γ i Fs
   | _, _, [], t => t
   | _, _, .plain _ _ :: _, ⟨t, hl, ts⟩ => ⟨h _ t, hl, FieldsTyped.map h ts⟩
-  | _, _, .recur _ _ _ _ :: _, ⟨⟨hh, dp, hp, t⟩, ts⟩ => ⟨⟨hh, dp, hp, t.map h⟩, FieldsTyped.map h ts⟩
+  | _, _, .recur _ _ _ _ :: _, ⟨⟨dp, hp, hh, t⟩, ts⟩ => ⟨⟨dp, hp, hh, t.map h⟩, FieldsTyped.map h ts⟩
 
 theorem DeclWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} {d : Decl} (h : ∀ j, J j → J' j)
     (w : DeclWith J k B d) : DeclWith J' k B d :=
