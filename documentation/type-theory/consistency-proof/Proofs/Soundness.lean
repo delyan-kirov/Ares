@@ -155,7 +155,7 @@ theorem ArgsOk.split {pre vs : List ZFSet.{u}} {Δ : List (Tm × Nat)} (n : Nat)
 
 /-- What the soundness of a rule about declaration `k` may use. -/
 theorem declAt {sig : Sig} (hG : Good H sig) {k : Nat} {d : Block} (hk : sig[k]? = some d) :
-    BlockWith (Valid H (semSig H (sig.take k))) k d ∧
+    BlockWith (Valid H (semSig H (sig.take k))) (sig.take k) k d ∧
     (∀ g, g.decl = k → semSig H sig g = meaning H (semSig H (sig.take k)) k d g) ∧
     (∀ g, g.decl < k → semSig H sig g = semSig H (sig.take k) g) := by
   have hlt : k < sig.length := (List.getElem?_eq_some_iff.1 hk).1
@@ -452,14 +452,14 @@ theorem teleFit_liftTele {M R : List ZFSet.{u}} : {Δ : List (Tm × Nat)} → {X
 
 section Method
 
-variable {Sk : Glob → ZFSet.{u}} {k : Nat} {B : Block} {d : Decl}
+variable {Sk : Glob → ZFSet.{u}} {sk : Sig} {k : Nat} {B : Block} {d : Decl}
   (hglob : ∀ g, g.decl = k → S g = meaning H Sk k B g)
   (hbelow : ∀ g, g.decl < k → S g = Sk g)
 include hglob hbelow
 
 omit hbelow in
 /-- A value of the family is a value of its member's type. -/
-theorem member_El (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) {a ys : List ZFSet.{u}}
+theorem member_El (BW : BlockWith (Valid H Sk) sk k B) {i : Nat} (hi : B[i]? = some d) {a ys : List ZFSet.{u}}
     {x : ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (hys : ArgsOk H Sk a ys d.indices)
     (hm : Member (semCtors H Sk B) a (nat i :: ys) x) : x ∈ₛ El (apps (S (.data k i)) (a ++ ys)) :=
   (member_of_El hglob BW hi ha hys).2 hm
@@ -788,7 +788,7 @@ theorem apps_elim {i : Nat} (hi : B[i]? = some d) (ms : List Nat) {ps Ps Ms xs :
   rw [e1, e2, e3]
 
 /-- Data-Elim, in the model. -/
-theorem elim_mem (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) (ms : List Nat)
+theorem elim_mem (BW : BlockWith (Valid H Sk) sk k B) {i : Nat} (hi : B[i]? = some d) (ms : List Nat)
     {ps Ps Ms xs : List ZFSet.{u}} {x : ZFSet.{u}} (hpl : ps.length = d.uniform) (hPl : Ps.length = B.length)
     (hMl : Ms.length = B.ctors.length)
     (hA : ArgsOk H S [] (ps ++ Ps ++ Ms ++ xs ++ [x]) (B.elimTele k i d ms)) :
@@ -977,7 +977,7 @@ theorem interp_getD (ts : List Tm) (c : Nat) (ρ : Nat → ZFSet.{u}) :
   cases ts[c]? <;> rfl
 
 /-- The induction hypotheses Data-Iota passes are the recursor's results. -/
-theorem interp_ihArgs (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors)
+theorem interp_ihArgs (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors)
     (ms : List Nat) {ps Ps Ms fs : List Tm} {ρ : Nat → ZFSet.{u}}
     (hpl : ps.length = d.uniform) (hPl : Ps.length = B.length) (hMl : Ms.length = B.ctors.length)
     (hfl : fs.length = C.fields.length)

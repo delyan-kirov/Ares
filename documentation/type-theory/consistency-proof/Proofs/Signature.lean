@@ -131,7 +131,7 @@ def Valid : Jdg → Prop
 
 /-- Every declaration's premises hold, with the meanings of the ones before. -/
 def Good (sig : Sig) : Prop :=
-  ∀ k B, sig[k]? = some B → BlockWith (Valid H (semSig H (sig.take k))) k B
+  ∀ k B, sig[k]? = some B → BlockWith (Valid H (semSig H (sig.take k))) (sig.take k) k B
 
 /-! ## Telescopes of values -/
 
@@ -534,7 +534,7 @@ theorem interp_fieldTy_unused {C : Ctor} (hu : C.recursiveUnused) {j : Nat} (hj 
 
 section Decl
 
-variable {S Sk : Glob → ZFSet.{u}} {k : Nat} {B : Block} {d : Decl}
+variable {S Sk : Glob → ZFSet.{u}} {sk : Sig} {k : Nat} {B : Block} {d : Decl}
 
 /-- The parameters' values extend an environment of their context. -/
 theorem envOk_params {a : List ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) :
@@ -542,7 +542,7 @@ theorem envOk_params {a : List ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take 
   have := envOk_of_args (Γ := []) (pre := []) (S := Sk) (H := H) trivial ha
   simpa [Decl.paramCtx] using this
 
-theorem args_iff_of_block {J : Jdg → Prop} (BW : BlockWith J k B) {d d' : Decl} (hd : d ∈ B) (hd' : d' ∈ B)
+theorem args_iff_of_block {J : Jdg → Prop} (BW : BlockWith J sk k B) {d d' : Decl} (hd : d ∈ B) (hd' : d' ∈ B)
     {S' : Glob → ZFSet.{u}} {a : List ZFSet.{u}} :
     ArgsOk H S' [] a (d'.params.take d'.uniform) ↔ ArgsOk H S' [] a (d.params.take d.uniform) := by
   rw [BW.params_eq hd hd']
@@ -705,7 +705,7 @@ theorem semCtors_at {S : Glob → ZFSet.{u}} {i c : Nat} {C : Ctor} (hi : B[i]? 
   simp [semCtors, Block.ctors_get hi hc]
 
 /-- At parameters that fit, every constructor's plain fields are small. -/
-theorem smalls (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.{u}}
+theorem smalls (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {a : List ZFSet.{u}}
     (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) :
     ∀ (q : Nat) (C : SCtor.{u}), (semCtors H Sk B)[q]? = some C →
       Small a (H.G (Hierarchy.index N d.level)) C.fields [] := by
@@ -720,12 +720,12 @@ theorem smalls (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.
   simpa [sCtor, zeroRec_nil] using this
 
 /-- At parameters that fit, the family is a set. -/
-theorem bounded (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.{u}}
+theorem bounded (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {a : List ZFSet.{u}}
     (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) : Bounded (semCtors H Sk B) a :=
   bounded_of (H.isUniverse _ (H.indexLt d.level)) (smalls BW hd ha)
 
 /-- Data-Form, in sets. -/
-theorem dataCode_mem (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.{u}}
+theorem dataCode_mem (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {a : List ZFSet.{u}}
     (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (i : Nat) (xs : List ZFSet.{u}) :
     dataCode (semCtors H Sk B) a k i xs ∈ₛ H.U d.level := by
   have hU : H.U d.level = H.G (Hierarchy.index N d.level) := by
@@ -857,7 +857,7 @@ theorem indices_congr (DW : DeclWith (Valid H Sk) k B d) {pre a : List ZFSet.{u}
 omit hbelow in
 /-- A value of member `i`'s type former at fitting indices is in the family at
 `nat i` and those indices. -/
-theorem member_of_El (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) {a ys : List ZFSet.{u}}
+theorem member_of_El (BW : BlockWith (Valid H Sk) sk k B) {i : Nat} (hi : B[i]? = some d) {a ys : List ZFSet.{u}}
     {x : ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) (hys : ArgsOk H Sk a ys d.indices) :
     x ∈ₛ El (apps (S (.data k i)) (a ++ ys)) ↔ Member (semCtors H Sk B) a (nat i :: ys) x := by
   have hd := List.mem_of_getElem? hi
@@ -876,7 +876,7 @@ theorem member_of_El (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = s
 
 /-- Data-Ctor, in sets: fields fitting a constructor of member `i` are the
 family's fields, and its result's indices fit. -/
-theorem ctorFacts (BW : BlockWith (Valid H Sk) k B) {i : Nat} (hi : B[i]? = some d) {C : Ctor} (hC : C ∈ d.ctors)
+theorem ctorFacts (BW : BlockWith (Valid H Sk) sk k B) {i : Nat} (hi : B[i]? = some d) {C : Ctor} (hC : C ∈ d.ctors)
     {a fs : List ZFSet.{u}} (ha : ArgsOk H S [] a (d.params.take d.uniform))
     (hfs : ArgsOk H S a fs (C.tele k d)) :
     FieldsOk a (Member (semCtors H Sk B) a) (C.fields.map (sField H Sk)) [] fs ∧
@@ -929,7 +929,7 @@ theorem level_top {x : ZFSet.{u}}
 
 omit hglob hbelow in
 /-- The fields of a value of the family lie in the largest universe. -/
-theorem member_fields_top (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a fs : List ZFSet.{u}}
+theorem member_fields_top (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {a fs : List ZFSet.{u}}
     (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) {c : Nat} {C : SCtor.{u}}
     (hc : (semCtors H Sk B)[c]? = some C) (hf : FieldsOk a (Member (semCtors H Sk B) a) C.fields [] fs) :
     ∀ v ∈ fs, v ∈ₛ top H := by
@@ -941,7 +941,7 @@ theorem member_fields_top (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a fs
 
 omit hglob hbelow in
 /-- A value of the family lies in the largest universe. -/
-theorem member_top (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {a : List ZFSet.{u}}
+theorem member_top (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {a : List ZFSet.{u}}
     (ha : ArgsOk H Sk [] a (d.params.take d.uniform)) {ys : List ZFSet.{u}} {y : ZFSet.{u}}
     (h : Member (semCtors H Sk B) a ys y) : y ∈ₛ top H := by
   have hG := H.isUniverse _ (H.indexLt d.level)
@@ -952,7 +952,7 @@ omit hglob in
 /-- Fields that fit the first `j` of a constructor's: as the fields after
 them see them, they are a shape, and a recursive field number `j`'s indices
 fit its member's after them, at every binders that fit. -/
-theorem prefixFacts (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors) {j : Nat}
+theorem prefixFacts (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {C : Ctor} (hC : C ∈ d.ctors) {j : Nat}
     (hj : j < C.fields.length) {a bs : List ZFSet.{u}}
     (ha : ArgsOk H S [] a (d.params.take d.uniform)) (hbs : ArgsOk H S a bs ((C.tele k d).take j)) :
     ShapeOk a ((C.fields.map (sField H Sk)).take j) [] (zeroRec C.fields bs) ∧
@@ -999,7 +999,7 @@ theorem prefixFacts (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {C : Ctor} 
 omit hbelow in
 /-- A recursive field's type, at two parameters with the same label, is the
 same when the label's records of it agree. -/
-theorem interp_recur_eq (BW : BlockWith (Valid H Sk) k B) (hd : d ∈ B) {p : Nat} {dp : Decl}
+theorem interp_recur_eq (BW : BlockWith (Valid H Sk) sk k B) (hd : d ∈ B) {p : Nat} {dp : Decl}
     (hp : B[p]? = some dp) {ys : List Tm} (hys : ∀ y ∈ ys, y.globsBelow k)
     (hbelow : ∀ g, g.decl < k → S g = Sk g) {lv : Nat} (hlv : lv ≠ 0)
     {a a' : List ZFSet.{u}} (ha : ArgsOk H Sk [] a (d.params.take d.uniform))

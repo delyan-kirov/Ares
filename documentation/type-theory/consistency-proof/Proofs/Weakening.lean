@@ -826,10 +826,68 @@ theorem DeclWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds
     exact recursiveUnused_mapG ι (w.unused C hC)
   inScope := scoped_mapG he.mono w.inScope
 
+theorem atomSub_mapG (ι : Nat → Nat) (k u : Nat) (ats : List Nat) (n : Nat) :
+    (atomSub k u ats n).mapG ι = atomSub (ι k) u ats n := by
+  unfold atomSub
+  split
+  · rfl
+  · cases ats[n - u]? <;> simp [Tm.mapG, mapG_apps, paramVars_mapG, Glob.map]
+
+theorem ctors_get_mapG_inv {ι : Nat → Nat} {d : Decl} {c : Nat} {C : Ctor} (h : (d.mapG ι).ctors[c]? = some C) :
+    ∃ C₀, d.ctors[c]? = some C₀ ∧ C = C₀.mapG ι := by
+  simp only [decl_mapG_ctors, List.getElem?_map, Option.map_eq_some_iff] at h
+  obtain ⟨C₀, h₀, rfl⟩ := h
+  exact ⟨C₀, h₀, rfl⟩
+
+theorem fields_get_mapG_inv {ι : Nat → Nat} {C : Ctor} {j : Nat} {F : Field} (h : (C.mapG ι).fields[j]? = some F) :
+    ∃ F₀, C.fields[j]? = some F₀ ∧ F = F₀.mapG ι := by
+  simp only [ctor_mapG_fields, List.getElem?_map, Option.map_eq_some_iff] at h
+  obtain ⟨F₀, h₀, rfl⟩ := h
+  exact ⟨F₀, h₀, rfl⟩
+
+/-- A nested occurrence well formed over the smaller signature is well
+formed over the larger one, renumbered. -/
+theorem NestWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds ι sig' sig) {k : Nat} {B : Block}
+    {d : Decl} {M : Nest} {BI : Block} {dI : Decl} (w : NestWith (Deriv N sig') sig' k B d M BI dI) :
+    NestWith (Deriv N sig) sig (ι k) (Block.mapG ι B) (d.mapG ι) (M.mapG ι) (Block.mapG ι BI) (dI.mapG ι) where
+  data_lt := he.mono _ _ w.data_lt
+  target := he.get _ _ w.target
+  member := block_get_mapG ι w.member
+  declared := by simp [w.declared]
+  no_indices := by simpa using w.no_indices
+  own_indices := by simpa using w.own_indices
+  level := by simpa using w.level
+  args := by
+    obtain ⟨ats, Ds, hats, hN, hsc, hty⟩ := w.args
+    refine ⟨ats, Ds.map (Tm.mapG ι), fun p hp => ?_, ?_, fun D hD => ?_, ?_⟩
+    · obtain ⟨dp, hp, hn, hu⟩ := hats p hp
+      exact ⟨dp.mapG ι, block_get_mapG ι hp, by simp [hn], by simpa using hu⟩
+    · simp only [Nest.mapG, hN, List.map_map, decl_mapG_uniform]
+      refine List.map_congr_left fun D _ => ?_
+      simp only [Function.comp, mapG_subst, atomSub_mapG]
+    · simp only [List.mem_map] at hD
+      obtain ⟨D, hD, rfl⟩ := hD
+      exact globsBelow_mapG ι he.mono _ (hsc D hD)
+    · have := hty.mapG he
+      simp only [Jdg.mapG, List.map_append, List.map_map, List.map_nil] at this
+      rw [paramCtx_mapG]
+      simpa [Function.comp_def, Tm.mapG] using this
+  ctors_length := by simpa using w.ctors_length
+  ctors c C C' hC hC' := by
+    obtain ⟨C₀, hC₀, rfl⟩ := ctors_get_mapG_inv hC
+    obtain ⟨C₀', hC₀', rfl⟩ := ctors_get_mapG_inv hC'
+    obtain ⟨hr, hl, hf⟩ := w.ctors c C₀ C₀' hC₀ hC₀'
+    refine ⟨by simp [hr], by simpa using hl, fun j F F' hF hF' => ?_⟩
+    obtain ⟨F₀, hF₀, rfl⟩ := fields_get_mapG_inv hF
+    obtain ⟨F₀', hF₀', rfl⟩ := fields_get_mapG_inv hF'
+    have := congrArg (Tm.mapG ι) (hf j F₀ F₀' hF₀ hF₀')
+    rw [field_ty_mapG, mapG_substLUnder, field_ty_mapG] at this
+    simpa [Nest.mapG] using this
+
 /-- A block well formed over the smaller signature is well formed over the
 larger one, renumbered. -/
 theorem BlockWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds ι sig' sig) {k : Nat} {B : Block}
-    (w : BlockWith (Deriv N sig') k B) : BlockWith (Deriv N sig) (ι k) (Block.mapG ι B) where
+    (w : BlockWith (Deriv N sig') sig' k B) : BlockWith (Deriv N sig) sig (ι k) (Block.mapG ι B) where
   shared d hd d' hd' := by
     simp only [Block.mapG, List.mem_map] at hd hd'
     obtain ⟨d, hd, rfl⟩ := hd
@@ -842,6 +900,13 @@ theorem BlockWith.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embed
     simp only [Block.mapG, List.mem_map] at hd
     obtain ⟨d, hd, rfl⟩ := hd
     exact (w.decls d hd).mapG he
+  nested d hd M hM := by
+    simp only [Block.mapG, List.mem_map] at hd
+    obtain ⟨d, hd, rfl⟩ := hd
+    simp only [decl_mapG_nest, Option.map_eq_some_iff] at hM
+    obtain ⟨M, hM, rfl⟩ := hM
+    obtain ⟨BI, dI, hw⟩ := w.nested d hd M hM
+    exact ⟨_, _, hw.mapG he⟩
   declared d hd := by
     simp only [Block.mapG, List.mem_map] at hd
     obtain ⟨d, hd, rfl⟩ := hd

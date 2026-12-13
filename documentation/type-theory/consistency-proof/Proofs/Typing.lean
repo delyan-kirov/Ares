@@ -457,22 +457,53 @@ structure DeclWith (J : Jdg → Prop) (k : Nat) (B : Block) (d : Decl) : Prop wh
   unused : ∀ C ∈ d.ctors, C.recursiveUnused
   inScope : d.scoped k
 
+-- Rule [Data-Nested]: a nested occurrence `I Ds` is a member whose
+-- constructors are `I`'s at `Ds`, `I` a declared type without indices, at the
+-- block's universe
+/-- Member `d` of block `B`, declaration `k` after the signature `sig`, is
+the nested occurrence `N`: member `dI` of declaration `BI`, at its
+arguments. The arguments are typed where each member of the block they
+mention (`ats`, declared and without indices) is a variable of the block's
+universe, as the kernel checks a constructor's fields with the block's types
+assumed. Each constructor's fields are `I`'s with the arguments for its
+parameters. -/
+structure NestWith (J : Jdg → Prop) (sig : Sig) (k : Nat) (B : Block) (d : Decl) (N : Nest)
+    (BI : Block) (dI : Decl) : Prop where
+  data_lt : N.data < k
+  target : sig[N.data]? = some BI
+  member : BI[N.member]? = some dI
+  declared : dI.nest = none
+  no_indices : dI.uniform = dI.params.length
+  own_indices : d.uniform = d.params.length
+  level : dI.level = d.level
+  args : ∃ (ats : List Nat) (Ds : List Tm),
+    (∀ p ∈ ats, ∃ dp, B[p]? = some dp ∧ dp.nest = none ∧ dp.uniform = dp.params.length) ∧
+    N.args = Ds.map (subst (atomSub k d.uniform ats)) ∧ (∀ D ∈ Ds, D.globsBelow k) ∧
+    J (.args (d.paramCtx ++ ats.map fun _ => sort d.level) [] Ds dI.params)
+  ctors_length : d.ctors.length = dI.ctors.length
+  ctors : ∀ (c : Nat) (C C' : Ctor), dI.ctors[c]? = some C → d.ctors[c]? = some C' →
+    C'.result = [] ∧ C'.fields.length = C.fields.length ∧
+    ∀ (j : Nat) (F F' : Field), C.fields[j]? = some F → C'.fields[j]? = some F' →
+      F'.ty k d.uniform d.level j = substLUnder j N.args (F.ty N.data dI.uniform dI.level j)
+
 -- Rule [Data-Mutual]: the members share their uniform parameters and universe
-/-- Block `B` is well formed as declaration number `k`. -/
-structure BlockWith (J : Jdg → Prop) (k : Nat) (B : Block) : Prop where
+/-- Block `B` is well formed as declaration number `k`, after the signature
+`sig`. -/
+structure BlockWith (J : Jdg → Prop) (sig : Sig) (k : Nat) (B : Block) : Prop where
   shared : ∀ d ∈ B, ∀ d' ∈ B, d.uniform = d'.uniform ∧ d.level = d'.level ∧
     d.params.take d.uniform = d'.params.take d'.uniform
   decls : ∀ d ∈ B, DeclWith J k B d
+  nested : ∀ d ∈ B, ∀ N, d.nest = some N → ∃ BI dI, NestWith J sig k B d N BI dI
   /-- Every member is a declared type. -/
   declared : ∀ d ∈ B, d.nest = none
 
-theorem BlockWith.uniform_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+theorem BlockWith.uniform_eq {J : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (BW : BlockWith J sig k B) {d d' : Decl}
     (hd : d ∈ B) (hd' : d' ∈ B) : d'.uniform = d.uniform := (BW.shared d' hd' d hd).1
 
-theorem BlockWith.level_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+theorem BlockWith.level_eq {J : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (BW : BlockWith J sig k B) {d d' : Decl}
     (hd : d ∈ B) (hd' : d' ∈ B) : d'.level = d.level := (BW.shared d' hd' d hd).2.1
 
-theorem BlockWith.params_eq {J : Jdg → Prop} {k : Nat} {B : Block} (BW : BlockWith J k B) {d d' : Decl}
+theorem BlockWith.params_eq {J : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (BW : BlockWith J sig k B) {d d' : Decl}
     (hd : d ∈ B) (hd' : d' ∈ B) : d'.params.take d'.uniform = d.params.take d.uniform :=
   (BW.shared d' hd' d hd).2.2
 
@@ -523,12 +554,18 @@ theorem DeclWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} {d : Decl} (h :
   ⟨w.level_pos, w.uniform_le, w.params.map h, fun C hC => (w.fields C hC).map h,
    fun C hC => h _ (w.result C hC), w.unused, w.inScope⟩
 
-theorem BlockWith.map {J J' : Jdg → Prop} {k : Nat} {B : Block} (h : ∀ j, J j → J' j)
-    (w : BlockWith J k B) : BlockWith J' k B :=
-  ⟨w.shared, fun d hd => (w.decls d hd).map h, w.declared⟩
+theorem NestWith.map {J J' : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} {d : Decl} {N : Nest}
+    {BI : Block} {dI : Decl} (h : ∀ j, J j → J' j) (w : NestWith J sig k B d N BI dI) :
+    NestWith J' sig k B d N BI dI :=
+  { w with args := let ⟨ats, Ds, h1, h2, h3, h4⟩ := w.args; ⟨ats, Ds, h1, h2, h3, h _ h4⟩ }
+
+theorem BlockWith.map {J J' : Jdg → Prop} {sig : Sig} {k : Nat} {B : Block} (h : ∀ j, J j → J' j)
+    (w : BlockWith J sig k B) : BlockWith J' sig k B :=
+  ⟨w.shared, fun d hd => (w.decls d hd).map h,
+    fun d hd N hN => let ⟨BI, dI, hw⟩ := w.nested d hd N hN; ⟨BI, dI, hw.map h⟩, w.declared⟩
 
 /-- Block `B` is well formed as the next declaration after `sig`. -/
-abbrev BlockOk (N : Nat) (sig : Sig) (B : Block) : Prop := BlockWith (Deriv N sig) sig.length B
+abbrev BlockOk (N : Nat) (sig : Sig) (B : Block) : Prop := BlockWith (Deriv N sig) sig sig.length B
 
 /-- Every declaration is well formed after the ones before it. -/
 inductive SigOk (N : Nat) : Sig → Prop where
