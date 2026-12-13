@@ -664,6 +664,15 @@ theorem Deriv.mapG {N : Nat} {sig' sig : Sig} {ι : Nat → Nat} (he : Embeds ι
     have := Deriv.iota (he.get _ _ hk) (block_get_mapG ι hi) (ctors_get_mapG ι hc) (by simpa using hpl)
       (by simpa using hPl) (by simpa using hMl) (by simpa using hmsl) ihfs ihA
     simpa [List.map_map, Function.comp_def, mapG_substL, mapG_apps, ihArgs_mapG, block_offset_mapG] using this
+  | @iotaNest _ _ Ps Ms xs _ _ _ _ _ _ _ M _ hk hi hn hc hpl hPl hMl hmsl _ _ ihfs ihA =>
+    simp only [Jdg.mapG, mapG_apps, Tm.mapG, Glob.map, List.map_nil, List.map_append, List.map_cons,
+      elimTele_mapG, ctor_tele_mapG, getD_mapG, ihArgs_mapG, List.map_map] at *
+    have := Deriv.iotaNest (M := M.mapG ι) (Ps := Ps.map (Tm.mapG ι)) (Ms := Ms.map (Tm.mapG ι))
+      (xs := xs.map (Tm.mapG ι)) (he.get _ _ hk) (block_get_mapG ι hi) (by simp [hn])
+      (ctors_get_mapG ι hc) (by simpa using hpl) (by simpa using hPl) (by simpa using hMl) (by simpa using hmsl)
+      ihfs (by simpa [Nest.mapG, List.map_map, Function.comp_def, mapG_substL] using ihA)
+    simpa [List.map_map, Function.comp_def, mapG_substL, mapG_apps, ihArgs_mapG, block_offset_mapG,
+      Nest.mapG] using this
   | eqCtorNeq hk hi hne hc hc' _ _ _ _ ihps ihfs ihps' ihfs' =>
     simp only [Jdg.mapG, mapG_apps, Tm.mapG, Glob.map, List.map_nil, List.map_append, teleMapG_take,
       ctor_tele_mapG] at *

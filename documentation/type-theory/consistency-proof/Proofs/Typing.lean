@@ -302,6 +302,23 @@ inductive Deriv (N : Nat) (sig : Sig) : Jdg → Prop where
           (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor k i c)) (ps ++ fs)])) irr
           (apps (Ms.getD (B.offset i + c) irr) (fs ++ Decl.ihArgs k ms ps Ps Ms fs C.fields 0)))
         (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor k i c)) (ps ++ fs)])))
+  -- Rule [Data-Nested]: iota at a nested member `I Ds` is at `I`'s
+  -- constructor, at the arguments `Ds`, with the member's method
+  | iotaNest {Γ ps Ps Ms xs fs} {k i c : Nat} {ms : List Nat} {B : Block} {d : Decl} {M : Nest} {C : Ctor} :
+      sig[k]? = some B → B[i]? = some d → d.nest = some M → d.ctors[c]? = some C →
+      ps.length = d.uniform → Ps.length = B.length → Ms.length = B.ctors.length → ms.length = B.length →
+      Deriv N sig (args Γ ps fs (C.tele k d)) →
+      Deriv N sig (args Γ [] (ps ++ Ps ++ Ms ++ xs ++
+          [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)])
+        (B.elimTele k i d ms)) →
+      Deriv N sig (conv Γ
+        (apps (glob (.elim k i ms)) (ps ++ Ps ++ Ms ++ xs ++
+          [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)]))
+        (Tm.cast (apps (Ps.getD i irr) (C.result.map (substL (ps ++ fs)) ++
+            [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)]))
+          (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)])) irr
+          (apps (Ms.getD (B.offset i + c) irr) (fs ++ Decl.ihArgs k ms ps Ps Ms fs C.fields 0)))
+        (apps (Ps.getD i irr) (xs ++ [apps (glob (.ctor M.data M.member c)) (M.args.map (substL ps) ++ fs)])))
   -- Rule [Eq-Ctor]: different constructors
   | eqCtorNeq {Γ ps fs ps' fs' as} {k i c c' : Nat} {B : Block} {d : Decl} {C C' : Ctor} :
       sig[k]? = some B → B[i]? = some d → c ≠ c' →
