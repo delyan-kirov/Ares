@@ -241,6 +241,23 @@ impl Env {
         }
     }
 
+    /// Whether the variable at index `ix` is bound without a value, as a
+    /// parameter is, rather than defined by a `let`.
+    pub fn is_bound(&self, ix: Index) -> bool {
+        let level = self.len() - 1 - ix;
+        matches!(&self.lookup(ix), Val::Neutral(n) if matches!(**n, Neutral::Var(l) if l == level))
+    }
+
+    fn len(&self) -> Lvl {
+        let mut n = 0;
+        let mut node = self.values.as_deref();
+        while let Some(at) = node {
+            n += 1;
+            node = at.tail.as_deref();
+        }
+        n
+    }
+
     fn lookup(&self, ix: Index) -> Val {
         let mut node = self.values.as_deref();
         for _ in 0..ix {

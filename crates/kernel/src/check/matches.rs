@@ -36,7 +36,8 @@ use crate::term::{rename, Name, Term};
 // being defined, at the parameters in scope where the match is (or `_`),
 // with the field `t` where the matched value stood and anything at its
 // indices, is that field's induction hypothesis. Any other mention of the
-// global is an error: the kernel has no general recursion.
+// global is an error: the kernel has no general recursion. The parameters
+// are the variables bound without a value: a `let` in scope is not one.
 
 /// What makes a call of the global being defined an induction hypothesis
 /// in one arm. See Note [Matches lower to the recursor].
@@ -125,14 +126,19 @@ impl Checker<'_> {
             push(&mut ty, &mut term, motive, motive_val);
         }
 
-        let params: Vec<Name> = ctx.names.clone();
+        // A `let` before the match is not a parameter a recursive call
+        // passes on. See Note [Matches lower to the recursor].
+        let depth_now = ctx.depth();
+        let kept: Vec<Lvl> = (0..depth_now).filter(|&l| ctx.env.is_bound(depth_now - 1 - l)).collect();
+        let params: Vec<Name> = kept.iter().map(|&l| ctx.names[l as usize].clone()).collect();
+        let at = |l: Lvl| kept.iter().position(|&k| k == l);
         let used = self.arms_by_constructor(&name, &decl, arms)?;
         for (j, &member) in block.iter().enumerate() {
             let other = self.sig.data(member).clone();
             for (index, ctor) in other.constructors.iter().enumerate() {
                 let Val::Pi(pi) = ty.force(&self.sig).clone() else { unreachable!("a recursor takes a method per constructor") };
                 let method = if j == layout.position {
-                    self.method(ctx, &name, ctor, &used[index], arms, span, scrut, scrut_level, &indices, &params, layout.position)?
+                    self.method(ctx, &name, ctor, &used[index], arms, span, scrut, scrut_level.and_then(at), &indices.iter().filter_map(|&l| at(l)).collect::<Vec<_>>(), &params, layout.position)?
                 } else {
                     let binders = ctor.surface.len() + ctor.recursive.iter().filter(|r| r.is_some()).count();
                     let tt = Raw { kind: RawKind::Prim(crate::syntax::Primitive::Tt, Vec::new()), span };
@@ -232,8 +238,8 @@ impl Checker<'_> {
         arms: &[RawArm],
         span: Span,
         scrut: &Raw,
-        scrut_level: Option<Lvl>,
-        indices: &[Lvl],
+        scrut_level: Option<usize>,
+        indices: &[usize],
         params: &[Name],
         position: usize,
     ) -> Result<Raw> {
@@ -274,8 +280,8 @@ impl Checker<'_> {
         let rec = Recursion {
             global: &ctx.item,
             params,
-            scrut: scrut_level.map(|l| l as usize),
-            indices: &indices.iter().map(|&l| l as usize).collect::<Vec<_>>(),
+            scrut: scrut_level,
+            indices,
             fields: recursive
                 .iter()
                 .zip(&hypotheses)

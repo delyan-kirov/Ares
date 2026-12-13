@@ -219,6 +219,19 @@ pub fn walk_raw(r: &Raw, f: &mut dyn FnMut(&Raw)) {
     each_raw_child(r, &mut |c| walk_raw(c, f));
 }
 
+/// Whether `a` and `b` are written alike, their spans aside: names,
+/// applications, universes and numerals compared, anything else taken as
+/// different.
+pub fn same_raw(a: &Raw, b: &Raw) -> bool {
+    match (&a.kind, &b.kind) {
+        (RawKind::Var(x, xl), RawKind::Var(y, yl)) => x == y && xl.is_empty() && yl.is_empty(),
+        (RawKind::App(f, x), RawKind::App(g, y)) => same_raw(f, g) && same_raw(x, y),
+        (RawKind::Nat(m), RawKind::Nat(n)) => m == n,
+        (RawKind::Sort(RawLevel::Num(m)), RawKind::Sort(RawLevel::Num(n))) => m == n,
+        _ => false,
+    }
+}
+
 /// Call `f` on each immediate subterm of `r` in order, a match's arm bodies
 /// after its scrutinee.
 pub fn each_raw_child<'r>(r: &'r Raw, f: &mut dyn FnMut(&'r Raw)) {

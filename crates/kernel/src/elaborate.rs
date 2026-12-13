@@ -551,6 +551,17 @@ struct Elab<'c, 'a, 's> {
     /// The definitions with a recursive `let` lifted to a constant, whose
     /// recursion is assumed to terminate. See Note [Recursive lets lifted].
     lifted: std::collections::HashSet<Key>,
+    /// The effectful lambda bodies being elaborated, innermost last, each
+    /// with the rows it binds once. See Note [Rows bound once].
+    row_frames: Vec<RowFrame>,
+}
+
+/// An effectful lambda body and the rows bound by a `let` ahead of it: the
+/// kernel names in scope there, and each row with its name and term.
+/// See Note [Rows bound once].
+struct RowFrame {
+    known: Vec<Name>,
+    rows: Vec<(Raw, Name)>,
 }
 
 /// The checker's type for a definition, `ty` in unit `unit`, and the kernel
@@ -995,6 +1006,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             closing: false,
             projected: None,
             lifted: Default::default(),
+            row_frames: Vec::new(),
         }
     }
 
@@ -1092,7 +1104,9 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         self.state.insert(key, State::Busy);
         self.stack.push(key);
         let closing = std::mem::replace(&mut self.closing, false);
+        let row_frames = std::mem::take(&mut self.row_frames);
         let done = self.elaborate(key, unit, item, span);
+        self.row_frames = row_frames;
         self.closing = closing;
         self.stack.pop();
         self.low.remove(&key);
@@ -3968,19 +3982,17 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
         // See Note [Effectful code as computations].
         let rows = self.arrow_rows(site, params.len(), &inner)?;
         inner.row = rows.last().and_then(|(r, _)| (!r.is_empty()).then(|| std::rc::Rc::new(r.clone())));
-        let body = match (self.ast().expr(body), params) {
-            (Expr::Match { scrut, arms, arity }, _) if *arity as usize == params.len() => {
-                let scruts = self.matched_params(*scrut, params)?;
-                let scruts = scruts.into_iter().map(|x| self.expr(x, &inner)).collect::<Out<Vec<_>>>()?;
-                self.matching(scruts, *arms, None, &inner, span)?
-            }
-            (Expr::Match { .. }, _) => return Err("a match on other values than the lambda's parameters".into()),
-            _ if !apart.is_empty() => {
-                let (occs, pats): (Vec<Raw>, Vec<Aol<Pattern>>) = apart.into_iter().map(|(n, p)| (var(&n, span), p)).unzip();
-                self.destructure(occs, pats, body, &inner, span)?
-            }
-            _ => self.term(body, &inner)?,
-        };
+        // See Note [Rows bound once].
+        let framed = inner.row.is_some();
+        if framed {
+            let known = inner.locals.iter().map(|(_, k)| k.clone()).collect();
+            self.row_frames.push(RowFrame { known, rows: Vec::new() });
+        }
+        let body = self.lambda_body_shared(body, params, apart, &inner, span);
+        let bound = if framed { self.row_frames.pop().expect("pushed above").rows } else { Vec::new() };
+        let body = bound.into_iter().rev().try_fold(body?, |b, (row, name)| -> Out<Raw> {
+            Ok(raw(RawKind::Let(name, Some(Box::new(var(ROW, span))), Box::new(row), Box::new(b)), span))
+        })?;
         let mut b = body;
         for (j, (n, ann)) in names.into_iter().zip(anns).enumerate().rev() {
             b = raw(RawKind::Lam(n, ann, Box::new(b)), span);
@@ -3992,6 +4004,25 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             }
         }
         Ok(b)
+    }
+
+    /// The body of a lambda with parameters `params`, those in `apart` taken
+    /// apart, in scope `inner`.
+    fn lambda_body_shared(&mut self, body: Aol<Expr>, params: &[LamParam], apart: Vec<(Name, Aol<Pattern>)>, inner: &Scope, span: Span) -> Out<Raw> {
+        let inner = inner.clone();
+        Ok(match (self.ast().expr(body), params) {
+            (Expr::Match { scrut, arms, arity }, _) if *arity as usize == params.len() => {
+                let scruts = self.matched_params(*scrut, params)?;
+                let scruts = scruts.into_iter().map(|x| self.expr(x, &inner)).collect::<Out<Vec<_>>>()?;
+                self.matching(scruts, *arms, None, &inner, span)?
+            }
+            (Expr::Match { .. }, _) => return Err("a match on other values than the lambda's parameters".into()),
+            _ if !apart.is_empty() => {
+                let (occs, pats): (Vec<Raw>, Vec<Aol<Pattern>>) = apart.into_iter().map(|(n, p)| (var(&n, span), p)).unzip();
+                self.destructure(occs, pats, body, &inner, span)?
+            }
+            _ => self.term(body, &inner)?,
+        })
     }
 }
 
