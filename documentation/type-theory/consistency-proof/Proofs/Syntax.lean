@@ -25,6 +25,15 @@ Differences from the Rust, all because the rules here are declarative:
   `recursive_field` reads it. Its induction hypothesis into a proposition,
   when `n > 0`, is `irr` in Data-Iota where the kernel builds a lambda; the
   two are convertible by Proof-Irrelevance.
+* A nested occurrence `I Ds` is a member of its block (Rule [Data-Nested]),
+  keyed by `I` and `Ds` (`Decl.nest`), with `I`'s constructors at `Ds`, and a
+  recursive field of it carries that key, so that its type is `I Ds`. The
+  model asks more of it than the kernel (`NestWith`): `I` is at the block's
+  universe; the members `Ds` mention are declared, without indices, at their
+  own uniform parameters; each field's type is `I`'s with `Ds` substituted as
+  written, where the kernel normalises it; and Data-Eq-Projection is not read
+  at a field whose type is a nested occurrence, since the label of a type
+  in the set model cannot record `I`'s code at `Ds`.
 * A constructor's later fields and its result do not mention a recursive
   field (`Ctor.recursiveUnused`), which every declaration here must satisfy.
   The kernel does not require it, nor does Lean: the model covers fewer

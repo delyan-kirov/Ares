@@ -242,7 +242,7 @@ per script, so the row stays published-uncovered.
 | Data-Elim | Dyb94 | not checked: not vendored | published | Lean Consistency | - | yes |
 | Data-Iota | Dyb94 | not checked: not vendored | published | Lean Consistency | - | yes |
 | Data-Mutual | Lean4-inductive | inductive.cpp:229-283, the types of a mutual declaration share their parameters and universe; inductive.cpp:619-700, one motive per type and the minor premises of every type's constructors in each recursor; here each motive has its own level | deviation | Lean Consistency | - | yes |
-| Data-Nested | Lean4-inductive | inductive.cpp:973-1166, `elim_nested_inductive_fn`: a nested occurrence `I Ds` whose parameters mention the new types and no local variable becomes an auxiliary member of the mutual declaration, its constructors `I`'s at `Ds`; inductive.cpp:915, `restore_nested`, maps the recursors back to `I Ds`. Here the occurrence is a member as written, without the round trip, and the nested type has no indices | deviation | - | #467 | yes |
+| Data-Nested | Lean4-inductive | inductive.cpp:973-1166, `elim_nested_inductive_fn`: a nested occurrence `I Ds` whose parameters mention the new types and no local variable becomes an auxiliary member of the mutual declaration, its constructors `I`'s at `Ds`; inductive.cpp:915, `restore_nested`, maps the recursors back to `I Ds`. Here the occurrence is a member as written, without the round trip, and the nested type has no indices | deviation | Lean Consistency | #467 | yes |
 | Positivity-Restricted | Dyb94 | not checked: not vendored; a nested occurrence is a member of the block (Data-Nested), so every recursive field is still `D params ys` of a member | deviation | Lean Consistency | #467 | yes |
 | Positivity-Branching | PLT25, Dyb94 | PLT25 Section 4.1, recursive calls in strictly positive positions, and Section 6.2, the initial algebra of a strictly positive definition; Dyb94 not checked | published | PLT25 Consistency, Lean Consistency | - | yes |
 | Positivity-Eff | AAG05, XZHH20, PLT25 | AAG05 and XZHH20 not checked: not vendored; the free monad over a container, and its coinductive form the interaction trees, hold their result type strictly positively; PLT25 Section 4.1, recursive calls in strictly positive positions. A field `(a: A) -> @Comp r X` or `@Eff r X`, with `A` and `r` free of the block and `X` holding it strictly positively (a recursive occurrence, or a shape of Positivity-Former), is a plain field, without induction hypothesis | deviation | - | #467 | yes |
@@ -297,8 +297,18 @@ How the deviations differ from their sources:
   [Nested occurrences]). The two give the same recursors. The nested type
   must have no indices, and each of its fields at `Ds` must be a recursive
   field of the block or not mention it, which is strict positivity of `I` in
-  that parameter checked on the instance. The Lean model has no nested
-  declarations yet.
+  that parameter checked on the instance. The Lean model covers it
+  (`Proofs/Typing.lean`, `NestWith` and `iotaNest`): a nested member's
+  values in its block's family are its type's values at `Ds`
+  (`nestedSound` in `Proofs/Soundness.lean`, by induction on the
+  declaration, on the family one way and on the value the other). The
+  model asks more than the kernel: the nested type is at the block's
+  universe, the block's members that `Ds` mention are declared, without
+  indices and at their own uniform parameters, each field's type is `I`'s
+  with `Ds` substituted as written rather than up to conversion, and
+  Data-Eq-Projection is not read at a field whose type is a nested
+  occurrence, since the set model's label of a type cannot record `I`'s
+  code at `Ds` (which holds the label itself).
 - **Data-Mutual.** Lean's mutual declarations, with one change: each
   member's motive has a level of its own where Lean's share one, so a match
   on one member gives the others the motive `\_ => @Top` whatever the

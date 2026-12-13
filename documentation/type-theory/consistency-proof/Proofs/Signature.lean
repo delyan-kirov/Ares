@@ -17,6 +17,10 @@ is well founded because its terms name only earlier globals (`Decl.scoped`).
   `Family.val c fs`, `c` its number in its member: the parameters are not
   stored, as Cast-Ctor needs.
 * Each member's recursor is `Family.recV`, with the methods of every member.
+* A nested member `I Ds` (Rule [Data-Nested]) is one more member of the
+  family, its constructors `I`'s, tagged as `I`'s are, so that `I`'s
+  constructors' values are its values (`nestedSound` in
+  `Proofs/Soundness.lean`).
 
 Each is a curried function whose arguments come from `top`, the largest
 universe, which holds every value of every type.
