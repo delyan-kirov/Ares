@@ -20,12 +20,21 @@ $ ck_find : @Int = if (unwrap_or 0 (ARES.index_of "wor" "hello world")) == 6 => 
 $ ck_miss : @Int = if is_none (ARES.index_of "xyz" "hello") => 0 else 1
 $ ck_split : @Int = if (len (split "," "a,b,,c")) == 4 => 0 else 1
 $ ck_join : @Int = if (join "," (split "," "a,b,,c")) == "a,b,,c" => 0 else 1
+$ ck_join_empty : @Int = if join "," [] == "" => 0 else 1
+$ ck_join_one : @Int = if join "," ["one"] == "one" => 0 else 1
+$ ck_join_edges : @Int = if join "::" ["", "a", ""] == "::a::" => 0 else 1
+$ ck_join_many : @Int = if len (join "," (@vec_fill 4097 "ab")) == 12290 => 0 else 1
 $ ck_lines : @Int = if (len (lines "one\ntwo\nthree\n")) == 3 => 0 else 1
 $ ck_trim : @Int = if (trim " \t hi there \n") == "hi there" => 0 else 1
 $ ck_upper : @Int = if (to_upper "Hello, World!") == "HELLO, WORLD!" => 0 else 1
 $ ck_lower : @Int = if (to_lower "Hello!") == "hello!" => 0 else 1
 $ ck_rev : @Int = if (reverse "abcdef") == "fedcba" => 0 else 1
 $ ck_rep : @Int = if (ARES.repeat 3 "ab") == "ababab" => 0 else 1
+$ ck_rep_even : @Int = if ARES.repeat 4 "ab" == "abababab" => 0 else 1
+$ ck_rep_neg : @Int = if ARES.repeat (0 - 1) "x" == "" => 0 else 1
+$ ck_rep_empty : @Int = if ARES.repeat 8192 "" == "" => 0 else 1
+$ ck_set : @Int = if @array_scan "ab" 0 (byte_set "b") == 1 => 0 else 1
+$ ck_set_not : @Int = if @array_scan "ab" 0 (byte_set_not "a") == 1 => 0 else 1
 $ ck_fmt : @Int = if (to_string (0 - 1042)) == "-1042" => 0 else 1
 $ ck_fmt0 : @Int = if (to_string 0) == "0" => 0 else 1
 $ ck_parse : @Int = if (unwrap_or 0 (from_str "-273")) + 273 == 0 => 0 else 1
@@ -54,6 +63,7 @@ $ test : @Int =
         + ck_lines + ck_trim + ck_upper + ck_lower + ck_rev + ck_rep + ck_fmt + ck_fmt0 + ck_parse
         + ck_parse_bad + ck_digit + ck_space + ck_alnum + ck_case + ck_cmp_lt + ck_cmp_eq
         + ck_cmp_pfx + ck_byte + ck_concat + ck_padl + ck_padr + ck_padno + ck_repl + ck_replgrow
-        + ck_count + ck_count0
+        + ck_count + ck_count0 + ck_join_empty + ck_join_one + ck_join_edges + ck_join_many
+        + ck_rep_even + ck_rep_neg + ck_rep_empty + ck_set + ck_set_not
 
 $ !assert (test == 0) "STDLIB_STR: a check failed"
