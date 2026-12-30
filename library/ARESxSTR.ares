@@ -73,9 +73,17 @@ $ lines : @Str -> @Vec @Str = \s =>
         split "\n" s
 
 $ join : @Str -> @Vec @Str -> @Str = \sep parts =>
-    parts |> \ | h :: t => (t |> \ | [] => h | _ => h ++ sep ++ join sep t) | _ => ""
+    if @vec_len parts == 0 => "" else join_range sep parts 0 (@vec_len parts)
 
-$ repeat : @Int -> @Str -> @Str = \n s => if n <= 0 => "" else s ++ repeat (n - 1) s
+$ repeat : @Int -> @Str -> @Str = \n s =>
+    if n <= 0 || @array_len s == 0 =>
+        ""
+    else if n == 1 =>
+        s
+    else
+        let half = repeat (n / 2) s in
+        let both = half ++ half in
+        if n % 2 == 0 => both else both ++ s
 
 # Pad with spaces to at least `width` bytes (no-op if already wider).
 $ pad_left : @Int -> @Str -> @Str = \width s => repeat (width - @array_len s) " " ++ s
@@ -194,6 +202,16 @@ $ impl_IConcat_for_str : IConcat (@Vec @Str) @Str = .{ .concat = \parts => join 
 
 $ @private
 
+# `++` copies both operands. Split the index range in half so each
+# byte is copied once per level. Only the first part has no separator.
+$ join_range : @Str -> @Vec @Str -> @Int -> @Int -> @Str = \sep parts lo hi =>
+    if hi - lo == 1 =>
+        let part = @vec_get parts lo in
+        if lo == 0 || @array_len sep == 0 => part else sep ++ part
+    else
+        let mid = lo + (hi - lo) / 2 in
+        join_range sep parts lo mid ++ join_range sep parts mid hi
+
 $ rev_bytes_onto : @Str -> @Int -> @Str -> @Str = \s i acc =>
     if i == 0 => acc else rev_bytes_onto s (i - 1) (@array_push acc (@array_get s (i - 1)))
 
@@ -225,9 +243,9 @@ $ split_onto : @Vec @Str -> @Str -> @Str -> @Int -> @Int -> @Vec @Str = \acc s s
         split_onto acc s sep start (i + 1)
 
 # The empty and the full byte set, built once.
-$ no_bytes : @Str = repeat_byte 0 256
+$ no_bytes : @Str = repeat 256 (from_byte 0)
 
-$ all_bytes : @Str = repeat_byte 1 256
+$ all_bytes : @Str = repeat 256 (from_byte 1)
 
 # `mask` with the entry of each byte of `bytes[i..]` set to `to`.
 $ mark_bytes : @Str -> @Int -> @Str -> @Int -> @Str = \bytes i mask to =>
@@ -235,15 +253,6 @@ $ mark_bytes : @Str -> @Int -> @Str -> @Int -> @Str = \bytes i mask to =>
         mask
     else
         mark_bytes bytes (i + 1) (@array_set mask (@array_get bytes i) to) to
-
-# `n` copies of byte `b`, by doubling.
-$ repeat_byte : @Int -> @Int -> @Str = \b n =>
-    if n <= 0 =>
-        ""
-    else if n % 2 == 1 =>
-        @array_push (repeat_byte b (n - 1)) b
-    else
-        let half = repeat_byte b (n / 2) in half ++ half
 
 # The code point at byte `i` and the byte after it. A malformed sequence decodes
 # as U+FFFD and moves on one byte.
