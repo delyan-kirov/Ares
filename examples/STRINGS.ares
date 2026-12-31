@@ -22,6 +22,12 @@ $ bells : @Str = "\a\b\f\v"
 # \xHH names one raw byte; "AB" via hex.
 $ hex : @Str = "\x41\x42"
 
+# A raw byte need not be UTF-8, in a literal or a pattern.
+$ raw : @Str = "\xff"
+$ ck_raw : @Int = if @array_get raw 0 == 255 => 0 else 1
+$ ck_exact : @Int = raw |> \ | "\xfe" => 1 | "\xff" => 0 | _ => 1
+$ ck_piece : @Int = "\x80A\xff" |> \ | "\x80" ++ s ++ "\xff" => if s == "A" => 0 else 1 | _ => 1
+
 # Raw UTF-8 in the source is preserved byte for byte.
 $ utf_raw : @Str = "héllo → 世界 café"
 
@@ -46,6 +52,6 @@ $ string_concat : @Str = "Hello" ++ " " ++ "world" ++ "\n"
 $ ck_concat : @Int = if (string_concat == "Hello world\n") => 0 else 1
 
 # Aggregate check for the combined test runner: 0 = all pass.
-$ test : @Int = ck_concat
+$ test : @Int = ck_concat + ck_raw + ck_exact + ck_piece
 
 $ !assert (test == 0) "STRINGS: a check failed"

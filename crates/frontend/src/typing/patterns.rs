@@ -783,10 +783,7 @@ impl<'a> Checker<'a> {
                 None => DPat::Ctor(Ctor::Lit(n.to_string()), Vec::new()),
             },
             Pattern::Real(x) => DPat::Ctor(Ctor::Lit(format!("{x:?}")), Vec::new()),
-            Pattern::Str(s) => {
-                let text = String::from_utf8_lossy(self.ast.bytes(*s));
-                DPat::Ctor(Ctor::Lit(format!("{text:?}")), Vec::new())
-            }
+            Pattern::Str(s) => DPat::Ctor(Ctor::Lit(format!("{s:?}")), Vec::new()),
             Pattern::Range { lo, hi } => {
                 let Some(dom) = self.int_domain(pat) else {
                     return DPat::Opaque;

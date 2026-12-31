@@ -720,7 +720,7 @@ impl<'a> Elab<'_, 'a, '_> {
                 let name = match lit {
                     Lit::Int(n) => format!("{ty} {n}"),
                     Lit::Real(x) => format!("{ty} {x:?}"),
-                    Lit::Str(s) => format!("{ty} {:?}", s.as_str()),
+                    Lit::Str(s) => format!("{ty} {s:?}"),
                 };
                 self.postulate(&name, t, span)
             }
@@ -732,7 +732,7 @@ impl<'a> Elab<'_, 'a, '_> {
 /// The bytes of string `s` as `@Int` literal tests, one per step of the
 /// string's view.
 fn byte_tests(s: StrId) -> Vec<Pat> {
-    s.as_str().bytes().map(|b| Pat::Test(Test { scalar: Scalar::Int, kind: TestKind::Eq(Lit::Int(i64::from(b))) })).collect()
+    s.bytes().iter().map(|&b| Pat::Test(Test { scalar: Scalar::Int, kind: TestKind::Eq(Lit::Int(i64::from(b))) })).collect()
 }
 
 // Note [Matches on indices that are not variables]

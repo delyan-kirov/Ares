@@ -15,6 +15,7 @@ $ e : Char = "é"
 $ ck_code : @Int = if char_code c == 67 && char_code e == 233 => 0 else 1
 $ ck_eq : @Int = if c == "C" && c != e && c < e => 0 else 2
 $ ck_bad : @Int = let x : Char = "ab" in if char_code x == 65533 => 0 else 4
+$ ck_invalid : @Int = let x : Char = "\xff" in if char_code x == 65533 => 0 else 128
 
 # Characters, not bytes: "héllo" is 6 bytes and 5 characters.
 $ ck_chars : @Int = if len (chars "héllo") == 5 && len "héllo" == 6 => 0 else 8
@@ -28,6 +29,6 @@ $ ck_fold : @Int =
 
 $ ck_show : @Int = if to_string e ++ to_string c == "éC" => 0 else 64
 
-$ test : @Int = ck_code + ck_eq + ck_bad + ck_chars + ck_fmap + ck_fold + ck_show
+$ test : @Int = ck_code + ck_eq + ck_bad + ck_invalid + ck_chars + ck_fmap + ck_fold + ck_show
 
 $ !assert (test == 0) "STDLIB_CHAR: a check failed"

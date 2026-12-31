@@ -1249,6 +1249,13 @@ fn unreachable_arms_warn() {
 }
 
 #[test]
+fn string_pattern_coverage_distinguishes_raw_bytes() {
+    let src = "$ @mod T\n$ f : @Str -> @Int = \\s => s |> \\ | \"\\xfe\" => 1 | \"\\xff\" => 2 | _ => 0\n";
+    assert_eq!(coverage(src), (String::new(), vec![]));
+    assert_eq!(coverage(&src.replace("\\xfe", "\\xFF")).1.len(), 1);
+}
+
+#[test]
 fn handler_value_arms_are_checked() {
     let src = "$ @mod T\n$ Exn : @Effect = throw : &{a: @Type} -> @Str -> a,\n$ M : @Type = @union Hit: {@Int}, Miss,\n\
                $ g : {} -> <Exn> M = M.Miss\n\
