@@ -2731,7 +2731,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
                     Expr::Int(n) => raw(RawKind::Ann(Box::new(raw(RawKind::Nat(n.unsigned_abs()), span)), Box::new(var("@Int", span))), span),
                     Expr::Str(s) => {
                         let ty = self.machine_type("@Str", span)?;
-                        self.postulate(&format!("@Str {:?}", s.as_str()), ty, span)?
+                        self.postulate(&format!("@Str {s:?}"), ty, span)?
                     }
                     Expr::Real(x) => {
                         let ty = self.machine_type("@Float64", span)?;
@@ -2762,7 +2762,7 @@ impl<'c, 'a, 's> Elab<'c, 'a, 's> {
             Expr::Unit => self.unit_value(span),
             Expr::Str(s) => {
                 let ty = self.machine_type("@Str", span)?;
-                self.postulate(&format!("@Str {:?}", s.as_str()), ty, span)
+                self.postulate(&format!("@Str {s:?}"), ty, span)
             }
             Expr::Real(x) => {
                 let name = self.machine_literal_type(e, scope).unwrap_or("@Float64");

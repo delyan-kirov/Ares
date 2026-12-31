@@ -197,6 +197,11 @@ fn the_kernel_states_literals_built_through_interfaces() {
 }
 
 #[test]
+fn the_kernel_checks_raw_bytes_in_string_literals_and_patterns() {
+    assert_checked(&[("examples/STRINGS.ares", &["raw", "ck_exact", "ck_piece"]), ("examples/STDLIB_CHAR.ares", &["ck_invalid"])]);
+}
+
+#[test]
 fn the_kernel_states_matches_compiled_to_case_trees() {
     // Nested constructor patterns (`depth`, `peel`), literals and ranges
     // (`classify`, `band`, `greet` on strings), guards (`sgn`), alternatives
